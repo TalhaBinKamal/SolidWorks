@@ -4,15 +4,37 @@
     name="viewport"
     content="width=device-width, initial-scale=1"
   /><link rel="icon" href="data:," /><title>SolidCAD | Browser CAD</title>
-  <script type="module" crossorigin src="./assets/index-BmSoPd8a.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-CZcCkQPM.css">
+  <script type="module" crossorigin src="./assets/index-BSA972R1.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-DVYkCNn_.css">
 
   <body>
+    <svg width="0" height="0" style="position: absolute">
+      <defs>
+        <linearGradient id="brass">
+          <stop stop-color="#bd861b" />
+          <stop offset=".32" stop-color="#fff2a4" />
+          <stop offset="1" stop-color="#ab7317" />
+        </linearGradient>
+        <radialGradient id="ball" cx=".32" cy=".26" r=".75">
+          <stop stop-color="#fffcdb" />
+          <stop offset=".45" stop-color="#ffcf58" />
+          <stop offset="1" stop-color="#99651b" />
+        </radialGradient>
+      </defs>
+    </svg>
     <header>
-      <strong>SolidCAD</strong>
+      <strong>SolidCAD</strong><small>2014</small>
       <nav></nav>
       <section id="quick"></section>
-      <span id="title"></span><button id="help" title="Help (F1)">?</button>
+      <span id="title"></span
+      ><input
+        type="search"
+        id="search"
+        list="commands"
+        placeholder="Search Commands"
+        aria-label="Search Commands"
+      /><datalist id="commands"></datalist
+      ><button id="help" title="Help (F1)">?</button>
     </header>
     <section id="ribbon"></section>
     <section id="tabs"></section>
@@ -27,6 +49,7 @@
         <section id="heads"></section>
         <section id="rail"></section>
         <svg id="axis" width="108" height="108"></svg>
+        <div id="corner"></div>
         <div id="viewname"></div>
       </article>
     </main>
