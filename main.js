@@ -1,4 +1,7 @@
+import { drawing } from "./sheet";
 import "./style.css";
+import "./classic.css";
+import { classic } from "./classic";
 import * as T from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { STLExporter } from "three/addons/exporters/STLExporter.js";
@@ -42,7 +45,7 @@ let doc = JSON.parse(localStorage.getItem("cad1") || "null") || example(),
   view = "Isometric",
   snap = true;
 const item = () => doc.items[sel],
-  line = (f) => f.type === "Sketch" && !f.depth;
+  line = (f) => f.type === "Sketch" && !f.depth && !f.revolve;
 const scene = new T.Scene(),
   camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 10000),
   renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true });
@@ -113,19 +116,17 @@ function fit(name) {
     mid = box.getCenter(new T.Vector3());
   if (name) {
     view = name;
-    camera.position
-      .copy(mid)
-      .addScaledVector(
-        new T.Vector3(
-          ...{
-            Isometric: [0.68, 0.58, 1],
-            Front: [0, 0, 1],
-            Top: [0, 1, 0.00001],
-            Right: [1, 0, 0],
-          }[name],
-        ),
-        1200,
-      );
+    camera.position.copy(mid).addScaledVector(
+      new T.Vector3(
+        ...{
+          Isometric: [0.68, 0.58, 1],
+          Front: [0, 0, 1],
+          Top: [0, 1, 0.00001],
+          Right: [1, 0, 0],
+        }[name],
+      ),
+      1200,
+    );
   } else camera.position.add(mid.clone().sub(orbit.target));
   orbit.target.copy(mid);
   orbit.update();
@@ -235,11 +236,13 @@ function notice(s) {
 }
 const ribbons = {
   Features:
-    "Extruded Boss/Base:PackagePlus,Extruded Cut:PackageMinus,|,Block:Box,Cylinder:Cylinder,Sphere:Globe,|,Combine:Combine,Subtract:Diff,|,Move/Copy:Move3d,Mirror:FlipHorizontal2,Linear Pattern:Columns3,|,Appearance:Palette,Measure:Ruler,Edit Feature:SquarePen",
+    "Extruded Boss/Base:PackagePlus,Revolved Boss/Base:Rotate3d,|,Extruded Cut:PackageMinus,Hole Wizard:Drill,|,Linear Pattern:Columns3,Mirror:FlipHorizontal2,|,Block:Box,Cylinder:Cylinder,Sphere:Globe,|,Combine:Combine,Subtract:Diff,Move/Copy:Move3d,|,Appearance:Palette,Measure:Ruler,Edit Feature:SquarePen",
   Sketch:
     "Sketch:PenTool,|,Line:Slash,Rectangle:RectangleHorizontal,Circle:Circle,Polygon:Pentagon,|,Smart Dimension:Scaling,Grid Snap:Grid3x3,|,Extruded Boss/Base:PackagePlus,Extruded Cut:PackageMinus,Exit Sketch:LogOut",
   Assembly:
     "Insert Part:PackagePlus,Duplicate:Copy,|,Move Component:Move3d,Rotate Component:Rotate3d,Mate:Paperclip,|,Linear Pattern:Columns3,Mirror:FlipHorizontal2,Hide/Show:Eye,Delete:Trash2",
+  Drawing:
+    "Make Drawing:DraftingCompass,|,Measure:Ruler,Properties:ClipboardList",
   Evaluate:
     "Measure:Ruler,Properties:ClipboardList,|,Zoom to Fit:Maximize,Wireframe:Box,Edges:Hexagon,|,Export STL:Download",
   View: "Isometric:Box,Front:Square,Top:PanelTop,Right:PanelRight,|,Zoom to Fit:Maximize,Zoom In:ZoomIn,Zoom Out:ZoomOut,|,Wireframe:Boxes,Edges:Hexagon,Hide/Show:Eye",
@@ -272,7 +275,7 @@ function buttons(list, style = "") {
             '" data-act="' +
             n +
             '">' +
-            (icon ? pic(icon) : "") +
+            (icon ? (style === "large" ? classic(icon, pic) : pic(icon)) : "") +
             (style === "icon"
               ? ""
               : style === "large"
@@ -284,7 +287,7 @@ function buttons(list, style = "") {
 }
 $("nav").innerHTML = buttons(Object.keys(menus).join(","));
 $("#quick").innerHTML = buttons(
-  "New:File,Open:FolderOpen,Save:Save,Undo:Undo2,Redo:Redo2",
+  "New:File,Open:FolderOpen,Save:Save,|,Undo:Undo2,Redo:Redo2,|,Rebuild:RefreshCw,Select:MousePointer2",
   "icon",
 );
 $("#help").onclick = () => act("Quick Help");
@@ -296,15 +299,46 @@ $("#rail").innerHTML = buttons(
   "Isometric:House,Open:FolderOpen,Insert Part:Boxes,Appearance:Palette,Properties:ClipboardList",
   "icon",
 );
+const commands = [
+  ...new Set(
+    [...Object.values(ribbons), ...Object.values(menus)]
+      .join(",")
+      .split(",")
+      .map((v) => v.split(":")[0])
+      .filter((v) => v !== "|"),
+  ),
+];
+$("#commands").innerHTML = commands
+  .map((n) => '<option value="' + n + '"></option>')
+  .join("");
+$("#search").onkeydown = (e) => {
+  if (e.key !== "Enter") return;
+  let input = e.target,
+    q = input.value.toLowerCase().trim(),
+    n =
+      commands.find((x) => x.toLowerCase() === q) ||
+      commands.find((x) => x.toLowerCase().includes(q));
+  if (q && n) {
+    input.blur();
+    input.value = "";
+    act(n);
+  }
+};
 function ui() {
-  $("#title").textContent = doc.name + "  –  SolidCAD";
+  $("#corner").innerHTML = tool
+    ? buttons("Finish:Check,Cancel Sketch:X", "icon")
+    : "";
+
+  $("#title").textContent = doc.name + "  -  SolidCAD 2014";
   $("#ribbon").innerHTML = buttons(ribbons[tab], "large");
   $("#tabs").innerHTML = buttons(Object.keys(ribbons).join(","));
   $("#heads").innerHTML = buttons(
     "Zoom to Fit:Scan,Zoom In:ZoomIn,Zoom Out:ZoomOut,|,Isometric:Box,Front:Square,Top:PanelTop,Right:PanelRight,|,Wireframe:Boxes,Hide/Show:Eye,Appearance:Palette",
     "icon",
   );
-  $("#modes").innerHTML = buttons("Model:Box,Sketch:PenTool,Assembly:Boxes");
+  $("#modes").innerHTML = buttons(
+    "Model:Box,Sketch:PenTool,Assembly:Boxes,Make Drawing:FileImage",
+  );
   $("#status").textContent = tool
     ? "Editing Sketch"
     : tab === "Assembly"
@@ -328,11 +362,11 @@ function tree() {
     '"><small>' +
     arrow +
     "</small>" +
-    pic(icon) +
+    classic(icon, pic) +
     escape(n) +
     "</button>";
   $("#tree").innerHTML =
-    row(doc.name, "Box", "Rename", "", "▾") +
+    row(doc.name + " (Default)", "Box", "Rename", "", "▾") +
     row(
       "Solid Bodies (" + doc.items.filter((f) => !line(f)).length + ")",
       "Folder",
@@ -440,6 +474,7 @@ function form(title, fields, cb, info = "") {
                     "rx",
                     "ry",
                     "rz",
+                    "axisX",
                     "spacing",
                     "offset",
                   ].includes(k)
@@ -470,7 +505,72 @@ function form(title, fields, cb, info = "") {
     dialog.close();
     cb(out);
   };
+  const docked =
+    innerWidth > 650 &&
+    !$("aside").hidden &&
+    !["Quick Help", "New", "Sample Part", "Rename"].includes(title);
+  dialog.classList.toggle("docked", docked);
+  if (docked) {
+    const rect = $("aside").getBoundingClientRect();
+    dialog.style.cssText =
+      "left:" +
+      rect.left +
+      "px;top:" +
+      rect.top +
+      "px;width:" +
+      rect.width +
+      "px;height:" +
+      rect.height +
+      "px";
+    el.querySelector("div").after(
+      Object.assign(document.createElement("small"), {
+        textContent: "Lengths in mm  /  Angles in degrees",
+      }),
+    );
+  } else dialog.style.cssText = "";
   dialog.showModal();
+  if (title.startsWith("Extruded")) {
+    const f = item(),
+      axis = { Front: "z", Top: "y", Right: "x" }[f.plane];
+    const mat = new T.MeshBasicMaterial({
+      color: 0xffc000,
+      transparent: true,
+      opacity: 0.55,
+      side: T.DoubleSide,
+    });
+    let preview;
+    fit("Isometric");
+    const update = () => {
+      if (preview) {
+        scene.remove(preview);
+        preview.geometry.dispose();
+      }
+      let [depth, offset] = Array.from(
+        el.querySelectorAll("input"),
+        (node) => +node.value,
+      );
+      if (depth > 0) {
+        preview = new T.Mesh(geometry({ ...f, depth, [axis]: offset }), mat);
+        scene.add(preview);
+      }
+      render();
+    };
+    el.oninput = update;
+    update();
+    dialog.addEventListener(
+      "close",
+      () => {
+        el.oninput = null;
+        if (preview) {
+          scene.remove(preview);
+          preview.geometry.dispose();
+        }
+        mat.dispose();
+        render();
+      },
+      { once: true },
+    );
+  }
 }
 const bounds = (f) =>
   new T.Box3().setFromBufferAttribute(geometry(f).attributes.position);
@@ -623,6 +723,24 @@ function combine(target, source, cut, profile = doc.items[source]) {
   }, true);
 }
 function act(n) {
+  if (dialog.open) return;
+  if (n === "Finish") {
+    if (points.length >= 2) finish();
+    else endSketch();
+    return;
+  }
+  if (n === "Cancel Sketch" || n === "Select") {
+    endSketch();
+    sel = -1;
+    rebuild();
+    return;
+  }
+  if (n === "Rebuild") {
+    rebuild();
+    fit();
+    return;
+  }
+
   if (n.startsWith("id")) {
     sel = +n.slice(2);
     rebuild();
@@ -719,7 +837,7 @@ function act(n) {
         "SolidCAD",
         {},
         () => {},
-        "<p>File → New starts a blank part. Choose Front, Top or Right Plane in the tree. Under Sketch select Rectangle or Circle and click twice. For a polygon, click vertices then press Enter. Choose Extruded Boss/Base for depth.</p><p>Double-click a body to edit. Assembly → Insert Part loads a saved .scadweb project. Mate aligns bounding faces once. All lengths are mm and rotations are degrees.</p><p>Ctrl+S saves a copy. Ctrl+Z undoes. F fits the view. Esc cancels sketching. Work autosaves locally.</p>",
+        "<p>File → New starts a blank part. Choose Front, Top or Right Plane in the tree. Under Sketch select Rectangle or Circle and click twice. For a polygon, click vertices then press Enter. Choose Extruded Boss/Base for depth.</p><p>Double-click a body to edit. Assembly → Insert Part loads a saved .scadweb project. Mate aligns bounding faces once. All lengths are mm and rotations are degrees.</p><p>Drawing → Make Drawing opens a four-view sheet. F9 toggles the tree. Ctrl+1/4/5/7 switches views. Ctrl+S saves a copy. Ctrl+Z undoes. F fits the view. Esc cancels sketching. Work autosaves locally.</p>",
       );
     case "Feature Tree":
       $("#filter input").value = "";
@@ -757,6 +875,77 @@ function act(n) {
             : { radius: 20, height: 45 },
         (v) => add({ type: n, name: n + (doc.items.length + 1), ...v }),
       );
+    case "Make Drawing": {
+      if (!model.children.length) return notice("Show a part first");
+      const sheet = drawing(renderer, model, doc.name);
+      render();
+      const popup = document.createElement("dialog");
+      popup.id = "sheet";
+      popup.innerHTML =
+        "<section><b>Sheet1 — A3</b><button>Save PNG</button><button>Close</button></section>";
+      popup.append(sheet);
+      document.body.append(popup);
+      popup.querySelector("button").onclick = () =>
+        sheet.toBlob((blob) => download(blob, "png"));
+      popup.querySelector("button:last-child").onclick = () => popup.close();
+      popup.onclose = () => popup.remove();
+      popup.showModal();
+      return;
+    }
+    case "Hole Wizard": {
+      if (!f || line(f)) return notice("Select a solid for the through hole");
+      const box = bounds(f),
+        c = box.getCenter(new T.Vector3()),
+        sz = size(f);
+      return form(
+        n,
+        { diameter: 10, x: c.x, z: c.z },
+        (v) =>
+          change(() => {
+            (f.ops ??= []).push({
+              cut: true,
+              item: {
+                type: "Cylinder",
+                name: "Through Hole",
+                radius: v.diameter / 2,
+                height: sz.y + 2,
+                x: v.x,
+                y: c.y,
+                z: v.z,
+              },
+            });
+          }),
+        "<p>Through All · Top Plane (Y direction)</p>",
+      );
+    }
+    case "Revolved Boss/Base": {
+      if (!f || !line(f) || !f.closed)
+        return notice("Select a closed sketch to revolve");
+      const left = Math.min(...f.points.map((p) => p[0])) - (f.radius || 0);
+      return form(
+        n,
+        { axisX: left - 10 },
+        (v) => {
+          if (v.axisX > left)
+            return notice("Choose an axis at or left of the sketch");
+          change(
+            () =>
+              Object.assign(f, {
+                revolve: true,
+                axisX: v.axisX,
+                name: "Revolve" + (sel + 1),
+              }),
+            true,
+          );
+          tab = "Features";
+          ui();
+          fit("Isometric");
+        },
+        "<p>360° around a vertical sketch axis. Maximum X = " +
+          left +
+          " mm</p>",
+      );
+    }
     case "Extruded Cut":
     case "Extruded Boss/Base": {
       if (!f || !line(f) || !f.closed) {
@@ -970,7 +1159,17 @@ $("#file").onchange = async (e) => {
   input.value = "";
 };
 onkeydown = (e) => {
-  if (dialog.open || e.target.matches("input")) return;
+  if ($("dialog[open]") || e.target.matches("input")) return;
+  if (e.key === "F9") {
+    e.preventDefault();
+    $("aside").toggleAttribute("hidden");
+    return;
+  }
+  if (e.ctrlKey && "15784".includes(e.key)) {
+    e.preventDefault();
+    act({ 1: "Front", 5: "Top", 7: "Isometric", 8: plane, 4: "Right" }[e.key]);
+    return;
+  }
   if (e.key === "Escape") {
     endSketch();
     sel = -1;

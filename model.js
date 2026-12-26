@@ -106,6 +106,14 @@ function shape(f) {
       let pts = f.points.map((p) => new T.Vector3(...p, 0));
       if (f.kind === "Circle") s.absarc(pts[0].x, pts[0].y, r, 0, tau);
       else s.setFromPoints(pts);
+      if (f.revolve) {
+        const profile = s
+          .getPoints(48)
+          .map((p) => new T.Vector2(p.x - f.axisX, p.y));
+        if (T.ShapeUtils.isClockWise(profile)) profile.reverse();
+        profile.push(profile[0].clone());
+        return new T.LatheGeometry(profile, 96).translate(f.axisX, 0, 0);
+      }
       if (!d)
         return new T.BufferGeometry().setFromPoints(
           f.kind === "Circle"

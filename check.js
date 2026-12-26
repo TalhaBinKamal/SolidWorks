@@ -4,7 +4,8 @@ const browser = await chromium.launch({
   args: ["--no-sandbox", "--enable-unsafe-swiftshader"],
 });
 const p = await browser.newPage({ viewport: { width: 1360, height: 850 } });
-p.on("pageerror", console.error);
+const errors = [];
+p.on("pageerror", (e) => errors.push(e.message));
 p.on("console", (m) => {
   if (m.type() === "error") console.log(m.text());
 });
@@ -23,6 +24,11 @@ const verify = async (count) => {
   if ((await state()).length !== count) throw Error("Unexpected item count");
 };
 try {
+  await click("Make Drawing");
+  const png = p.waitForEvent("download");
+  await p.getByText("Save PNG").click();
+  await (await png).saveAs("/tmp/drawing.png");
+  await p.getByText("Close", { exact: true }).click();
   await click("New");
   await ok();
   await verify(0);
@@ -37,6 +43,19 @@ try {
   await click("Extruded Boss/Base");
   await ok();
   if ((await state())[0].depth !== 25) throw Error("Extrusion failed");
+  await click("Hole Wizard");
+  await ok();
+  if (!(await state())[0].ops[0].cut) throw Error("Hole missing");
+  await click("Undo");
+  await click("Undo");
+  await click("id0");
+  await click("Revolved Boss/Base");
+  await ok();
+  if (!(await state())[0].revolve) throw Error("Revolve failed");
+  await click("Undo");
+  await click("id0");
+  await click("Extruded Boss/Base");
+  await ok();
   await click("Assembly");
   await click("Duplicate");
   await verify(2);
@@ -58,6 +77,8 @@ try {
   await p.locator("#file").setInputFiles(file);
   await p.waitForTimeout(300);
   await verify(4);
+  if (errors.length) throw Error(errors.join(" / "));
+  console.log("Drawing, through hole and revolve passed");
   console.log(
     "Sketch, extrusion, duplicate, mate, undo/redo, save, STL and insert passed",
   );

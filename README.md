@@ -17,3 +17,12 @@ Drag to rotate, right-drag to pan, scroll to zoom, F to fit. Ctrl+Z and Ctrl+Y u
 ## Scope
 
 This is a mesh-based prototype with independent bodies. It does not implement native SOLIDWORKS formats, parametric constraints, associative mates, technical drawing sheets or manufacturing validation. Intersections and coincident faces may require inspection before printing. Dimensions of the sample features are independent. Use trusted project files.
+
+## Classic workspace
+
+The 2014-style CommandManager, FeatureManager tree, docked property controls and search box are an independent implementation. Use F9 for the tree, Ctrl+1 for front, Ctrl+4 for right, Ctrl+5 for top, Ctrl+7 for isometric and Ctrl+8 for the selected plane. Browser shortcuts can take precedence.
+
+- Extruded Boss/Base and Extruded Cut show a translucent preview while editing depth and offset.
+- Revolved Boss/Base takes a closed sketch and a vertical axis at or left of its leftmost point. It produces a full 360-degree revolution.
+- Hole Wizard cuts a straight through hole along global Y at an X/Z location. It does not model threads or counterbores.
+- Drawing → Make Drawing renders visible geometry in four views with overall dimensions. Save PNG exports an A3-proportioned reference image. The sheet is a snapshot without editable annotations or scale guarantees.

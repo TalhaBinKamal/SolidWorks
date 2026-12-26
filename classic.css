@@ -1,0 +1,315 @@
+body {
+  font:
+    12px Tahoma,
+    Arial,
+    sans-serif;
+  color: #151719;
+}
+header {
+  height: 32px;
+  gap: 7px;
+  padding: 0 7px;
+  background: linear-gradient(#fff, #e6e9ee 50%, #d5dae2 51%, #ebedf1);
+}
+strong {
+  font-size: 19px;
+  letter-spacing: -0.9px;
+}
+header small {
+  font-weight: bold;
+  color: #ac2620;
+  font-style: italic;
+  margin-left: -4px;
+}
+#quick i {
+  height: 20px;
+  margin: 2px;
+}
+#quick button,
+nav button,
+#heads button {
+  padding: 3px 5px;
+}
+#quick button svg {
+  fill: #d4e6fa;
+}
+#quick button:nth-last-child(2) svg {
+  color: #248839;
+}
+#title {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#search {
+  width: 176px;
+  font-size: 12px;
+  padding: 2px 5px;
+  border: 1px solid #858d9b;
+}
+button,
+dialog {
+  border-radius: 1px;
+}
+button:hover,
+button.active {
+  background: linear-gradient(#ffefb0, #ffd47a);
+  border-color: #e2a545;
+}
+#ribbon {
+  min-height: 76px;
+  padding: 0 4px;
+  background: linear-gradient(#fafbfd, #e3e6eb);
+  border: 1px solid #adb5c1;
+  margin: 0 2px;
+}
+#ribbon button {
+  height: 73px;
+  font-size: 11.5px;
+  min-width: 56px;
+  line-height: 14px;
+  padding: 5px 8px;
+  gap: 4px;
+}
+#ribbon i {
+  height: 62px;
+  border-right: 1px solid #fff;
+  margin: 0 2px;
+}
+#ribbon button svg {
+  height: 32px;
+  width: 32px;
+}
+#ribbon button svg:not(:has(g)) {
+  stroke-width: 1.5;
+  fill: #e3ecff;
+  color: #23529c;
+}
+#tabs {
+  border-top: 0;
+  background: #d7dce3;
+  padding-left: 3px;
+}
+#tabs button,
+#modes button {
+  padding: 3px 13px;
+  background: linear-gradient(#c9ced6, #edeff3);
+  border: 1px solid #a1a9b5;
+  border-top: none;
+  border-radius: 0 0 4px 4px;
+  margin-right: 1px;
+}
+#tabs button.active,
+#modes button.active {
+  background: #f5f7f9;
+  border-bottom: 1px solid #9fa8b4;
+}
+aside {
+  background: #fff;
+  width: clamp(211px, 18%, 285px);
+  border-right: 5px ridge #d7dbe1;
+}
+#managers {
+  background: linear-gradient(#f4f5f7, #ced4dd);
+  border-bottom: 1px solid #929daa;
+}
+#managers button {
+  padding: 4px 10px;
+}
+#managers button:first-child svg {
+  color: #a5670d;
+  fill: #ffc753;
+}
+#filter {
+  border: 1px inset #ddd;
+  margin: 3px;
+  padding: 2px 5px;
+}
+#filter input {
+  font-size: 12px;
+}
+#tree {
+  padding: 2px 1px;
+}
+#tree button {
+  height: 22px;
+  font-size: 12px;
+  gap: 4px;
+  padding: 2px 0 2px 14px;
+}
+#tree button:first-child {
+  padding-left: 0;
+}
+#tree button.active {
+  background: #d5e6fb;
+  border-color: #a6c6e5;
+}
+#tree:after {
+  content: "";
+  display: block;
+  height: 4px;
+  border: 1px solid #3f699d;
+  background: linear-gradient(white, #4b83c2);
+  margin: 3px 5px;
+}
+#tree button[data-act="Origin"] svg {
+  color: #c11;
+}
+article {
+  background: linear-gradient(#bbc9df, #e4ebf5 40%, #fff 91%);
+}
+#heads {
+  top: 4px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+#heads button svg,
+#rail button svg {
+  width: 21px;
+  height: 21px;
+  fill: #cae3ff;
+  color: #254c80;
+}
+#rail {
+  top: 36px;
+  background: linear-gradient(90deg, #fff, #d4dae3);
+}
+#rail button {
+  padding: 6px;
+}
+#rail button:nth-child(2) svg {
+  color: #986c21;
+  fill: #ffda6b;
+}
+#rail button:nth-child(4) svg,
+#heads button:last-child svg {
+  color: #15793d;
+  fill: #78e49b;
+}
+#corner {
+  position: absolute;
+  top: 6px;
+  right: 41px;
+  display: flex;
+}
+#corner svg {
+  width: 30px;
+  height: 30px;
+  color: green;
+  stroke-width: 3;
+}
+#corner button + button svg {
+  color: #be2929;
+}
+footer {
+  background: linear-gradient(#f8f9fa, #d8dde5);
+  min-height: 25px;
+}
+#viewname {
+  left: 12px;
+  bottom: 5px;
+  right: auto;
+  color: black;
+}
+dialog.docked {
+  margin: 0;
+  border: 0;
+  border-right: 4px ridge #d6dce5;
+  box-shadow: none;
+  padding: 0;
+  background: #f1f2f4;
+}
+dialog.docked::backdrop {
+  background: transparent;
+}
+.docked form {
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+}
+.docked h3 {
+  background: linear-gradient(white, #cbd5e3);
+  margin: -10px -10px 0;
+  padding: 9px;
+  color: #202e41;
+  font-size: 13px;
+  order: -2;
+}
+.docked form div {
+  order: -1;
+  justify-content: flex-end;
+  flex-direction: row-reverse;
+  border-bottom: 1px solid #aab3c1;
+  margin: 0 -10px 12px;
+  padding: 3px;
+}
+.docked button {
+  background: none;
+  border: 0;
+  color: #b12423;
+  padding: 2px 7px;
+}
+.docked button:before {
+  content: "✖";
+  font-size: 20px;
+}
+.docked button:last-child {
+  color: #18822a;
+}
+.docked button:last-child:before {
+  content: "✔";
+}
+.docked button:hover {
+  background: #ffeba3;
+}
+.docked label {
+  margin: 5px 0;
+}
+.docked input,
+.docked select {
+  width: 62%;
+  min-width: 0;
+  padding: 5px;
+}
+.docked small {
+  color: #596371;
+  margin-top: 13px;
+}
+@media (max-width: 1050px) {
+  #search {
+    display: none;
+  }
+}
+@media (max-width: 650px) {
+  #title,
+  header small {
+    display: none;
+  }
+  #quick button {
+    padding: 3px;
+  }
+}
+#sheet {
+  width: min(94vw, 119vh);
+  padding: 0;
+  max-height: 96vh;
+  background: #e2e6ee;
+}
+#sheet section {
+  padding: 4px 10px;
+}
+#sheet b {
+  flex: 1;
+}
+#sheet button {
+  border: 1px solid #a0a9b5;
+  margin-left: 8px;
+  padding: 5px 14px;
+}
+#sheet canvas {
+  position: static;
+  display: block;
+  height: auto;
+  width: 100%;
+}
