@@ -1,28 +1,18 @@
-# SolidCAD
+# SOLIDWORKS 2014 Web Workspace
 
-An independent browser-based CAD prototype built with Three.js and three-bvh-csg. Requires WebGL 2 and a desktop browser. No server or login required.
+An interactive browser-based 3D CAD application styled and organized like **SOLIDWORKS 2014**, built with Three.js and `three-bvh-csg`. Requires WebGL 2 and a modern desktop browser. No server or login required.
 
-Run `npm ci` and `npm run dev`. Run `npm test` with the dev server running and Chromium installed at /usr/bin/chromium, or set CHROMIUM to its path. Build static files with `npm run build`. GitHub Pages serves the contents of dist from the gh-pages branch.
+Run `npm ci` and `npm run dev`. Run `npm test` with the dev server running and Chromium/Chrome available (or set `CHROMIUM=/usr/bin/google-chrome`). Build static files with `npm run build`.
 
-## First part
+## SOLIDWORKS 2014 Interface & Features
 
-1. File → New. Select Front, Top or Right Plane in the tree.
-2. Choose Sketch and Rectangle. Click two corners. For Polygon or Line, press Enter to finish or click the first point to close.
-3. Smart Dimension edits profile dimensions. Extruded Boss/Base adds depth along the plane normal. To cut, draw a second profile and choose Extruded Cut with an overlapping depth and offset.
-4. Double-click a feature to edit. Use Assembly to duplicate bodies or insert another saved project. Move Component accepts millimeters and Euler angles in degrees. Mate places bounding faces or centers along a global axis once.
-5. Save downloads an editable .scadweb project. Open replaces the current model. The browser stores only the latest workspace locally. Export STL saves visible solid meshes in a single file.
-
-Drag to rotate, right-drag to pan, scroll to zoom, F to fit. Ctrl+Z and Ctrl+Y undo and redo.
-
-## Scope
-
-This is a mesh-based prototype with independent bodies. It does not implement native SOLIDWORKS formats, parametric constraints, associative mates, technical drawing sheets or manufacturing validation. Intersections and coincident faces may require inspection before printing. Dimensions of the sample features are independent. Use trusted project files.
-
-## Classic workspace
-
-The 2014-style CommandManager, FeatureManager tree, docked property controls and search box are an independent implementation. Use F9 for the tree, Ctrl+1 for front, Ctrl+4 for right, Ctrl+5 for top, Ctrl+7 for isometric and Ctrl+8 for the selected plane. Browser shortcuts can take precedence.
-
-- Extruded Boss/Base and Extruded Cut show a translucent preview while editing depth and offset.
-- Revolved Boss/Base takes a closed sketch and a vertical axis at or left of its leftmost point. It produces a full 360-degree revolution.
-- Hole Wizard cuts a straight through hole along global Y at an X/Z location. It does not model threads or counterbores.
-- Drawing → Make Drawing renders visible geometry in four views with overall dimensions. Save PNG exports an A3-proportioned reference image. The sheet is a snapshot without editable annotations or scale guarantees.
+- **Startup New SOLIDWORKS Document Dialog**: Just like SOLIDWORKS 2014, launching the app (or choosing `File → New`) presents the 3 document templates — **Part** (`.SLDPRT`), **Assembly** (`.SLDASM`), and **Drawing** (`.SLDDRW` standalone 2D engineering drawing with sheet size selection).
+- **Standalone 2D Engineering Drawing Workspace (`.SLDDRW`)**: Full 2D drafting & detailing directly on ISO/ANSI sheets (`A4`, `A3`, `A2`, `ANSI-A`, `ANSI-B`) with double borders, zone grids, third-angle projection symbol, and editable title blocks. Includes `View Layout`, `Annotation`, and `Sketch` ribbons with Line, Hidden Line, Centerline, Corner/Center Rectangle, Circle (with auto center marks), 3-Point Arc, Straight Slot, Polygon, ANSI31 Area Hatch, Trim Entities, Smart Dimension (Linear & `Ø` Diameter), Note, Balloon, Center Mark, Datum Feature, Section Line, Detail View, BOM Table, optional 3D Model View insertion, and PNG/SVG export.
+- **Menu Bar & Standard Toolbar**: Classic Windows 7 metallic chrome with pinnable `File / Edit / View / Insert / Tools / Window / Help` menus, Quick Access icons (New, Open, Save, Print, Undo, Redo, Select, traffic-light Rebuild, File Properties, Options), Search Commands box, and Help button.
+- **CommandManager & Tabs**: Full-color shaded 2014-style icons across `Features`, `Sketch`, `Evaluate`, `DimXpert`, `Assembly`, `Drawing`, and `View`.
+- **FeatureManager Design Tree**: 5 manager tabs (`FeatureManager`, `PropertyManager`, `ConfigurationManager`, `DimXpertManager`, `DisplayManager`), expandable **Display Pane (`>>`)** for per-feature visibility/wireframe/color/transparency, tree filter, collapsible splitter (`F9`), and interactive **Blue Rollback Bar** (`▲`/`▼`) to step through feature history.
+- **Docked PropertyManager & Flyout Tree**: Non-modal left-pane PropertyManager with classic blue group headers, live translucent yellow 3D previews, Confirmation Corner (`✔` / `✖`), and transparent Flyout FeatureManager tree.
+- **Heads-Up View Toolbar & View Selector Cube**: Zoom to Fit (`F`), interactive Zoom to Area box drag, Previous View, live clipping-plane **Section View**, View Orientation + **Spacebar View Selector Cube**, 5 **Display Styles** (Shaded With Edges, Shaded, Hidden Lines Removed, Hidden Lines Visible, Wireframe), Hide/Show Items (3D Planes, Origin, Sketches), Appearances, Studio Scenes (`3 Point Faded`, `Plain White`, `Studio Room`, `Soft Spotlight`, `Dark Gradient`), and View Settings (RealView, Floor Shadows, Zebra Stripes).
+- **2D Sketcher**: Line, Centerline, Corner Rectangle, Center Rectangle, Straight Slot, Circle, and Polygon with red 2D Origin, grid snap, horizontal/vertical (`H`/`V`) inference guidelines, and live dimension readouts.
+- **3D Modeling & Evaluation**: Extruded Boss/Base & Cut (Blind, Mid Plane, Through All, Reverse, Draft angle, Offset), Revolved Boss/Base (custom angle up to 360°), Hole Wizard (Simple Through, Counterbore, Countersink, Blind), Fillet, Chamfer, Shell, Linear & Circular Patterns, Mirror, Reference Planes, Combine/Subtract, Assembly Mate & Exploded View, **Material Library** with exact mesh **Mass Properties** (mass, volume, surface area, center of mass), STL export, and ANSI/ISO A3 4-view Engineering Drawing sheets (`Make Drawing`).
+- **Task Pane, S-Key Shortcut Bar & Context Menu**: Slide-out right Task Pane (Resources & Sample Parts, Design Library, File Explorer, View Palette, Appearances/Scenes, Custom Properties), `S` key contextual Shortcut Bar, right-click Context Toolbar + Menu, bottom `Model / 3D Views / Motion Study 1` strip, live `X/Y/Z` coordinates, and clickable `MMGS / IPS / CGS / MKS` unit switcher.

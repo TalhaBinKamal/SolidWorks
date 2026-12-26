@@ -1,315 +1,1589 @@
-body {
-  font:
-    12px Tahoma,
-    Arial,
-    sans-serif;
-  color: #151719;
+/* ============================================================================
+   SOLIDWORKS 2014 AUTHENTIC VISUAL THEME (Windows 7 Metallic Aero / Silver-Blue)
+   ============================================================================ */
+
+/* --- Top Menu Bar & Standard Toolbar --- */
+header#menubar {
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  background: linear-gradient(180deg, #fbfcfe 0%, #e6ecf4 48%, #d4dce8 50%, #e7edf5 100%);
+  border-bottom: 1px solid #9da8b8;
+  flex-shrink: 0;
 }
-header {
-  height: 32px;
-  gap: 7px;
-  padding: 0 7px;
-  background: linear-gradient(#fff, #e6e9ee 50%, #d5dae2 51%, #ebedf1);
+
+#brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 4px 1px 2px;
+  cursor: pointer;
 }
-strong {
-  font-size: 19px;
-  letter-spacing: -0.9px;
-}
-header small {
-  font-weight: bold;
-  color: #ac2620;
-  font-style: italic;
-  margin-left: -4px;
-}
-#quick i {
+
+#sw-badge svg {
+  width: 20px;
   height: 20px;
-  margin: 2px;
+  display: block;
 }
-#quick button,
-nav button,
-#heads button {
-  padding: 3px 5px;
+
+#brand strong {
+  font: bold italic 16px/1 Arial, sans-serif;
+  color: #be1d19;
+  letter-spacing: -0.6px;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.8);
 }
-#quick button svg {
-  fill: #d4e6fa;
+
+#brand small {
+  font: bold italic 10.5px/1 Arial, sans-serif;
+  color: #5c6675;
+  margin-left: -2px;
+  align-self: flex-end;
+  padding-bottom: 1px;
 }
-#quick button:nth-last-child(2) svg {
-  color: #248839;
+
+nav#menus {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  border-left: 1px solid #bcc5d2;
+  padding-left: 4px;
 }
+
+nav#menus.unpinned {
+  display: none;
+}
+
+nav#menus button {
+  padding: 2px 6px;
+  height: 22px;
+  font-size: 11.5px;
+  color: #18202b;
+}
+
+#pin-menu {
+  font-size: 11px;
+  padding: 1px 3px;
+  height: 20px;
+  opacity: 0.72;
+}
+
+#pin-menu.pinned {
+  opacity: 1;
+  background: linear-gradient(180deg, #ffe9a8, #f9cc66);
+  border-color: #d69c38;
+}
+
+#quick {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  border-left: 1px solid #b5bfd0;
+  padding-left: 5px;
+}
+
+#quick button {
+  width: 24px;
+  height: 23px;
+  padding: 2px;
+}
+
+#quick button .sw-ico {
+  width: 17px;
+  height: 17px;
+}
+
 #title {
-  margin: 0;
+  flex: 1;
+  text-align: center;
+  font-size: 11.5px;
+  color: #202938;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 8px;
+}
+
+/* Search Commands box (SW 2014 style) */
+#search-wrap {
+  display: inline-flex;
+  align-items: center;
+  background: #ffffff;
+  border: 1px solid #8b98ab;
+  border-radius: 2px;
+  height: 21px;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+#search-mode {
+  padding: 0 5px;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  color: #265187;
+  background: linear-gradient(180deg, #f4f7fb, #dce5f2);
+  border-right: 1px solid #b3bfd0;
+}
+
+#search {
+  width: 158px;
+  height: 19px;
+  border: 0;
+  outline: none;
+  padding: 0 5px;
+  font-size: 11px;
+  background: transparent;
+}
+
+#search-go {
+  width: 21px;
+  height: 19px;
+  padding: 0;
+  font-size: 11px;
+  border: 0;
+  border-left: 1px solid #d2dbe6;
+  border-radius: 0;
+  background: linear-gradient(180deg, #f6f9fc, #dfe6f0);
+}
+
+#help {
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #62a5ec 0%, #2465b5 100%);
+  border: 1px solid #1a4b8a;
+  color: #ffffff;
+  font-weight: bold;
+  font-size: 12px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+
+#help:hover {
+  background: linear-gradient(180deg, #79b7f5 0%, #2d74cb 100%);
+  border-color: #16447d;
+}
+
+/* SolidWorks 2014 Signature Warm Amber-Gold Hover & Active State */
+header button:hover,
+#ribbon button:hover,
+#ribbon button.active,
+#heads button:hover,
+#heads button.active,
+#rail button:hover,
+#rail button.active,
+#s-bar button:hover,
+.ctx-toolbar button:hover {
+  background: linear-gradient(180deg, #fff5cc 0%, #ffe087 48%, #f8c654 52%, #ffe38f 100%);
+  border-color: #d69d37;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+}
+
+header button:active,
+#ribbon button:active {
+  background: linear-gradient(180deg, #f2b749, #ffd473);
+  border-color: #b87e1b;
+}
+
+/* --- CommandManager (Ribbon + Bottom Tabs) --- */
+section#cmdmgr {
+  display: flex;
+  flex-direction: column;
+  background: #d6dde7;
+  border-bottom: 1px solid #9ba7b8;
+  flex-shrink: 0;
+}
+
+#ribbon {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  height: 70px;
+  padding: 2px 5px;
+  margin: 2px 3px 0;
+  background: linear-gradient(180deg, #fcfdfe 0%, #eff3f8 52%, #e2e8f0 54%, #edf1f7 100%);
+  border: 1px solid #aeb8c6;
+  border-radius: 2px 2px 0 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+#ribbon button {
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: center;
+  height: 64px;
+  min-width: 52px;
+  padding: 4px 6px 2px;
+  gap: 2px;
+  font-size: 10.8px;
+  line-height: 12px;
+  color: #1c2430;
+  text-align: center;
+}
+
+#ribbon button .sw-ico {
+  width: 28px;
+  height: 28px;
+}
+
+#ribbon i.sep {
+  height: 54px;
+  margin: 0 3px;
+}
+
+#tabs {
+  display: flex;
+  align-items: flex-start;
+  padding: 0 5px 2px;
+  gap: 2px;
+  background: linear-gradient(180deg, #d7dde7 0%, #cdd5e1 100%);
+}
+
+#tabs button {
+  height: 21px;
+  padding: 0 12px;
+  font-size: 11px;
+  color: #2c3847;
+  background: linear-gradient(180deg, #cdd5e0 0%, #e4e9f0 100%);
+  border: 1px solid #9faab9;
+  border-top: 0;
+  border-radius: 0 0 3px 3px;
+}
+
+#tabs button:hover {
+  background: linear-gradient(180deg, #e2e9f2, #f5f8fc);
+  border-color: #7d96b8;
+}
+
+#tabs button.active {
+  background: linear-gradient(180deg, #edf1f7 0%, #ffffff 100%);
+  border-color: #9ba7b8;
+  border-bottom: 1px solid #8a97aa;
+  color: #101820;
+  font-weight: bold;
+  margin-top: -1px;
+  padding-top: 1px;
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.06);
+}
+
+/* --- Left Pane: FeatureManager / PropertyManager / Other Managers --- */
+aside#left-pane {
+  width: 256px;
+  min-width: 196px;
+  max-width: 440px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-right: 1px solid #9ba7b8;
+}
+
+#left-pane.collapsed {
+  display: none;
+}
+
+#managers-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 27px;
+  padding: 0 3px;
+  background: linear-gradient(180deg, #f3f6fa 0%, #d4dce8 100%);
+  border-bottom: 1px solid #9ba7b8;
+  flex-shrink: 0;
+}
+
+#managers {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
+#managers button {
+  width: 30px;
+  height: 23px;
+  padding: 2px;
+  border-radius: 2px 2px 0 0;
+}
+
+#managers button .sw-ico {
+  width: 17px;
+  height: 17px;
+}
+
+#managers button.active {
+  background: #ffffff;
+  border: 1px solid #9ba7b8;
+  border-bottom-color: #ffffff;
+  margin-bottom: -2px;
+  padding-bottom: 3px;
+}
+
+#dp-toggle {
+  width: 22px;
+  height: 20px;
+  font-size: 12px;
+  font-weight: bold;
+  color: #365278;
+  padding: 0;
+}
+
+#dp-toggle.active {
+  background: linear-gradient(180deg, #ffe9a8, #f7c759);
+  border-color: #c9922c;
+}
+
+#tree-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+}
+
+#tree-split-handle {
+  height: 5px;
+  background: linear-gradient(180deg, #dde4ee, #c6d0de);
+  border-bottom: 1px solid #a6b2c2;
+  cursor: ns-resize;
+}
+
+#filter {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 5px 3px;
+  padding: 1px 5px;
+  height: 22px;
+  background: #ffffff;
+  border: 1px solid #9aa7b8;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+#filter .funnel {
+  color: #2f65a6;
+  font-size: 11px;
+}
+
+#filter input {
+  border: 0;
+  outline: none;
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+}
+
+#filter-clear {
+  padding: 0 3px;
+  font-size: 12px;
+  color: #6c7a8d;
+}
+
+#tree-columns {
+  display: grid;
+  grid-template-columns: 1fr 22px 22px 22px 22px;
+  align-items: center;
+  padding: 2px 6px;
+  font-size: 10.5px;
+  color: #46576e;
+  background: linear-gradient(180deg, #f3f6fa, #dfe6f0);
+  border-top: 1px solid #c3cddb;
+  border-bottom: 1px solid #b5c0cf;
+  text-align: center;
+}
+
+#tree-columns .col-name {
+  text-align: left;
+  font-weight: bold;
+}
+
+#tree {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 2px 2px 4px;
+}
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  height: 21px;
+  padding-right: 4px;
+  border: 1px solid transparent;
+  border-radius: 1px;
+}
+
+.tree-row:hover {
+  background: #edf4fc;
+  border-color: #c7dcf5;
+}
+
+.tree-row.active {
+  background: linear-gradient(180deg, #dcebfb 0%, #c1ddf8 100%);
+  border-color: #7eb0e6;
+}
+
+.tree-row.suppressed {
+  opacity: 0.48;
+  font-style: italic;
+}
+
+.tree-row .tree-btn {
+  flex: 1;
+  min-width: 0;
+  height: 19px;
+  justify-content: flex-start;
+  padding: 0 3px;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  font-size: 11.5px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-#search {
-  width: 176px;
-  font-size: 12px;
-  padding: 2px 5px;
-  border: 1px solid #858d9b;
+
+.tree-row .tree-btn:hover {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
 }
-button,
-dialog {
+
+.tree-row.root .tree-btn {
+  font-weight: bold;
+  color: #142233;
+}
+
+.tree-row.indent-1 .tree-btn {
+  padding-left: 12px;
+}
+
+.tree-row.indent-2 .tree-btn {
+  padding-left: 28px;
+}
+
+.tree-row .twisty {
+  width: 12px;
+  height: 14px;
+  padding: 0;
+  font-size: 9px;
+  color: #54667d;
+  flex-shrink: 0;
+}
+
+.tree-row .sw-ico {
+  width: 15px;
+  height: 15px;
+}
+
+.tree-dp {
+  display: grid;
+  grid-template-columns: 22px 22px 22px 22px;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.tree-dp button {
+  width: 20px;
+  height: 18px;
+  padding: 0;
+  font-size: 11px;
+  color: #36547a;
+}
+
+.tree-dp .swatch {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border: 1px solid #495a70;
   border-radius: 1px;
 }
-button:hover,
-button.active {
-  background: linear-gradient(#ffefb0, #ffd47a);
-  border-color: #e2a545;
-}
-#ribbon {
-  min-height: 76px;
-  padding: 0 4px;
-  background: linear-gradient(#fafbfd, #e3e6eb);
-  border: 1px solid #adb5c1;
-  margin: 0 2px;
-}
-#ribbon button {
-  height: 73px;
-  font-size: 11.5px;
-  min-width: 56px;
-  line-height: 14px;
-  padding: 5px 8px;
-  gap: 4px;
-}
-#ribbon i {
-  height: 62px;
-  border-right: 1px solid #fff;
-  margin: 0 2px;
-}
-#ribbon button svg {
-  height: 32px;
-  width: 32px;
-}
-#ribbon button svg:not(:has(g)) {
-  stroke-width: 1.5;
-  fill: #e3ecff;
-  color: #23529c;
-}
-#tabs {
-  border-top: 0;
-  background: #d7dce3;
-  padding-left: 3px;
-}
-#tabs button,
-#modes button {
-  padding: 3px 13px;
-  background: linear-gradient(#c9ced6, #edeff3);
-  border: 1px solid #a1a9b5;
-  border-top: none;
-  border-radius: 0 0 4px 4px;
-  margin-right: 1px;
-}
-#tabs button.active,
-#modes button.active {
-  background: #f5f7f9;
-  border-bottom: 1px solid #9fa8b4;
-}
-aside {
-  background: #fff;
-  width: clamp(211px, 18%, 285px);
-  border-right: 5px ridge #d7dbe1;
-}
-#managers {
-  background: linear-gradient(#f4f5f7, #ced4dd);
-  border-bottom: 1px solid #929daa;
-}
-#managers button {
-  padding: 4px 10px;
-}
-#managers button:first-child svg {
-  color: #a5670d;
-  fill: #ffc753;
-}
-#filter {
-  border: 1px inset #ddd;
-  margin: 3px;
-  padding: 2px 5px;
-}
-#filter input {
-  font-size: 12px;
-}
-#tree {
-  padding: 2px 1px;
-}
-#tree button {
-  height: 22px;
-  font-size: 12px;
-  gap: 4px;
-  padding: 2px 0 2px 14px;
-}
-#tree button:first-child {
-  padding-left: 0;
-}
-#tree button.active {
-  background: #d5e6fb;
-  border-color: #a6c6e5;
-}
-#tree:after {
-  content: "";
-  display: block;
-  height: 4px;
-  border: 1px solid #3f699d;
-  background: linear-gradient(white, #4b83c2);
-  margin: 3px 5px;
-}
-#tree button[data-act="Origin"] svg {
-  color: #c11;
-}
-article {
-  background: linear-gradient(#bbc9df, #e4ebf5 40%, #fff 91%);
-}
-#heads {
-  top: 4px;
-  background: transparent;
-  border: 0;
-  box-shadow: none;
-}
-#heads button svg,
-#rail button svg {
-  width: 21px;
-  height: 21px;
-  fill: #cae3ff;
-  color: #254c80;
-}
-#rail {
-  top: 36px;
-  background: linear-gradient(90deg, #fff, #d4dae3);
-}
-#rail button {
-  padding: 6px;
-}
-#rail button:nth-child(2) svg {
-  color: #986c21;
-  fill: #ffda6b;
-}
-#rail button:nth-child(4) svg,
-#heads button:last-child svg {
-  color: #15793d;
-  fill: #78e49b;
-}
-#corner {
-  position: absolute;
-  top: 6px;
-  right: 41px;
+
+/* Blue Rollback Bar (Iconic SW 2014 Feature) */
+#rollback-bar {
   display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px 5px;
+  border-top: 1px solid #e4e9f0;
+  background: #f8fafc;
 }
-#corner svg {
-  width: 30px;
-  height: 30px;
-  color: green;
-  stroke-width: 3;
+
+#rollback-bar .rb-line {
+  flex: 1;
+  height: 5px;
+  border: 1px solid #2b5c99;
+  border-radius: 1px;
+  background: linear-gradient(180deg, #b8dafc 0%, #3d7dc9 55%, #1f5599 100%);
+  cursor: ns-resize;
 }
-#corner button + button svg {
-  color: #be2929;
+
+#rollback-bar .rb-controls {
+  display: inline-flex;
+  gap: 2px;
 }
-footer {
-  background: linear-gradient(#f8f9fa, #d8dde5);
-  min-height: 25px;
-}
-#viewname {
-  left: 12px;
-  bottom: 5px;
-  right: auto;
-  color: black;
-}
-dialog.docked {
-  margin: 0;
-  border: 0;
-  border-right: 4px ridge #d6dce5;
-  box-shadow: none;
+
+#rollback-bar button {
+  width: 18px;
+  height: 16px;
   padding: 0;
-  background: #f1f2f4;
+  font-size: 8px;
+  color: #24528c;
+  background: linear-gradient(180deg, #f8fafd, #dce5f2);
+  border: 1px solid #9eb0c7;
 }
-dialog.docked::backdrop {
-  background: transparent;
+
+/* Splitter with Mid-Edge Collapse Arrow */
+#pane-splitter {
+  width: 6px;
+  background: linear-gradient(90deg, #dfe5ee, #c6d0de, #dfe5ee);
+  border-right: 1px solid #9ba7b8;
+  cursor: ew-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 6;
 }
-.docked form {
+
+#pane-collapse {
+  width: 10px;
+  height: 44px;
+  padding: 0;
+  font-size: 8px;
+  color: #2d4c75;
+  background: linear-gradient(90deg, #f4f7fb, #cdd8e8);
+  border: 1px solid #8a9bb3;
+  border-radius: 0 3px 3px 0;
+  margin-left: 3px;
+}
+
+#pane-collapse:hover {
+  background: linear-gradient(90deg, #fff3c4, #f8ca5e);
+  border-color: #c9922c;
+}
+
+/* --- PropertyManager (Docked Left Pane — Exact SW 2014 Blue Group Boxes) --- */
+#prop-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background: #eef2f7;
   display: flex;
   flex-direction: column;
-  padding: 10px;
 }
-.docked h3 {
-  background: linear-gradient(white, #cbd5e3);
-  margin: -10px -10px 0;
-  padding: 9px;
-  color: #202e41;
-  font-size: 13px;
-  order: -2;
+
+#prop-form {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
 }
-.docked form div {
-  order: -1;
-  justify-content: flex-end;
-  flex-direction: row-reverse;
-  border-bottom: 1px solid #aab3c1;
-  margin: 0 -10px 12px;
-  padding: 3px;
+
+.pm-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: linear-gradient(180deg, #ffffff 0%, #d2dfef 100%);
+  border-bottom: 1px solid #9ab0cc;
+  font-weight: bold;
+  font-size: 12px;
+  color: #163257;
 }
-.docked button {
-  background: none;
-  border: 0;
-  color: #b12423;
-  padding: 2px 7px;
+
+.pm-head .sw-ico {
+  width: 18px;
+  height: 18px;
 }
-.docked button:before {
-  content: "✖";
-  font-size: 20px;
+
+.pm-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  background: #e3eaf4;
+  border-bottom: 1px solid #aebfd4;
 }
-.docked button:last-child {
-  color: #18822a;
+
+.pm-ok {
+  background: linear-gradient(180deg, #f7fcf8, #d4f0da);
+  border: 1px solid #59a86b;
+  color: #116b25;
+  font-weight: bold;
+  padding: 3px 10px;
+  gap: 4px;
 }
-.docked button:last-child:before {
-  content: "✔";
+
+.pm-ok:hover {
+  background: linear-gradient(180deg, #e1fae6, #a8e4b6);
 }
-.docked button:hover {
-  background: #ffeba3;
+
+.pm-cancel {
+  background: linear-gradient(180deg, #fff8f8, #f7d9d9);
+  border: 1px solid #c97373;
+  color: #a61e1c;
+  font-weight: bold;
+  padding: 3px 9px;
 }
-.docked label {
-  margin: 5px 0;
+
+.pm-cancel:hover {
+  background: linear-gradient(180deg, #ffe8e8, #f2bcbc);
 }
-.docked input,
-.docked select {
-  width: 62%;
-  min-width: 0;
-  padding: 5px;
+
+.pm-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
-.docked small {
-  color: #596371;
-  margin-top: 13px;
+
+.pm-group {
+  background: #f8fafc;
+  border: 1px solid #aec0d6;
+  border-radius: 2px;
+  overflow: hidden;
 }
-@media (max-width: 1050px) {
-  #search {
-    display: none;
-  }
+
+.pm-group-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 7px;
+  background: linear-gradient(180deg, #e7f0fa 0%, #c8dbf0 100%);
+  border-bottom: 1px solid #aec0d6;
+  font-weight: bold;
+  font-size: 11px;
+  color: #1a3a63;
 }
-@media (max-width: 650px) {
-  #title,
-  header small {
-    display: none;
-  }
-  #quick button {
-    padding: 3px;
-  }
+
+.pm-group-content {
+  padding: 6px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
-#sheet {
-  width: min(94vw, 119vh);
-  padding: 0;
-  max-height: 96vh;
-  background: #e2e6ee;
+
+.pm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
 }
-#sheet section {
-  padding: 4px 10px;
-}
-#sheet b {
+
+.pm-row label {
+  color: #213042;
   flex: 1;
 }
-#sheet button {
-  border: 1px solid #a0a9b5;
-  margin-left: 8px;
-  padding: 5px 14px;
+
+.pm-row input[type="number"],
+.pm-row input[type="text"],
+.pm-row select {
+  width: 118px;
+  height: 22px;
+  padding: 1px 5px;
+  border: 1px solid #8fa3bd;
+  background: #ffffff;
+  border-radius: 1px;
+  font-size: 11px;
 }
+
+.pm-row input[type="color"] {
+  width: 118px;
+  height: 22px;
+  padding: 1px;
+  border: 1px solid #8fa3bd;
+  background: #ffffff;
+}
+
+.pm-row input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+}
+
+.pm-info {
+  margin: 0;
+  font-size: 11px;
+  color: #3e526b;
+  line-height: 1.45;
+  padding: 5px 7px;
+  background: #eef4fc;
+  border: 1px solid #c3d5ea;
+  border-radius: 2px;
+}
+
+.pm-foot {
+  padding: 5px 8px;
+  font-size: 10.5px;
+  color: #5b6b80;
+  border-top: 1px solid #c8d3e0;
+  background: #e8eef6;
+}
+
+/* Alternative Manager Tabs (Configuration / Display / DimXpert) */
+#manager-alt {
+  flex: 1;
+  overflow-y: auto;
+  padding: 7px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.mgr-section {
+  border: 1px solid #c3d0e0;
+  border-radius: 2px;
+  background: #f8fafd;
+}
+
+.mgr-section h4 {
+  margin: 0;
+  padding: 4px 7px;
+  font-size: 11px;
+  background: linear-gradient(180deg, #ebf1f8, #d4e0ee);
+  border-bottom: 1px solid #c3d0e0;
+  color: #1d3c66;
+}
+
+.mgr-section-body {
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+/* --- Flyout FeatureManager (Visible in Top-Left of Viewport during PropertyManager) --- */
+#flyout-tree {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  z-index: 8;
+  min-width: 186px;
+  max-height: 60%;
+  overflow-y: auto;
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(2px);
+  border: 1px solid rgba(130, 154, 184, 0.65);
+  border-radius: 2px;
+  padding: 3px 5px;
+  font-size: 11px;
+  box-shadow: 0 2px 6px rgba(32, 52, 78, 0.14);
+}
+
+#flyout-tree .fly-head {
+  font-weight: bold;
+  color: #163257;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 2px;
+}
+
+#flyout-tree .sw-ico {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+#flyout-tree .fly-list {
+  margin-top: 3px;
+  border-top: 1px solid rgba(155, 175, 200, 0.5);
+  padding-top: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+#flyout-tree button {
+  justify-content: flex-start;
+  height: 19px;
+  font-size: 11px;
+  padding: 0 4px;
+  width: 100%;
+}
+
+/* --- Heads-Up View Toolbar (Top Center of Graphics Area) --- */
+section#heads {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px 5px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(226, 234, 244, 0.86) 100%);
+  border: 1px solid rgba(145, 163, 188, 0.85);
+  border-radius: 3px;
+  box-shadow: 0 1px 4px rgba(30, 48, 72, 0.2);
+}
+
+#heads button {
+  height: 24px;
+  padding: 2px 4px;
+  gap: 2px;
+}
+
+#heads button .sw-ico {
+  width: 19px;
+  height: 19px;
+}
+
+#heads .caret {
+  font-size: 8px;
+  color: #364f70;
+  margin-left: -1px;
+}
+
+/* --- Confirmation Corner (Top Right of Graphics Area) --- */
+#corner {
+  position: absolute;
+  top: 8px;
+  right: 40px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+#corner button {
+  width: 34px;
+  height: 30px;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(140, 160, 186, 0.75);
+  border-radius: 3px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+
+#corner button .sw-ico {
+  width: 24px;
+  height: 24px;
+}
+
+/* --- SolidWorks 2014 Interactive View Selector Cube Popover --- */
+#view-selector {
+  position: absolute;
+  top: 42px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  width: 274px;
+  background: linear-gradient(180deg, #f9fbfe 0%, #e4ecf6 100%);
+  border: 1px solid #7f97b8;
+  border-radius: 3px;
+  box-shadow: 0 6px 20px rgba(20, 38, 66, 0.28);
+  padding: 7px;
+}
+
+.vs-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-weight: bold;
+  font-size: 11.5px;
+  color: #1a385e;
+  border-bottom: 1px solid #b9c9de;
+  padding-bottom: 4px;
+  margin-bottom: 6px;
+}
+
+.vs-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.vs-grid button {
+  height: 28px;
+  font-size: 11px;
+  background: linear-gradient(180deg, #ffffff, #e6eef8);
+  border: 1px solid #9eb2cc;
+  justify-content: flex-start;
+  padding: 2px 6px;
+}
+
+.vs-grid button:hover {
+  background: linear-gradient(180deg, #fff4c9, #f9cb60);
+  border-color: #d69d37;
+}
+
+.vs-cube-wrap {
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px solid #c5d3e5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.vs-cube-hint {
+  font-size: 10px;
+  color: #4a607a;
+  margin-bottom: 4px;
+}
+
+/* --- Reference Triad & View Name --- */
+#axis {
+  position: absolute;
+  bottom: 18px;
+  left: 10px;
+  z-index: 6;
+}
+
+#axis g {
+  cursor: pointer;
+}
+
+#axis g:hover text {
+  font-weight: bold;
+  text-decoration: underline;
+}
+
+#viewname {
+  position: absolute;
+  bottom: 4px;
+  left: 12px;
+  z-index: 6;
+  font-size: 11px;
+  color: #161d26;
+  pointer-events: none;
+}
+
+/* --- Task Pane (Right Edge Strip + Expandable Drawer) --- */
+section#rail {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 28px;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 4px;
+  gap: 2px;
+  background: linear-gradient(90deg, #f3f6fa 0%, #d4dce8 100%);
+  border-left: 1px solid #9ba7b8;
+}
+
+#rail button {
+  width: 24px;
+  height: 26px;
+  padding: 2px;
+}
+
+#rail button .sw-ico {
+  width: 18px;
+  height: 18px;
+}
+
+#task-drawer {
+  position: absolute;
+  top: 0;
+  right: 28px;
+  bottom: 0;
+  width: 244px;
+  z-index: 11;
+  background: #f2f5fa;
+  border-left: 1px solid #8d9db3;
+  box-shadow: -4px 0 14px rgba(24, 40, 64, 0.18);
+  display: flex;
+  flex-direction: column;
+}
+
+.td-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 7px;
+  background: linear-gradient(180deg, #f9fbfe 0%, #cddbef 100%);
+  border-bottom: 1px solid #98adc7;
+  font-weight: bold;
+  font-size: 11.5px;
+  color: #183459;
+}
+
+.td-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.td-card {
+  background: #ffffff;
+  border: 1px solid #bcc9da;
+  border-radius: 2px;
+  padding: 6px;
+}
+
+.td-card h5 {
+  margin: 0 0 5px;
+  font-size: 11px;
+  color: #1b4375;
+  border-bottom: 1px solid #e1e8f2;
+  padding-bottom: 3px;
+}
+
+.swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.swatch-tile {
+  flex-direction: column;
+  padding: 4px;
+  height: 54px;
+  border: 1px solid #c5d1e0;
+  background: #f8fafd;
+  font-size: 9.5px;
+  gap: 3px;
+}
+
+.swatch-ball {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.25);
+  box-shadow: inset -3px -3px 6px rgba(0, 0, 0, 0.25), inset 3px 3px 6px rgba(255, 255, 255, 0.55);
+}
+
+.td-list-btn {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 4px 6px;
+  font-size: 11px;
+  border: 1px solid transparent;
+}
+
+.td-list-btn:hover {
+  background: #e2effd;
+  border-color: #9ec2ea;
+}
+
+/* --- Bottom Document / Motion Study Strip --- */
+#bottom-strip {
+  height: 22px;
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  background: linear-gradient(180deg, #cfd7e3 0%, #dfe5ef 100%);
+  border-top: 1px solid #9da8b8;
+  padding: 0 6px 0 3px;
+  flex-shrink: 0;
+}
+
+#modes,
+#motion-tabs {
+  display: flex;
+  align-items: flex-start;
+  gap: 1px;
+}
+
+#modes button,
+#motion-tabs button {
+  height: 20px;
+  padding: 0 10px;
+  font-size: 11px;
+  color: #293647;
+  background: linear-gradient(180deg, #cfd7e3, #e6ebf2);
+  border: 1px solid #9eaab9;
+  border-top: 0;
+  border-radius: 0 0 3px 3px;
+}
+
+#modes button.active,
+#motion-tabs button.active {
+  background: #ffffff;
+  color: #111923;
+  font-weight: bold;
+  margin-top: -1px;
+  padding-top: 1px;
+}
+
+/* --- Status Bar (Very Bottom) --- */
+footer#statusbar {
+  height: 22px;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  padding: 0 4px 0 8px;
+  background: linear-gradient(180deg, #f3f6fa 0%, #d8e0eb 100%);
+  border-top: 1px solid #aeb8c7;
+  font-size: 11px;
+  color: #1e2733;
+  flex-shrink: 0;
+}
+
+#hint {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-right: 10px;
+}
+
+#coords,
+#status,
+#unit-btn,
+#tags-btn {
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 9px;
+  border-left: 1px solid #b5c0cf;
+  white-space: nowrap;
+}
+
+#coords {
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 10.5px;
+  color: #2e3e52;
+}
+
+#status {
+  color: #183a66;
+  font-weight: 500;
+}
+
+#unit-btn {
+  border-radius: 0;
+  border-top: 0;
+  border-bottom: 0;
+  border-right: 0;
+  font-weight: bold;
+  color: #19355c;
+}
+
+#unit-btn:hover,
+#tags-btn:hover {
+  background: #ffe8a3;
+}
+
+/* --- Popover Menus, Context Toolbar, & S-Key Shortcut Bar --- */
+#menu,
+#ctx-menu {
+  position: fixed;
+  z-index: 40;
+  min-width: 175px;
+  background: #f8fafd;
+  border: 1px solid #8a9bb3;
+  box-shadow: 2px 4px 12px rgba(20, 35, 55, 0.25);
+  padding: 3px;
+}
+
+#menu button,
+#ctx-menu button {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 4px 14px 4px 6px;
+  font-size: 11.5px;
+  gap: 8px;
+  border-radius: 1px;
+}
+
+#menu button:hover,
+#ctx-menu button:hover {
+  background: linear-gradient(180deg, #fff3c7, #ffd678);
+  border-color: #d69c36;
+}
+
+#menu hr,
+#ctx-menu hr {
+  border: 0;
+  border-top: 1px solid #d0d9e6;
+  margin: 3px 2px;
+}
+
+.ctx-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  margin-bottom: 3px;
+  background: linear-gradient(180deg, #ffffff, #e2eaf5);
+  border-bottom: 1px solid #b7c6da;
+}
+
+.ctx-toolbar button {
+  width: 24px !important;
+  height: 24px;
+  padding: 2px !important;
+  justify-content: center !important;
+}
+
+#s-bar {
+  position: fixed;
+  z-index: 42;
+  background: linear-gradient(180deg, #f9fbfe 0%, #dfe7f2 100%);
+  border: 1px solid #7f96b5;
+  border-radius: 3px;
+  box-shadow: 0 4px 16px rgba(18, 34, 56, 0.3);
+  padding: 4px;
+  display: grid;
+  grid-template-columns: repeat(4, 28px);
+  gap: 2px;
+}
+
+#s-bar button {
+  width: 28px;
+  height: 28px;
+  padding: 3px;
+}
+
+#s-bar button .sw-ico {
+  width: 20px;
+  height: 20px;
+}
+
+/* --- Modals (New SOLIDWORKS Document, Edit Material, Mass Properties, Options) --- */
+dialog#modal {
+  padding: 0;
+  border: 1px solid #7388a3;
+  border-radius: 3px;
+  background: #f0f3f8;
+  box-shadow: 0 12px 38px rgba(16, 30, 52, 0.36);
+  width: 460px;
+  max-width: 94vw;
+}
+
+dialog#modal::backdrop {
+  background: rgba(20, 36, 58, 0.22);
+}
+
+.dlg-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  background: linear-gradient(180deg, #ffffff 0%, #cedcee 100%);
+  border-bottom: 1px solid #96adc9;
+  font-weight: bold;
+  font-size: 12px;
+  color: #163257;
+}
+
+.dlg-body {
+  padding: 12px;
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.dlg-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #e4eaf3;
+  border-top: 1px solid #bbc8d9;
+}
+
+.dlg-foot button {
+  min-width: 74px;
+  height: 25px;
+  background: linear-gradient(180deg, #ffffff, #dce4f0);
+  border: 1px solid #8a9db5;
+}
+
+.dlg-foot button.primary {
+  background: linear-gradient(180deg, #eaf3ff, #bcd6f5);
+  border-color: #3f76b8;
+  font-weight: bold;
+  color: #143661;
+}
+
+.dlg-foot button:hover {
+  background: linear-gradient(180deg, #fff4c8, #f8ca5e);
+  border-color: #cc9430;
+}
+
+/* New SOLIDWORKS Document 3-Card Picker */
+.new-doc-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.new-doc-card {
+  flex-direction: column;
+  padding: 12px 8px;
+  height: 112px;
+  background: #ffffff;
+  border: 2px solid #bac8da;
+  border-radius: 3px;
+  gap: 6px;
+}
+
+.new-doc-card .sw-ico {
+  width: 44px;
+  height: 44px;
+}
+
+.new-doc-card.selected {
+  border-color: #2b73c9;
+  background: linear-gradient(180deg, #f3f9ff, #dcebfd);
+  box-shadow: 0 0 0 1px #8dbbf0 inset;
+}
+
+.new-doc-card span {
+  font-weight: bold;
+  font-size: 12px;
+  color: #183357;
+}
+
+.new-doc-card small {
+  font-size: 10px;
+  color: #5b6e85;
+}
+
+/* Mass Properties Table */
+.mp-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: #ffffff;
+  border: 1px solid #bcc8d9;
+  font-size: 11.5px;
+}
+
+.mp-table th,
+.mp-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid #e1e8f2;
+  text-align: left;
+}
+
+.mp-table th {
+  background: #edf3fa;
+  color: #234169;
+  width: 45%;
+}
+
+/* Drawing Sheet Dialog */
+dialog#sheet {
+  width: min(95vw, 122vh);
+  max-height: 95vh;
+  padding: 0;
+  border: 1px solid #7388a3;
+  background: #dce3ee;
+  box-shadow: 0 14px 44px rgba(10, 22, 40, 0.45);
+}
+
+#sheet section {
+  display: flex;
+  align-items: center;
+  padding: 5px 10px;
+  background: linear-gradient(180deg, #ffffff, #d1deef);
+  border-bottom: 1px solid #96acc9;
+}
+
+#sheet b {
+  flex: 1;
+  color: #183459;
+}
+
+#sheet button {
+  border: 1px solid #8a9db5;
+  background: linear-gradient(180deg, #ffffff, #dce4f0);
+  margin-left: 6px;
+  padding: 4px 12px;
+}
+
+#sheet button:hover {
+  background: linear-gradient(180deg, #fff4c8, #f8ca5e);
+  border-color: #cc9430;
+}
+
 #sheet canvas {
   position: static;
   display: block;
-  height: auto;
   width: 100%;
+  height: auto;
+}
+
+/* --- Standalone Interactive 2D Engineering Drawing (.SLDDRW) Viewport --- */
+#sheet2d-wrap {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: radial-gradient(circle at 50% 45%, #e6ebf2 0%, #cdd5e0 100%);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#sheet2d {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: default;
+  touch-action: none;
+}
+
+#sheet2d.drawing-tool {
+  cursor: crosshair;
+}
+
+#sheet2d .paper-shadow {
+  filter: drop-shadow(0 5px 16px rgba(24, 38, 58, 0.28));
+}
+
+/* --- SolidWorks 2014 Startup "New SOLIDWORKS Document" 3-Option Window --- */
+#startup-picker {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 28;
+  width: 510px;
+  max-width: calc(100% - 48px);
+  background: #f0f3f8;
+  border: 1px solid #6b819e;
+  border-radius: 3px;
+  box-shadow: 0 14px 40px rgba(14, 28, 48, 0.42);
+  overflow: hidden;
+}
+
+.sp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  background: linear-gradient(180deg, #ffffff 0%, #c8d8ec 100%);
+  border-bottom: 1px solid #8ea5c4;
+  font-weight: bold;
+  font-size: 12px;
+  color: #163257;
+}
+
+.sp-body {
+  padding: 14px 16px 12px;
+}
+
+.sp-sub {
+  font-size: 11px;
+  color: #3a4e68;
+  margin-bottom: 10px;
+}
+
+.sp-cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.sp-card {
+  flex-direction: column;
+  height: 118px;
+  padding: 12px 8px;
+  background: linear-gradient(180deg, #ffffff 0%, #f3f6fb 100%);
+  border: 2px solid #b5c4d8;
+  border-radius: 3px;
+  gap: 6px;
+}
+
+.sp-card .sw-ico {
+  width: 48px;
+  height: 48px;
+}
+
+.sp-card span {
+  font-weight: bold;
+  font-size: 12.5px;
+  color: #153154;
+}
+
+.sp-card:hover {
+  border-color: #7ea8dc;
+  background: linear-gradient(180deg, #ffffff 0%, #e7f1fd 100%);
+}
+
+.sp-card.selected {
+  border-color: #246bc2;
+  background: linear-gradient(180deg, #f3f9ff 0%, #d4e8fd 100%);
+  box-shadow: inset 0 0 0 1px #85b8f2;
+}
+
+.sp-desc {
+  padding: 7px 9px;
+  min-height: 32px;
+  background: #ffffff;
+  border: 1px solid #c3d0e0;
+  border-radius: 2px;
+  font-size: 11px;
+  color: #243850;
+  margin-bottom: 10px;
+}
+
+.sp-opts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.sp-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 14px;
+  background: #e3eaf4;
+  border-top: 1px solid #b9c7da;
+}
+
+.sp-foot-right {
+  display: flex;
+  gap: 7px;
+}
+
+.sp-foot button {
+  height: 25px;
+  padding: 0 12px;
+  background: linear-gradient(180deg, #ffffff, #dce4f0);
+  border: 1px solid #8a9db5;
+}
+
+.sp-foot button.primary {
+  background: linear-gradient(180deg, #eaf3ff, #b8d3f4);
+  border-color: #366eb5;
+  font-weight: bold;
+  color: #13345e;
+}
+
+.sp-foot button:hover {
+  background: linear-gradient(180deg, #fff4c8, #f8ca5e);
+  border-color: #cc9430;
+}
+
+@media (max-width: 1020px) {
+  #search-wrap {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  #title,
+  #brand small,
+  #coords {
+    display: none;
+  }
+  aside#left-pane {
+    width: 196px;
+  }
 }

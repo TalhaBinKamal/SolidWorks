@@ -1,12 +1,111 @@
 import * as T from "three";
 import { Brush, Evaluator, SUBTRACTION, ADDITION } from "three-bvh-csg";
+
 const tau = Math.PI * 2;
+
+export const MATERIALS = [
+  {
+    name: "Plain Carbon Steel",
+    category: "Steel",
+    density: 7.8,
+    color: "#bfc7d0",
+    specular: 0x626b75,
+    shininess: 46,
+  },
+  {
+    name: "AISI 304",
+    category: "Steel",
+    density: 8.0,
+    color: "#cfd6de",
+    specular: 0x85909e,
+    shininess: 72,
+  },
+  {
+    name: "Cast Carbon Steel",
+    category: "Steel",
+    density: 7.8,
+    color: "#9ba5b0",
+    specular: 0x3b424a,
+    shininess: 22,
+  },
+  {
+    name: "6061 Alloy",
+    category: "Aluminum Alloys",
+    density: 2.7,
+    color: "#d6dde5",
+    specular: 0x909aa6,
+    shininess: 68,
+  },
+  {
+    name: "Brass",
+    category: "Copper Alloys",
+    density: 8.5,
+    color: "#d6b359",
+    specular: 0x967c35,
+    shininess: 78,
+  },
+  {
+    name: "Copper",
+    category: "Copper Alloys",
+    density: 8.9,
+    color: "#c97c57",
+    specular: 0x8f563a,
+    shininess: 64,
+  },
+  {
+    name: "Titanium",
+    category: "Other Metals",
+    density: 4.5,
+    color: "#adb4bc",
+    specular: 0x6d747d,
+    shininess: 54,
+  },
+  {
+    name: "ABS",
+    category: "Plastics",
+    density: 1.02,
+    color: "#e6e8eb",
+    specular: 0x454545,
+    shininess: 35,
+  },
+  {
+    name: "Acrylic (Medium-high impact)",
+    category: "Plastics",
+    density: 1.2,
+    color: "#5b92cc",
+    specular: 0x7098c4,
+    shininess: 85,
+  },
+  {
+    name: "Matte Rubber",
+    category: "Rubber",
+    density: 1.15,
+    color: "#3e434a",
+    specular: 0x1a1c1f,
+    shininess: 8,
+  },
+];
+
+export const getMaterial = (name) =>
+  MATERIALS.find((m) => m.name === name) || MATERIALS[0];
+
 export const example = () => ({
   name: "Bearing Support",
+  docType: "Part",
+  material: "Plain Carbon Steel",
+  units: "MMGS",
+  customProps: {
+    Description: "Pillow Block Bearing Support",
+    PartNo: "SW2014-BRG-01",
+    DrawnBy: "Engineer",
+    Revision: "A",
+  },
+  planes: [],
   items: [
     {
       type: "Base",
       name: "Base-Extrude1",
+      sketchName: "Sketch1",
       width: 160,
       length: 92,
       height: 12,
@@ -15,6 +114,7 @@ export const example = () => ({
     {
       type: "Upright",
       name: "Boss-Extrude1",
+      sketchName: "Sketch2",
       radius: 39,
       bore: 21,
       height: 65,
@@ -23,45 +123,205 @@ export const example = () => ({
     ...[-1, 1].map((side, i) => ({
       type: "Rib",
       name: "Rib" + (i + 1),
+      sketchName: "Sketch" + (i + 3),
       side,
       width: 10,
       height: 48,
     })),
-    { type: "Hub", name: "Boss-Extrude2", radius: 32, bore: 21, length: 52 },
+    {
+      type: "Hub",
+      name: "Boss-Extrude2",
+      sketchName: "Sketch5",
+      radius: 32,
+      bore: 21,
+      length: 52,
+    },
     {
       type: "Bearing",
       name: "Bushing",
+      sketchName: "Sketch6",
       radius: 21,
       bore: 16,
       length: 54,
-      color: "#b9c4d1",
+      color: "#d4b461",
     },
   ],
 });
-function hole(s, x, y, r) {
-  let p = new T.Path();
+
+export const presets = {
+  "Bearing Support": example,
+  "Flange Coupling": () => ({
+    name: "Flange Coupling",
+    docType: "Part",
+    material: "AISI 304",
+    units: "MMGS",
+    customProps: {
+      Description: "4-Bolt Shaft Flange Coupling",
+      PartNo: "SW2014-FLG-04",
+      DrawnBy: "Engineer",
+      Revision: "A",
+    },
+    planes: [],
+    items: [
+      {
+        type: "Flange",
+        name: "Boss-Extrude1",
+        sketchName: "Sketch1",
+        radius: 58,
+        bore: 18,
+        height: 14,
+        boltRadius: 43,
+        hole: 5.5,
+        holes: 6,
+      },
+      {
+        type: "Hub",
+        name: "Boss-Extrude2",
+        sketchName: "Sketch2",
+        radius: 29,
+        bore: 18,
+        length: 44,
+        y: -43,
+        rx: 90,
+      },
+    ],
+  }),
+  "L-Bracket": () => ({
+    name: "L-Bracket",
+    docType: "Part",
+    material: "6061 Alloy",
+    units: "MMGS",
+    customProps: {
+      Description: "Mounting L-Bracket",
+      PartNo: "SW2014-BRK-02",
+      DrawnBy: "Engineer",
+      Revision: "A",
+    },
+    planes: [],
+    items: [
+      {
+        type: "Block",
+        name: "Base-Extrude1",
+        sketchName: "Sketch1",
+        width: 90,
+        height: 12,
+        depth: 56,
+        fillet: 1.5,
+        y: 6,
+      },
+      {
+        type: "Block",
+        name: "Boss-Extrude1",
+        sketchName: "Sketch2",
+        width: 12,
+        height: 70,
+        depth: 56,
+        fillet: 1.5,
+        x: -39,
+        y: 41,
+      },
+      {
+        type: "Rib",
+        name: "Rib1",
+        sketchName: "Sketch3",
+        side: 1,
+        width: 8,
+        height: 46,
+        x: -71,
+        y: 0,
+      },
+    ],
+  }),
+};
+
+function addHole(s, x, y, r) {
+  const p = new T.Path();
   p.absarc(x, y, r, 0, tau, true);
   s.holes.push(p);
 }
-function extrude(s, d, b = 0) {
-  return new T.ExtrudeGeometry(s, {
-    depth: d - 2 * b,
-    bevelEnabled: !!b,
-    bevelThickness: b,
-    bevelSize: b,
-    bevelSegments: 2,
+
+function extrudeShape(s, d, b = 0, chamfer = 0, draftDeg = 0) {
+  const bevel = Math.min(Math.max(b, chamfer), Math.max(0, d / 2 - 0.05));
+  const segs = chamfer > b ? 1 : 3;
+  const g = new T.ExtrudeGeometry(s, {
+    depth: Math.max(0.05, d - 2 * bevel),
+    bevelEnabled: bevel > 0.001,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: segs,
     curveSegments: 48,
-  }).translate(0, 0, b);
+  });
+  g.translate(0, 0, bevel);
+  if (draftDeg && Math.abs(draftDeg) > 0.01) {
+    const pos = g.attributes.position;
+    const rad = (draftDeg * Math.PI) / 180;
+    const box = new T.Box3().setFromBufferAttribute(pos);
+    const cx = (box.min.x + box.max.x) / 2;
+    const cy = (box.min.y + box.max.y) / 2;
+    const span = Math.max(box.max.x - box.min.x, box.max.y - box.min.y, 1) / 2;
+    for (let i = 0; i < pos.count; i++) {
+      const z = pos.getZ(i);
+      const shrink = Math.max(0.15, 1 - (z * Math.tan(rad)) / span);
+      pos.setX(i, cx + (pos.getX(i) - cx) * shrink);
+      pos.setY(i, cy + (pos.getY(i) - cy) * shrink);
+    }
+    pos.needsUpdate = true;
+    g.computeVertexNormals();
+  }
+  return g;
 }
+
+function makeRoundedBox(w, h, d, fillet = 0, chamfer = 0) {
+  const r = Math.min(Math.max(fillet, chamfer), Math.min(w, h, d) * 0.4);
+  if (r <= 0.01) return new T.BoxGeometry(w, h, d);
+  const s = new T.Shape();
+  const x = w / 2,
+    y = h / 2;
+  if (chamfer > fillet) {
+    s.moveTo(-x + r, -y);
+    s.lineTo(x - r, -y);
+    s.lineTo(x, -y + r);
+    s.lineTo(x, y - r);
+    s.lineTo(x - r, y);
+    s.lineTo(-x + r, y);
+    s.lineTo(-x, y - r);
+    s.lineTo(-x, -y + r);
+    s.closePath();
+  } else {
+    s.moveTo(-x + r, -y);
+    s.lineTo(x - r, -y);
+    s.absarc(x - r, -y + r, r, -tau / 4, 0);
+    s.lineTo(x, y - r);
+    s.absarc(x - r, y - r, r, 0, tau / 4);
+    s.lineTo(-x + r, y);
+    s.absarc(-x + r, y - r, r, tau / 4, tau / 2);
+    s.lineTo(-x, -y + r);
+    s.absarc(-x + r, -y + r, r, tau / 2, tau * 0.75);
+  }
+  return extrudeShape(s, d, fillet > 0 ? r * 0.45 : 0, chamfer > 0 ? r * 0.45 : 0)
+    .translate(0, 0, -d / 2);
+}
+
+function makeSlotShape(a, b, radius) {
+  const s = new T.Shape();
+  const dx = b[0] - a[0],
+    dy = b[1] - a[1];
+  const ang = Math.atan2(dy, dx);
+  const r = Math.max(radius || 8, 1);
+  s.absarc(a[0], a[1], r, ang + Math.PI / 2, ang + (3 * Math.PI) / 2, false);
+  s.absarc(b[0], b[1], r, ang - Math.PI / 2, ang + Math.PI / 2, false);
+  s.closePath();
+  return s;
+}
+
 function shape(f) {
-  let s = new T.Shape(),
-    g;
+  let s = new T.Shape();
   const { width: w, height: h, radius: r, length: l, depth: d } = f;
   switch (f.type) {
     case "Base": {
-      let x = w / 2,
+      const x = w / 2,
         y = l / 2,
-        a = 10;
+        a = Math.min(10, x * 0.4, y * 0.4);
       s.moveTo(-x + a, -y);
       s.lineTo(x - a, -y);
       s.absarc(x - a, -y + a, a, -tau / 4, 0);
@@ -71,9 +331,24 @@ function shape(f) {
       s.absarc(-x + a, y - a, a, tau / 4, tau / 2);
       s.lineTo(-x, -y + a);
       s.absarc(-x + a, -y + a, a, tau / 2, tau * 0.75);
-      for (let i of [-1, 1])
-        for (let j of [-1, 1]) hole(s, i * (x - 15), j * (y - 15), f.hole);
-      return extrude(s, h, 0.8).rotateX(-tau / 4);
+      for (const i of [-1, 1])
+        for (const j of [-1, 1]) addHole(s, i * (x - 15), j * (y - 15), f.hole);
+      return extrudeShape(s, h, f.fillet ?? 0.8, f.chamfer ?? 0).rotateX(
+        -tau / 4,
+      );
+    }
+    case "Flange": {
+      s.absarc(0, 0, r, 0, tau);
+      if (f.bore > 0) addHole(s, 0, 0, f.bore);
+      const count = f.holes || 6;
+      const br = f.boltRadius || r * 0.72;
+      for (let i = 0; i < count; i++) {
+        const ang = (i * tau) / count;
+        addHole(s, Math.cos(ang) * br, Math.sin(ang) * br, f.hole || 5);
+      }
+      return extrudeShape(s, h || 14, f.fillet ?? 0.8, f.chamfer ?? 0).rotateX(
+        -tau / 4,
+      );
     }
     case "Upright":
       s.moveTo(-r, 12);
@@ -81,62 +356,135 @@ function shape(f) {
       s.lineTo(r, h);
       s.absarc(0, h, r, 0, tau / 2);
       s.closePath();
-      hole(s, 0, h, f.bore);
-      return extrude(s, d, 0.7).translate(0, 0, -d / 2);
+      addHole(s, 0, h, f.bore);
+      return extrudeShape(s, d, f.fillet ?? 0.7, f.chamfer ?? 0).translate(
+        0,
+        0,
+        -d / 2,
+      );
     case "Rib":
       s.moveTo(38, 12);
       s.lineTo(71, 12);
       s.lineTo(38, 12 + h);
       s.closePath();
-      return extrude(s, w, 0.6)
+      return extrudeShape(s, w, f.fillet ?? 0.6, f.chamfer ?? 0)
         .translate(0, 0, -w / 2)
         .rotateY(f.side === 1 ? 0 : Math.PI);
     case "Bearing":
     case "Hub":
       s.absarc(0, 0, r, 0, tau);
-      hole(s, 0, 0, f.bore);
-      return extrude(s, l, 0.45).translate(0, 65, -l / 2);
+      addHole(s, 0, 0, f.bore);
+      return extrudeShape(s, l, f.fillet ?? 0.45, f.chamfer ?? 0).translate(
+        0,
+        65,
+        -l / 2,
+      );
     case "Block":
-      return new T.BoxGeometry(w, h, d);
-    case "Cylinder":
-      return new T.CylinderGeometry(r, r, h, 96);
+      return makeRoundedBox(w, h, d, f.fillet || 0, f.chamfer || 0);
+    case "Cylinder": {
+      if (f.fillet || f.chamfer) {
+        s.absarc(0, 0, r, 0, tau);
+        return extrudeShape(s, h, f.fillet || 0, f.chamfer || 0)
+          .translate(0, 0, -h / 2)
+          .rotateX(-tau / 4);
+      }
+      return new T.CylinderGeometry(
+        f.radiusTop ?? r,
+        f.radiusBottom ?? r,
+        h,
+        72,
+      );
+    }
     case "Sphere":
       return new T.SphereGeometry(r, 48, 32);
+    case "HexNut": {
+      const rr = r || 12;
+      for (let i = 0; i < 6; i++) {
+        const a = (i * tau) / 6;
+        const px = Math.cos(a) * rr,
+          py = Math.sin(a) * rr;
+        if (i === 0) s.moveTo(px, py);
+        else s.lineTo(px, py);
+      }
+      s.closePath();
+      addHole(s, 0, 0, f.bore || rr * 0.52);
+      return extrudeShape(s, h || 9, 0.4, 0.8)
+        .translate(0, 0, -(h || 9) / 2)
+        .rotateX(-tau / 4);
+    }
     case "Sketch": {
-      let pts = f.points.map((p) => new T.Vector3(...p, 0));
+      const pts = f.points.map((p) => new T.Vector3(...p, 0));
       if (f.kind === "Circle") s.absarc(pts[0].x, pts[0].y, r, 0, tau);
+      else if (f.kind === "Straight Slot" && f.points.length >= 2)
+        s = makeSlotShape(f.points[0], f.points[1], r || 8);
       else s.setFromPoints(pts);
+
       if (f.revolve) {
         const profile = s
           .getPoints(48)
-          .map((p) => new T.Vector2(p.x - f.axisX, p.y));
+          .map((p) => new T.Vector2(Math.max(0.01, p.x - f.axisX), p.y));
         if (T.ShapeUtils.isClockWise(profile)) profile.reverse();
         profile.push(profile[0].clone());
-        return new T.LatheGeometry(profile, 96).translate(f.axisX, 0, 0);
-      }
-      if (!d)
-        return new T.BufferGeometry().setFromPoints(
-          f.kind === "Circle"
-            ? s.getPoints(72)
-            : f.closed
-              ? [...pts, pts[0]]
-              : pts,
+        const angleRad = (T.MathUtils.clamp(f.angle || 360, 5, 360) * tau) / 360;
+        return new T.LatheGeometry(profile, 72, 0, angleRad).translate(
+          f.axisX,
+          0,
+          0,
         );
-      return extrude(s, d);
+      }
+      if (!d) {
+        if (f.kind === "Circle" || f.kind === "Straight Slot")
+          return new T.BufferGeometry().setFromPoints(s.getPoints(72));
+        return new T.BufferGeometry().setFromPoints(
+          f.closed ? [...pts, pts[0]] : pts,
+        );
+      }
+      let g = extrudeShape(
+        s,
+        d,
+        f.fillet || 0,
+        f.chamfer || 0,
+        f.draft || 0,
+      );
+      if (f.endCondition === "Mid Plane") g.translate(0, 0, -d / 2);
+      else if (f.reverse) g.translate(0, 0, -d);
+      return g;
     }
   }
 }
+
 export function geometry(f) {
   let g = shape(f);
+  if (f.planeOffset) g.translate(0, 0, f.planeOffset);
   if (f.plane === "Top") g.rotateX(-tau / 4);
   if (f.plane === "Right") g.rotateY(tau / 4);
   g.rotateX(((f.rx || 0) * tau) / 360)
     .rotateY(((f.ry || 0) * tau) / 360)
     .rotateZ(((f.rz || 0) * tau) / 360)
     .translate(f.x || 0, f.y || 0, f.z || 0);
+
+  const ev = new Evaluator();
+  ev.useGroups = false;
+
+  if (f.shell && f.shell > 0 && g.index !== undefined) {
+    const box = new T.Box3().setFromBufferAttribute(g.attributes.position);
+    const sz = box.getSize(new T.Vector3());
+    const ctr = box.getCenter(new T.Vector3());
+    const t = f.shell;
+    if (sz.x > 2.2 * t && sz.y > 2.2 * t && sz.z > 2.2 * t) {
+      const inner = new T.BoxGeometry(
+        sz.x - 2 * t,
+        sz.y - t + 2,
+        sz.z - 2 * t,
+      ).translate(ctr.x, ctr.y + t / 2 + 1, ctr.z);
+      const a = new Brush(g),
+        b = new Brush(inner);
+      g = ev.evaluate(a, b, SUBTRACTION).geometry;
+      inner.dispose();
+    }
+  }
+
   if (f.ops?.length) {
-    const ev = new Evaluator();
-    ev.useGroups = false;
     for (const op of f.ops) {
       const a = new Brush(g),
         b = new Brush(geometry(op.item));
@@ -144,9 +492,66 @@ export function geometry(f) {
     }
   }
   if (f.flip != null) {
-    let a = [1, 1, 1];
+    const a = [1, 1, 1];
     a[f.flip] = -1;
     g.scale(...a);
   }
   return g;
+}
+
+// Compute exact volume (mm^3), surface area (mm^2), mass (g), and center of mass (mm)
+// across all visible solid meshes using signed tetrahedron integration.
+export function massProperties(meshes, materialName) {
+  const mat = getMaterial(materialName);
+  let totalVol = 0;
+  let totalArea = 0;
+  const com = new T.Vector3();
+  const a = new T.Vector3(),
+    b = new T.Vector3(),
+    c = new T.Vector3();
+  const ab = new T.Vector3(),
+    ac = new T.Vector3(),
+    cross = new T.Vector3();
+
+  for (const mesh of meshes) {
+    const geom = mesh.geometry;
+    if (!geom || !geom.attributes.position) continue;
+    const pos = geom.attributes.position;
+    const idx = geom.index;
+    const count = idx ? idx.count : pos.count;
+    let meshVol = 0;
+    const meshCom = new T.Vector3();
+
+    for (let i = 0; i < count; i += 3) {
+      const i0 = idx ? idx.getX(i) : i;
+      const i1 = idx ? idx.getX(i + 1) : i + 1;
+      const i2 = idx ? idx.getX(i + 2) : i + 2;
+      a.fromBufferAttribute(pos, i0);
+      b.fromBufferAttribute(pos, i1);
+      c.fromBufferAttribute(pos, i2);
+      ab.subVectors(b, a);
+      ac.subVectors(c, a);
+      cross.crossVectors(ab, ac);
+      totalArea += cross.length() * 0.5;
+      const v6 = a.dot(cross.crossVectors(b, c));
+      meshVol += v6 / 6;
+      meshCom.x += (v6 / 24) * (a.x + b.x + c.x);
+      meshCom.y += (v6 / 24) * (a.y + b.y + c.y);
+      meshCom.z += (v6 / 24) * (a.z + b.z + c.z);
+    }
+    const sign = meshVol < 0 ? -1 : 1;
+    totalVol += Math.abs(meshVol);
+    com.addScaledVector(meshCom, sign);
+  }
+  if (totalVol > 1e-6) com.divideScalar(totalVol);
+  const volumeCm3 = totalVol / 1000;
+  const massGrams = volumeCm3 * mat.density;
+  return {
+    material: mat.name,
+    density: mat.density,
+    volumeMm3: totalVol,
+    surfaceAreaMm2: totalArea,
+    massGrams,
+    centerOfMass: com,
+  };
 }

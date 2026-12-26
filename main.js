@@ -1,24 +1,59 @@
-import { drawing } from "./sheet";
 import "./style.css";
 import "./classic.css";
-import { classic } from "./classic";
 import * as T from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { STLExporter } from "three/addons/exporters/STLExporter.js";
 import { icons } from "lucide";
-import { example, geometry } from "./model";
-const $ = (s) => document.querySelector(s),
-  canvas = $("canvas"),
-  area = $("article"),
-  draft = $("#draft"),
-  dialog = $("dialog");
+import { swIcon, injectIconDefs } from "./icons";
+import {
+  MATERIALS,
+  getMaterial,
+  example,
+  presets,
+  geometry,
+  massProperties,
+} from "./model";
+import { drawing } from "./sheet";
+import {
+  SHEET_FORMATS,
+  createDefaultDrawing,
+  renderSheetSvgContent,
+  buildStandaloneSvg,
+  exportDrawingPng,
+  hitTestEntity,
+  collectSnapPoints,
+  previewMarkup,
+} from "./drawing2d";
+
+injectIconDefs();
+
+const $ = (s) => document.querySelector(s);
+const canvas = $("#gl");
+const area = $("#viewport");
+const draft = $("#draft");
+const sheet2dWrap = $("#sheet2d-wrap");
+const sheet2d = $("#sheet2d");
+const startupPicker = $("#startup-picker");
+const modal = $("#modal");
+const modalForm = $("#modal-form");
+const propPane = $("#prop-pane");
+const propForm = $("#prop-form");
+const treeView = $("#tree-view");
+const managerAlt = $("#manager-alt");
+const flyoutTree = $("#flyout-tree");
+const taskDrawer = $("#task-drawer");
+const viewSelector = $("#view-selector");
+const sBar = $("#s-bar");
+const zoomBox = $("#zoom-box");
+
 const escape = (s) =>
-  String(s)
+  String(s ?? "")
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll('"', "&quot;");
-const pic = (n) =>
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round">' +
+
+const fallbackPic = (n) =>
+  '<svg class="sw-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">' +
   (icons[n] || icons.Box)
     .map(
       ([k, v]) =>
@@ -32,122 +67,326 @@ const pic = (n) =>
     )
     .join("") +
   "</svg>";
-let doc = JSON.parse(localStorage.getItem("cad1") || "null") || example(),
-  sel = -1,
-  tab = "Features",
-  plane = "Front",
-  tool = "",
-  points = [],
-  undo = [],
-  redo = [],
-  wire = false,
-  edges = true,
-  view = "Isometric",
-  snap = true;
-const item = () => doc.items[sel],
-  line = (f) => f.type === "Sketch" && !f.depth && !f.revolve;
-const scene = new T.Scene(),
-  camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 10000),
-  renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true });
+
+const ico = (name) => swIcon(name, fallbackPic);
+
+const UNITS = {
+  MMGS: { label: "MMGS", len: "mm", factor: 1, mass: "g", massFactor: 1 },
+  IPS: {
+    label: "IPS",
+    len: "in",
+    factor: 1 / 25.4,
+    mass: "lb",
+    massFactor: 1 / 453.592,
+  },
+  CGS: { label: "CGS", len: "cm", factor: 0.1, mass: "g", massFactor: 1 },
+  MKS: {
+    label: "MKS",
+    len: "m",
+    factor: 0.001,
+    mass: "kg",
+    massFactor: 0.001,
+  },
+};
+
+const SCENES = {
+  "3 Point Faded":
+    "linear-gradient(180deg, #9fb4d1 0%, #c8d6e8 28%, #e8eef6 68%, #ffffff 100%)",
+  "Plain White": "#ffffff",
+  "Studio Room":
+    "linear-gradient(180deg, #cfd6df 0%, #e7ebf0 45%, #d6dce4 100%)",
+  "Soft Spotlight":
+    "radial-gradient(circle at 50% 42%, #ffffff 0%, #dbe4f0 62%, #9eb1c9 100%)",
+  "Dark Gradient":
+    "linear-gradient(180deg, #273242 0%, #44556b 55%, #677a94 100%)",
+};
+
+function loadDoc() {
+  const saved = JSON.parse(localStorage.getItem("cad1") || "null");
+  if (!saved || !Array.isArray(saved.items)) return example();
+  return {
+    docType: "Part",
+    material: "Plain Carbon Steel",
+    units: "MMGS",
+    customProps: {
+      Description: "",
+      PartNo: "SW2014-001",
+      DrawnBy: "Engineer",
+      Revision: "A",
+    },
+    planes: [],
+    drawing: createDefaultDrawing("A3 (ISO)"),
+    ...saved,
+  };
+}
+
+let doc = loadDoc();
+let sel = -1;
+let tab = doc.docType === "Drawing" ? "Sketch" : "Features";
+let mgrTab = "FeatureManager";
+let plane = "Front";
+let planeOffset = 0;
+let tool = "";
+let points = [];
+let undo = [];
+let redo = [];
+let displayStyle = "Shaded With Edges"; // Shaded With Edges | Shaded | HLR | HLV | Wireframe
+let view = "Isometric";
+let snap = true;
+let sceneName = "3 Point Faded";
+let showPlanes = false;
+let hoverPlane = "";
+let showOrigin = true;
+let showSketches = true;
+let showShadows = true;
+let realView = true;
+let zebraMode = false;
+let exploded = false;
+let displayPaneOpen = false;
+let rollbackIdx = null; // null = at bottom (all active)
+let activeTaskTab = "";
+let taskPinned = false;
+let menuPinned = true;
+let zoomAreaActive = false;
+let zoomStart = null;
+let propCleanup = null;
+let propOpen = false;
+let lastMouse = [480, 320];
+let viewHistory = [];
+let sectionState = { active: false, axis: "Z", offset: 0, flip: false };
+let expandedNodes = new Set(["root", "sheet1"]);
+let configs = ["Default"];
+let activeConfig = "Default";
+
+// Standalone 2D Engineering Drawing (.SLDDRW) interactive state
+let drwTool = "";
+let drwPts = [];
+let drwCur = null;
+let drwSel = -1;
+let drwDimCircle = null;
+let drwCam = { x: -20, y: -15, w: 460, h: 327 };
+let drwPanning = null;
+let drwDragging = null;
+
+const isDrawingDoc = () => doc.docType === "Drawing";
+const ensureDrawing = () => (doc.drawing ??= createDefaultDrawing("A3 (ISO)"));
+const item = () => doc.items[sel];
+const line = (f) => f && f.type === "Sketch" && !f.depth && !f.revolve;
+const activeUnit = () => UNITS[doc.units] || UNITS.MMGS;
+const fmtLen = (mm) => (mm * activeUnit().factor).toFixed(2);
+const docExt = () =>
+  doc.docType === "Assembly"
+    ? ".SLDASM"
+    : doc.docType === "Drawing"
+      ? ".SLDDRW"
+      : ".SLDPRT";
+
+// ============================================================================
+// THREE.JS VIEWPORT & STUDIO RENDERER
+// ============================================================================
+const scene = new T.Scene();
+const camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 20000);
+const renderer = new T.WebGLRenderer({
+  canvas,
+  antialias: true,
+  alpha: true,
+  preserveDrawingBuffer: true,
+});
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-const orbit = new OrbitControls(camera, canvas),
-  model = new T.Group();
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = T.PCFSoftShadowMap;
+renderer.localClippingEnabled = true;
+
+const orbit = new OrbitControls(camera, canvas);
 orbit.mouseButtons = {
   LEFT: T.MOUSE.ROTATE,
-  MIDDLE: T.MOUSE.PAN,
+  MIDDLE: T.MOUSE.ROTATE,
   RIGHT: T.MOUSE.PAN,
 };
-scene.add(model, new T.HemisphereLight(0xffffff, 0xbac9e2, 1.45));
-for (const [x, y, z, p] of [
-  [-4, 8, 4, 2.2],
-  [5, 4, -4, 1.2],
-  [0, 1, 6, 0.55],
-]) {
-  const light = new T.DirectionalLight(0xffffff, p);
-  light.position.set(x, y, z);
-  scene.add(light);
+orbit.enableDamping = false;
+
+const model = new T.Group();
+const helpers = new T.Group();
+const previewGroup = new T.Group();
+const explodeLines = new T.Group();
+scene.add(model, helpers, previewGroup, explodeLines);
+
+// Studio 3-point lighting matching SolidWorks 2014 RealView / 3 Point Faded
+const hemiLight = new T.HemisphereLight(0xf6f9ff, 0x99adc7, 1.25);
+const keyLight = new T.DirectionalLight(0xffffff, 1.9);
+keyLight.position.set(-140, 260, 180);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(1024, 1024);
+keyLight.shadow.camera.near = 10;
+keyLight.shadow.camera.far = 1200;
+keyLight.shadow.camera.left = -260;
+keyLight.shadow.camera.right = 260;
+keyLight.shadow.camera.top = 260;
+keyLight.shadow.camera.bottom = -260;
+keyLight.shadow.bias = -0.0005;
+
+const fillLight = new T.DirectionalLight(0xeef5ff, 0.95);
+fillLight.position.set(180, 110, -140);
+const rimLight = new T.DirectionalLight(0xffffff, 0.65);
+rimLight.position.set(20, 60, 240);
+scene.add(hemiLight, keyLight, fillLight, rimLight);
+
+const shadowFloor = new T.Mesh(
+  new T.PlaneGeometry(1800, 1800),
+  new T.ShadowMaterial({ opacity: 0.16 }),
+);
+shadowFloor.rotation.x = -Math.PI / 2;
+shadowFloor.receiveShadow = true;
+scene.add(shadowFloor);
+
+// Clipping plane for real Section View
+const clipPlane = new T.Plane(new T.Vector3(0, 0, -1), 0);
+
+// Zebra Stripes evaluation shader
+function createZebraMaterial(clippingPlanes) {
+  return new T.ShaderMaterial({
+    clipping: clippingPlanes.length > 0,
+    clippingPlanes,
+    side: T.DoubleSide,
+    vertexShader: `
+      varying vec3 vNormalView;
+      void main() {
+        vNormalView = normalize(normalMatrix * normal);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vNormalView;
+      void main() {
+        float s = sin(vNormalView.y * 28.0 + vNormalView.x * 10.0);
+        float c = smoothstep(-0.08, 0.08, s);
+        gl_FragColor = vec4(mix(vec3(0.08, 0.1, 0.14), vec3(0.96, 0.98, 1.0), c), 1.0);
+      }
+    `,
+  });
 }
-const dims = () => [area.clientWidth, area.clientHeight];
+
+const dims = () => [area.clientWidth || 1, area.clientHeight || 1];
+
+function pushViewHistory() {
+  viewHistory.push({
+    pos: camera.position.clone(),
+    target: orbit.target.clone(),
+    zoom: camera.zoom,
+    view,
+  });
+  if (viewHistory.length > 25) viewHistory.shift();
+}
+
 function render() {
   renderer.render(scene, camera);
-  const axis = $("#axis");
-  axis.innerHTML = ["X", "Y", "Z"]
-    .map((n, i) => {
-      let v = new T.Vector3()
-        .setComponent(i, 1)
-        .applyQuaternion(camera.quaternion.clone().invert());
-      let x = v.x * 36,
-        y = -v.y * 36,
-        c = ["#d64036", "#27924a", "#245ed2"][i];
-      return (
-        '<g stroke="' +
-        c +
-        '" fill="' +
-        c +
-        '"><path stroke-width="2" d="M54 54 l' +
-        x +
-        " " +
-        y +
-        '"/><circle cx="' +
-        (54 + x) +
-        '" cy="' +
-        (54 + y) +
-        '" r="2"/><text stroke="none" x="' +
-        (50 + x * 1.3) +
-        '" y="' +
-        (58 + y * 1.3) +
-        '">' +
-        n +
-        "</text></g>"
-      );
-    })
-    .join("");
+  renderTriad();
   $("#viewname").textContent = tool
-    ? plane + " Plane · " + (snap ? "5 mm grid" : "Free")
-    : "*" + view;
+    ? `${plane} Plane  |  ${snap ? "5 mm Snap" : "Free"}`
+    : `*${view}${sectionState.active ? " (Section)" : ""}${exploded ? " (Exploded)" : ""}`;
 }
+
+function renderTriad() {
+  const axis = $("#axis");
+  const axes = [
+    ["X", 0, "#d13229", "Right"],
+    ["Y", 1, "#1e8c3e", "Top"],
+    ["Z", 2, "#1c5ec7", "Front"],
+  ];
+  axis.innerHTML =
+    axes
+      .map(([n, i, c, viewName]) => {
+        const v = new T.Vector3()
+          .setComponent(i, 1)
+          .applyQuaternion(camera.quaternion.clone().invert());
+        const x = v.x * 36;
+        const y = -v.y * 36;
+        const len = Math.hypot(x, y) || 1;
+        const ux = x / len,
+          uy = y / len;
+        const ax = 54 + x,
+          ay = 54 + y;
+        const p1x = ax - ux * 6 - uy * 2.5,
+          p1y = ay - uy * 6 + ux * 2.5;
+        const p2x = ax - ux * 6 + uy * 2.5,
+          p2y = ay - uy * 6 - ux * 2.5;
+        return (
+          `<g data-triad="${viewName}" stroke="${c}" fill="${c}">` +
+          `<line x1="54" y1="54" x2="${ax.toFixed(1)}" y2="${ay.toFixed(1)}" stroke-width="1.8"/>` +
+          `<polygon points="${ax.toFixed(1)},${ay.toFixed(1)} ${p1x.toFixed(1)},${p1y.toFixed(1)} ${p2x.toFixed(1)},${p2y.toFixed(1)}" stroke="none"/>` +
+          `<text stroke="none" font-family="Tahoma, Arial" font-size="11" x="${(50 + x * 1.28).toFixed(1)}" y="${(58 + y * 1.28).toFixed(1)}">${n}</text>` +
+          `</g>`
+        );
+      })
+      .join("") +
+    `<circle cx="54" cy="54" r="2.2" fill="#46566b"/>`;
+}
+
+$("#axis").addEventListener("click", (e) => {
+  const g = e.target.closest("[data-triad]");
+  if (g) fit(g.dataset.triad);
+});
+
 orbit.addEventListener("change", render);
 orbit.addEventListener("start", () => {
+  pushViewHistory();
   view = "Custom";
 });
+
+const VIEW_VECTORS = {
+  Isometric: [1, 0.82, 1],
+  Trimetric: [0.85, 0.62, 1.15],
+  Dimetric: [1, 0.52, 1],
+  Front: [0, 0, 1],
+  Back: [0, 0, -1],
+  Right: [1, 0, 0],
+  Left: [-1, 0, 0],
+  Top: [0, 1, 0.0001],
+  Bottom: [0, -1, 0.0001],
+};
+
 function fit(name) {
-  const [w, h] = dims(),
-    box = new T.Box3().setFromObject(model),
-    mid = box.getCenter(new T.Vector3());
-  if (name) {
+  if (name) pushViewHistory();
+  const [w, h] = dims();
+  const box = new T.Box3().setFromObject(model);
+  const mid = box.isEmpty() ? new T.Vector3() : box.getCenter(new T.Vector3());
+
+  if (name && VIEW_VECTORS[name]) {
     view = name;
-    camera.position.copy(mid).addScaledVector(
-      new T.Vector3(
-        ...{
-          Isometric: [0.68, 0.58, 1],
-          Front: [0, 0, 1],
-          Top: [0, 1, 0.00001],
-          Right: [1, 0, 0],
-        }[name],
-      ),
-      1200,
-    );
-  } else camera.position.add(mid.clone().sub(orbit.target));
+    camera.up.set(0, 1, 0);
+    camera.position
+      .copy(mid)
+      .addScaledVector(new T.Vector3(...VIEW_VECTORS[name]).normalize(), 1200);
+  } else {
+    camera.position.add(mid.clone().sub(orbit.target));
+  }
   orbit.target.copy(mid);
   orbit.update();
   camera.updateMatrixWorld();
-  let ext = new T.Box3();
+
+  const ext = new T.Box3();
   model.children.forEach((o) => {
-    let p = o.geometry.attributes.position;
-    for (let i = 0; i < p.count; i++)
+    const p = o.geometry?.attributes?.position;
+    if (!p) return;
+    for (let i = 0; i < p.count; i++) {
       ext.expandByPoint(
         new T.Vector3()
           .fromBufferAttribute(p, i)
+          .applyMatrix4(o.matrixWorld)
           .applyMatrix4(camera.matrixWorldInverse),
       );
+    }
   });
-  let size = ext.getSize(new T.Vector3());
-  camera.zoom = 0.69 * Math.min(w / (size.x || 200), h / (size.y || 150));
+  const sz = ext.isEmpty()
+    ? new T.Vector3(200, 150, 150)
+    : ext.getSize(new T.Vector3());
+  camera.zoom = 0.68 * Math.min(w / (sz.x || 200), h / (sz.y || 150));
   camera.updateProjectionMatrix();
   render();
 }
+
 function resize() {
-  let [w, h] = dims();
+  const [w, h] = dims();
   renderer.setSize(w, h, false);
   Object.assign(camera, {
     left: -w / 2,
@@ -156,51 +395,267 @@ function resize() {
     bottom: -h / 2,
   });
   camera.updateProjectionMatrix();
-  if (tool) draw();
+  if (isDrawingDoc()) fitSheet2d();
+  else if (tool) draw();
   else render();
 }
+
+function rebuildHelpers() {
+  helpers.traverse((o) => {
+    o.geometry?.dispose();
+    o.material?.dispose();
+  });
+  helpers.clear();
+
+  const box = new T.Box3().setFromObject(model);
+  const sizeVal = box.isEmpty()
+    ? 120
+    : Math.max(box.getSize(new T.Vector3()).length() * 0.72, 95);
+
+  // Reference Planes (Front, Top, Right + Custom Planes)
+  const addPlaneVisual = (name, rotX, rotY, offset, highlight) => {
+    if (!showPlanes && hoverPlane !== name) return;
+    const g = new T.PlaneGeometry(sizeVal, sizeVal * 0.78);
+    const fill = new T.Mesh(
+      g,
+      new T.MeshBasicMaterial({
+        color: highlight ? 0x4ca2ff : 0x7cb9f5,
+        transparent: true,
+        opacity: highlight ? 0.22 : 0.1,
+        side: T.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    const edges = new T.LineSegments(
+      new T.EdgesGeometry(g),
+      new T.LineBasicMaterial({
+        color: highlight ? 0x0b5ed7 : 0x2c72c7,
+      }),
+    );
+    const grp = new T.Group();
+    grp.add(fill, edges);
+    grp.rotation.set(rotX, rotY, 0);
+    if (offset) grp.translateZ(offset);
+    helpers.add(grp);
+  };
+
+  addPlaneVisual("Front", 0, 0, 0, hoverPlane === "Front" || (tool && plane === "Front"));
+  addPlaneVisual(
+    "Top",
+    -Math.PI / 2,
+    0,
+    0,
+    hoverPlane === "Top" || (tool && plane === "Top"),
+  );
+  addPlaneVisual(
+    "Right",
+    0,
+    Math.PI / 2,
+    0,
+    hoverPlane === "Right" || (tool && plane === "Right"),
+  );
+  for (const cp of doc.planes || []) {
+    const rot =
+      cp.base === "Top"
+        ? [-Math.PI / 2, 0]
+        : cp.base === "Right"
+          ? [0, Math.PI / 2]
+          : [0, 0];
+    addPlaneVisual(cp.name, rot[0], rot[1], cp.offset, hoverPlane === cp.name);
+  }
+
+  // 3D Origin Marker (SW 2014 blue/red arrows at 0,0,0)
+  if (showOrigin) {
+    const originLen = 14;
+    const mkAxis = (dir, color) =>
+      new T.Line(
+        new T.BufferGeometry().setFromPoints([
+          new T.Vector3(0, 0, 0),
+          new T.Vector3(...dir).multiplyScalar(originLen),
+        ]),
+        new T.LineBasicMaterial({ color }),
+      );
+    helpers.add(
+      mkAxis([1, 0, 0], 0xd92b24),
+      mkAxis([0, 1, 0], 0x1e8c3e),
+      mkAxis([0, 0, 1], 0x1c5ec7),
+    );
+  }
+
+  // Section View Plane Visual
+  if (sectionState.active) {
+    const sg = new T.PlaneGeometry(sizeVal * 1.15, sizeVal * 1.15);
+    const sMesh = new T.Mesh(
+      sg,
+      new T.MeshBasicMaterial({
+        color: 0x3b86e8,
+        transparent: true,
+        opacity: 0.14,
+        side: T.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    const sBorder = new T.LineSegments(
+      new T.EdgesGeometry(sg),
+      new T.LineBasicMaterial({ color: 0xc92420 }),
+    );
+    const sGrp = new T.Group();
+    sGrp.add(sMesh, sBorder);
+    if (sectionState.axis === "X") {
+      sGrp.rotation.y = Math.PI / 2;
+      sGrp.position.x = sectionState.offset;
+    } else if (sectionState.axis === "Y") {
+      sGrp.rotation.x = -Math.PI / 2;
+      sGrp.position.y = sectionState.offset;
+    } else {
+      sGrp.position.z = sectionState.offset;
+    }
+    helpers.add(sGrp);
+  }
+}
+
+function updateSectionClipPlane() {
+  if (!sectionState.active) {
+    renderer.localClippingEnabled = false;
+    return;
+  }
+  renderer.localClippingEnabled = true;
+  const s = sectionState.flip ? 1 : -1;
+  const n =
+    sectionState.axis === "X"
+      ? new T.Vector3(s, 0, 0)
+      : sectionState.axis === "Y"
+        ? new T.Vector3(0, s, 0)
+        : new T.Vector3(0, 0, s);
+  clipPlane.set(n, -s * sectionState.offset);
+}
+
 function rebuild() {
   model.traverse((o) => {
     o.geometry?.dispose();
     o.material?.dispose();
   });
   model.clear();
+  explodeLines.traverse((o) => {
+    o.geometry?.dispose();
+    o.material?.dispose();
+  });
+  explodeLines.clear();
+
+  updateSectionClipPlane();
+  const clipPlanes = sectionState.active ? [clipPlane] : [];
+  const docMat = getMaterial(doc.material);
+  const limit = rollbackIdx === null ? doc.items.length : rollbackIdx;
+
+  // Compute global center for Exploded View offsets
+  const solidOffsets = [];
   doc.items.forEach((f, i) => {
-    if (f.hidden) return;
-    const g = geometry(f),
-      color = i === sel ? "#ee9934" : f.color || "#5386bd";
-    let obj = line(f)
-      ? new T.Line(
-          g,
-          new T.LineBasicMaterial({ color: i === sel ? color : 0x114bd7 }),
-        )
-      : new T.Mesh(
-          g,
-          new T.MeshPhongMaterial({
-            color,
-            specular: 0x454951,
-            shininess: 28,
-            side: T.DoubleSide,
-            wireframe: wire,
-            flatShading: false,
-            polygonOffset: true,
-            polygonOffsetFactor: 1,
-            polygonOffsetUnits: 1,
-          }),
-        );
-    if (edges && !line(f) && !wire)
-      obj.add(
-        new T.LineSegments(
-          new T.EdgesGeometry(g, 24),
-          new T.LineBasicMaterial({ color: 0x132d48 }),
-        ),
+    if (i >= limit || f.hidden) return;
+    if (line(f) && !showSketches) return;
+
+    const g = geometry(f);
+    const isSel = i === sel;
+    const itemDisplay = f.displayStyle || displayStyle;
+    const isWire = itemDisplay === "Wireframe";
+    const isHLR = itemDisplay === "HLR";
+    const isHLV = itemDisplay === "HLV";
+    const showEdges =
+      itemDisplay === "Shaded With Edges" || isHLR || isHLV;
+
+    let obj;
+    if (line(f)) {
+      obj = new T.Line(
+        g,
+        new T.LineBasicMaterial({
+          color: isSel ? 0x1290ff : 0x165bc2,
+        }),
       );
+    } else {
+      let mat;
+      if (zebraMode) {
+        mat = createZebraMaterial(clipPlanes);
+      } else {
+        const baseColor = isSel
+          ? "#5ca8f8"
+          : isHLR || isHLV
+            ? "#f8fafd"
+            : f.color || docMat.color;
+        mat = new T.MeshPhongMaterial({
+          color: baseColor,
+          specular: isHLR || isHLV ? 0x000000 : realView ? docMat.specular : 0x333a44,
+          shininess: isHLR || isHLV ? 0 : realView ? docMat.shininess : 22,
+          side: T.DoubleSide,
+          wireframe: isWire,
+          transparent: !!(f.transparent || isHLV),
+          opacity: isHLV ? 0.55 : f.transparent ? 0.48 : 1,
+          polygonOffset: true,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1,
+          clippingPlanes: clipPlanes,
+        });
+      }
+      obj = new T.Mesh(g, mat);
+      obj.castShadow = showShadows && !isWire && !isHLR && !isHLV;
+      obj.receiveShadow = showShadows && !isWire && !isHLR && !isHLV;
+
+      if (showEdges && !isWire) {
+        const edgeGeom = new T.EdgesGeometry(g, 24);
+        obj.add(
+          new T.LineSegments(
+            edgeGeom,
+            new T.LineBasicMaterial({
+              color: isSel ? 0x004ec4 : 0x1d252e,
+              clippingPlanes: clipPlanes,
+            }),
+          ),
+        );
+      }
+    }
+
+    if (exploded && !line(f)) {
+      const b = new T.Box3().setFromBufferAttribute(g.attributes.position);
+      const c = b.getCenter(new T.Vector3());
+      const shift = new T.Vector3(
+        c.x * 0.45 + (i % 2 ? 18 : -18) * (i > 0 ? 1 : 0),
+        i * 22,
+        c.z * 0.45,
+      );
+      obj.position.copy(shift);
+      solidOffsets.push([c, c.clone().add(shift)]);
+    }
+
     obj.userData.id = i;
     model.add(obj);
   });
+
+  // Draw dashed red explode lines when Exploded View is active
+  if (exploded && solidOffsets.length) {
+    for (const [p1, p2] of solidOffsets) {
+      if (p1.distanceTo(p2) < 1) continue;
+      const lg = new T.BufferGeometry().setFromPoints([p1, p2]);
+      const l = new T.Line(
+        lg,
+        new T.LineDashedMaterial({
+          color: 0x2068c7,
+          dashSize: 5,
+          gapSize: 3,
+        }),
+      );
+      l.computeLineDistances();
+      explodeLines.add(l);
+    }
+  }
+
+  // Position shadow floor just below lowest model Y
+  const box = new T.Box3().setFromObject(model);
+  shadowFloor.visible = showShadows && !box.isEmpty() && displayStyle.startsWith("Shaded");
+  if (!box.isEmpty()) shadowFloor.position.y = box.min.y - 0.35;
+
+  rebuildHelpers();
   ui();
   render();
 }
+
 function change(fn, zoom = false) {
   const prev = JSON.stringify(doc);
   try {
@@ -216,374 +671,1364 @@ function change(fn, zoom = false) {
     sel = -1;
     rebuild();
     notice(
-      "Cannot apply this operation. Check the dimensions or project file.",
+      "Rebuild Error: Cannot apply this feature. Verify sketch geometry or dimensions.",
     );
     console.error(e);
   }
 }
+
 function historyStep(a, b) {
-  if (a.length) {
-    b.push(JSON.stringify(doc));
-    doc = JSON.parse(a.pop());
-    sel = -1;
-    localStorage.setItem("cad1", JSON.stringify(doc));
-    rebuild();
-    fit();
-  }
+  if (!a.length) return;
+  b.push(JSON.stringify(doc));
+  doc = JSON.parse(a.pop());
+  sel = -1;
+  rollbackIdx = null;
+  localStorage.setItem("cad1", JSON.stringify(doc));
+  rebuild();
+  fit();
 }
+
 function notice(s) {
   $("#hint").textContent = s;
 }
+
+// ============================================================================
+// COMMANDMANAGER, MENUS, TOOLBARS & TASK PANE DEFINITIONS
+// ============================================================================
 const ribbons = {
   Features:
-    "Extruded Boss/Base:PackagePlus,Revolved Boss/Base:Rotate3d,|,Extruded Cut:PackageMinus,Hole Wizard:Drill,|,Linear Pattern:Columns3,Mirror:FlipHorizontal2,|,Block:Box,Cylinder:Cylinder,Sphere:Globe,|,Combine:Combine,Subtract:Diff,Move/Copy:Move3d,|,Appearance:Palette,Measure:Ruler,Edit Feature:SquarePen",
+    "Extruded Boss/Base,Revolved Boss/Base,|,Extruded Cut,Hole Wizard,|,Fillet,Chamfer,Shell,|,Linear Pattern,Circular Pattern,Mirror,|,Reference Plane,|,Block,Cylinder,Sphere,|,Combine,Subtract,Move/Copy,Edit Feature",
   Sketch:
-    "Sketch:PenTool,|,Line:Slash,Rectangle:RectangleHorizontal,Circle:Circle,Polygon:Pentagon,|,Smart Dimension:Scaling,Grid Snap:Grid3x3,|,Extruded Boss/Base:PackagePlus,Extruded Cut:PackageMinus,Exit Sketch:LogOut",
-  Assembly:
-    "Insert Part:PackagePlus,Duplicate:Copy,|,Move Component:Move3d,Rotate Component:Rotate3d,Mate:Paperclip,|,Linear Pattern:Columns3,Mirror:FlipHorizontal2,Hide/Show:Eye,Delete:Trash2",
-  Drawing:
-    "Make Drawing:DraftingCompass,|,Measure:Ruler,Properties:ClipboardList",
+    "Sketch,Smart Dimension,|,Line,Centerline,Rectangle,Center Rectangle,Straight Slot,Circle,Polygon,|,Grid Snap,|,Extruded Boss/Base,Extruded Cut,Exit Sketch",
   Evaluate:
-    "Measure:Ruler,Properties:ClipboardList,|,Zoom to Fit:Maximize,Wireframe:Box,Edges:Hexagon,|,Export STL:Download",
-  View: "Isometric:Box,Front:Square,Top:PanelTop,Right:PanelRight,|,Zoom to Fit:Maximize,Zoom In:ZoomIn,Zoom Out:ZoomOut,|,Wireframe:Boxes,Edges:Hexagon,Hide/Show:Eye",
+    "Measure,Mass Properties,|,Zebra Stripes,Section View,|,Zoom to Fit,Wireframe,Edges,|,Export STL",
+  DimXpert: "Smart Dimension,Measure,Mass Properties,|,Make Drawing",
+  Assembly:
+    "Insert Part,Mate,|,Move Component,Rotate Component,Duplicate,|,Linear Pattern,Circular Pattern,Mirror,|,Exploded View,Hide/Show,Delete",
+  Drawing: "New 2D Drawing:DrawingDoc,Make Drawing,|,Section View,Measure,Mass Properties,FileProperties",
+  View: "Isometric,Front,Top,Right,NormalTo,|,Zoom to Fit,Zoom to Area,Previous View,Section View,|,Wireframe,Edges,Hide/Show",
 };
+
+const drawingRibbons = {
+  "View Layout":
+    "Standard 3 View,Model View,|,Section Line,Detail View,|,Sheet Format,FileProperties,|,Export PNG:Save,Export SVG:Export STL,Print",
+  Annotation:
+    "Smart Dimension,Note,Balloon,|,Centerline,Center Mark,Datum Feature,|,Area Hatch,BOM Table,|,Select,Delete",
+  Sketch:
+    "Line,Hidden Line,Centerline,|,Rectangle,Center Rectangle,Circle,3 Point Arc,Straight Slot,Polygon,|,Area Hatch,Trim Entities,|,Smart Dimension,Grid Snap,Select",
+  Evaluate:
+    "Smart Dimension,Zoom to Fit,Zoom In:ZoomIn,Zoom Out:ZoomOut,|,Sheet Format,Export PNG:Save,Export SVG:Export STL",
+};
+
+const activeRibbons = () => (isDrawingDoc() ? drawingRibbons : ribbons);
+
 const menus = {
-  File: "New:File,Open:FolderOpen,Save:Save,Rename:Pencil,Export STL:Download,Sample Part:Box",
-  Edit: "Undo:Undo2,Redo:Redo2,Edit Feature:SquarePen,Duplicate:Copy,Delete:Trash2",
-  View: ribbons.View,
+  File: "New,Open,Save,|,Rename,New 2D Drawing:DrawingDoc,Make Drawing,Export STL,|,FileProperties,Print,|,Sample Part",
+  Edit: "Undo,Redo,|,Edit Feature,Duplicate,Delete,|,Rebuild",
+  View: "Zoom to Fit,Zoom to Area,Previous View,|,Isometric,Front,Top,Right,NormalTo,|,Section View,Wireframe,Edges,|,Hide/Show",
   Insert:
-    "Sketch:PenTool,Block:Box,Cylinder:Cylinder,Sphere:Globe,Insert Part:PackagePlus",
-  Tools: "Measure:Ruler,Properties:ClipboardList,Appearance:Palette",
-  Help: "Quick Help:CircleHelp",
+    "Sketch,|,Extruded Boss/Base,Revolved Boss/Base,Extruded Cut,Hole Wizard,|,Fillet,Chamfer,Shell,|,Reference Plane,|,Block,Cylinder,Sphere,Insert Part",
+  Tools:
+    "Measure,Mass Properties,Zebra Stripes,|,Appearance,Edit Material,Options",
+  Window: "Tile View:Isometric,Feature Tree,Collapse Tree",
+  Help: "Quick Help",
 };
-function buttons(list, style = "") {
+
+function renderButtons(list, mode = "") {
   return list
     .split(",")
-    .map((v) => {
-      let [n, icon] = v.split(":");
-      let on =
-        n === tab ||
-        n === tool ||
-        (n === "Grid Snap" && snap) ||
-        (n === "Wireframe" && wire);
-      return n === "|"
-        ? "<i></i>"
-        : '<button class="' +
-            (on ? "active" : "") +
-            '" title="' +
-            n +
-            '" data-act="' +
-            n +
-            '">' +
-            (icon ? (style === "large" ? classic(icon, pic) : pic(icon)) : "") +
-            (style === "icon"
-              ? ""
-              : style === "large"
-                ? n.replace(" ", "<br>")
-                : n) +
-            "</button>";
+    .map((entry) => {
+      if (entry === "|") return '<i class="sep"></i>';
+      const [rawName, iconOverride] = entry.split(":");
+      const actName = rawName;
+      const iconName = iconOverride || rawName;
+      const isOn =
+        actName === tab ||
+        actName === tool ||
+        (isDrawingDoc() && actName === drwTool) ||
+        (actName === "Grid Snap" && snap) ||
+        (actName === "Wireframe" && displayStyle === "Wireframe") ||
+        (actName === "Section View" && sectionState.active) ||
+        (actName === "Zebra Stripes" && zebraMode) ||
+        (actName === "Exploded View" && exploded) ||
+        (actName === "Zoom to Area" && zoomAreaActive);
+      const label =
+        mode === "icon"
+          ? ""
+          : mode === "large"
+            ? actName.replace(" ", "<br>")
+            : actName;
+      return `<button type="button" class="${isOn ? "active" : ""}" title="${escape(actName)}" data-act="${escape(actName)}">${ico(iconName)}${label}</button>`;
     })
     .join("");
 }
-$("nav").innerHTML = buttons(Object.keys(menus).join(","));
-$("#quick").innerHTML = buttons(
-  "New:File,Open:FolderOpen,Save:Save,|,Undo:Undo2,Redo:Redo2,|,Rebuild:RefreshCw,Select:MousePointer2",
+
+// Static top bar initialization
+$("#sw-badge").innerHTML = ico("SWLogo");
+$("#menus").innerHTML = Object.keys(menus)
+  .map(
+    (m) =>
+      `<button type="button" data-menu="${m}">${m}</button>`,
+  )
+  .join("");
+$("#pin-menu").classList.add("pinned");
+$("#pin-menu").onclick = () => {
+  menuPinned = !menuPinned;
+  $("#pin-menu").classList.toggle("pinned", menuPinned);
+  $("#menus").classList.toggle("unpinned", !menuPinned);
+};
+$("#brand").onmouseenter = () => {
+  if (!menuPinned) $("#menus").classList.remove("unpinned");
+};
+$("#menubar").onmouseleave = () => {
+  if (!menuPinned) $("#menus").classList.add("unpinned");
+};
+
+$("#quick").innerHTML = renderButtons(
+  "New,Open,Save,Print,|,Undo,Redo,|,Select,Rebuild,FileProperties,Options",
   "icon",
 );
 $("#help").onclick = () => act("Quick Help");
-$("#managers").innerHTML = buttons(
-  "Feature Tree:ListTree,Edit Feature:SlidersHorizontal,Properties:ClipboardList,Appearance:Palette",
-  "icon",
-);
-$("#rail").innerHTML = buttons(
-  "Isometric:House,Open:FolderOpen,Insert Part:Boxes,Appearance:Palette,Properties:ClipboardList",
-  "icon",
-);
-const commands = [
+
+// 5 Authentic SolidWorks 2014 Manager Tabs
+const managerTabs = [
+  ["FeatureManager", "FeatureManager Design Tree"],
+  ["PropertyManager", "PropertyManager"],
+  ["ConfigurationManager", "ConfigurationManager"],
+  ["DimXpertManager", "DimXpertManager"],
+  ["DisplayManager", "DisplayManager"],
+];
+
+function renderManagersBar() {
+  $("#managers").innerHTML = managerTabs
+    .map(
+      ([id, tip]) =>
+        `<button type="button" class="${mgrTab === id ? "active" : ""}" data-mgr="${id}" title="${tip}">${ico(id)}</button>`,
+    )
+    .join("");
+  $("#dp-toggle").classList.toggle("active", displayPaneOpen);
+}
+
+$("#dp-toggle").onclick = () => {
+  displayPaneOpen = !displayPaneOpen;
+  $("#tree-columns").hidden = !displayPaneOpen;
+  renderManagersBar();
+  tree();
+};
+
+// Task Pane right strip
+const taskTabs = [
+  ["Resources", "SOLIDWORKS Resources"],
+  ["DesignLibrary", "Design Library"],
+  ["FileExplorer", "File Explorer"],
+  ["ViewPalette", "View Palette"],
+  ["Appearance", "Appearances, Scenes, and Decals"],
+  ["CustomProperties", "Custom Properties"],
+];
+
+function renderRail() {
+  $("#rail").innerHTML = taskTabs
+    .map(
+      ([id, tip]) =>
+        `<button type="button" class="${activeTaskTab === id ? "active" : ""}" data-task="${id}" title="${tip}">${ico(id)}</button>`,
+    )
+    .join("");
+}
+
+// Search Commands autocomplete
+const allCommands = [
   ...new Set(
-    [...Object.values(ribbons), ...Object.values(menus)]
+    [
+      ...Object.values(ribbons),
+      ...Object.values(menus),
+      "Edit Material",
+      "Options",
+      "Mass Properties",
+      "Fillet",
+      "Chamfer",
+      "Shell",
+      "Section View",
+      "Exploded View",
+      "Reference Plane",
+    ]
       .join(",")
       .split(",")
       .map((v) => v.split(":")[0])
       .filter((v) => v !== "|"),
   ),
 ];
-$("#commands").innerHTML = commands
-  .map((n) => '<option value="' + n + '"></option>')
+$("#commands").innerHTML = allCommands
+  .map((c) => `<option value="${escape(c)}"></option>`)
   .join("");
-$("#search").onkeydown = (e) => {
-  if (e.key !== "Enter") return;
-  let input = e.target,
-    q = input.value.toLowerCase().trim(),
-    n =
-      commands.find((x) => x.toLowerCase() === q) ||
-      commands.find((x) => x.toLowerCase().includes(q));
-  if (q && n) {
+
+function runSearch() {
+  const input = $("#search");
+  const q = input.value.toLowerCase().trim();
+  const match =
+    allCommands.find((x) => x.toLowerCase() === q) ||
+    allCommands.find((x) => x.toLowerCase().includes(q));
+  if (q && match) {
     input.blur();
     input.value = "";
-    act(n);
+    act(match);
   }
+}
+$("#search").onkeydown = (e) => {
+  if (e.key === "Enter") runSearch();
 };
-function ui() {
-  $("#corner").innerHTML = tool
-    ? buttons("Finish:Check,Cancel Sketch:X", "icon")
-    : "";
+$("#search-go").onclick = runSearch;
 
-  $("#title").textContent = doc.name + "  -  SolidCAD 2014";
-  $("#ribbon").innerHTML = buttons(ribbons[tab], "large");
-  $("#tabs").innerHTML = buttons(Object.keys(ribbons).join(","));
-  $("#heads").innerHTML = buttons(
-    "Zoom to Fit:Scan,Zoom In:ZoomIn,Zoom Out:ZoomOut,|,Isometric:Box,Front:Square,Top:PanelTop,Right:PanelRight,|,Wireframe:Boxes,Hide/Show:Eye,Appearance:Palette",
-    "icon",
-  );
-  $("#modes").innerHTML = buttons(
-    "Model:Box,Sketch:PenTool,Assembly:Boxes,Make Drawing:FileImage",
-  );
-  $("#status").textContent = tool
-    ? "Editing Sketch"
-    : tab === "Assembly"
-      ? "Editing Assembly"
-      : "Editing Part";
+// Left Pane Resizer & Collapse Arrow
+$("#pane-collapse").onclick = () => {
+  const lp = $("#left-pane");
+  lp.classList.toggle("collapsed");
+  $("#pane-collapse").textContent = lp.classList.contains("collapsed")
+    ? "▶"
+    : "◀";
+  resize();
+};
+let resizing = false;
+$("#pane-splitter").onpointerdown = (e) => {
+  if (e.target === $("#pane-collapse")) return;
+  resizing = true;
+  document.body.style.cursor = "ew-resize";
+};
+window.addEventListener("pointermove", (e) => {
+  lastMouse = [e.clientX, e.clientY];
+  if (resizing) {
+    const w = T.MathUtils.clamp(e.clientX, 196, 440);
+    $("#left-pane").style.width = w + "px";
+    resize();
+  }
+});
+window.addEventListener("pointerup", () => {
+  if (resizing) {
+    resizing = false;
+    document.body.style.cursor = "";
+  }
+});
+
+// Rollback bar controls
+$("#rb-up").onclick = () => {
+  if (!doc.items.length) return;
+  const cur = rollbackIdx === null ? doc.items.length : rollbackIdx;
+  rollbackIdx = Math.max(0, cur - 1);
+  rebuild();
+  notice(`Rolled back to ${rollbackIdx} of ${doc.items.length} features`);
+};
+$("#rb-down").onclick = () => {
+  if (rollbackIdx === null) return;
+  rollbackIdx = rollbackIdx + 1 >= doc.items.length ? null : rollbackIdx + 1;
+  rebuild();
   notice(
-    tool
-      ? "Click to draw · Enter finishes a path · Esc exits"
-      : item()
-        ? item().name + " selected · Double-click to edit"
-        : "Drag to rotate · Right-drag to pan · Scroll to zoom",
+    rollbackIdx === null
+      ? "Rollback bar at end of FeatureManager design tree"
+      : `Rolled forward to ${rollbackIdx} of ${doc.items.length} features`,
   );
+};
+
+// ============================================================================
+// UI REFRESH (RIBBON, HEADS-UP TOOLBAR, TREE, STATUS BAR)
+// ============================================================================
+function renderHeadsUp() {
+  if (isDrawingDoc()) {
+    const drwHeads = [
+      ["Zoom to Fit", "Fit Sheet (F)", false],
+      ["Zoom In", "Zoom In", false, "ZoomIn"],
+      ["Zoom Out", "Zoom Out", false, "ZoomOut"],
+      ["|"],
+      ["Grid Snap", "Toggle Drafting Grid & Snap", false],
+      ["Sheet Format", "Sheet Format & Title Block", false],
+      ["|"],
+      ["Export PNG", "Save Sheet as PNG", false, "Save"],
+      ["Export SVG", "Export Vector SVG", false, "Export STL"],
+    ];
+    $("#heads").innerHTML = drwHeads
+      .map((entry) => {
+        if (entry[0] === "|") return '<i class="sep"></i>';
+        const [actName, tip, , iconOverride] = entry;
+        const on = actName === "Grid Snap" && snap;
+        return `<button type="button" class="${on ? "active" : ""}" data-act="${actName}" title="${tip}">${ico(iconOverride || actName)}</button>`;
+      })
+      .join("");
+    return;
+  }
+
+  const headsItems = [
+    ["Zoom to Fit", "Zoom to Fit", false],
+    ["Zoom to Area", "Zoom to Area", false],
+    ["Previous View", "Previous View", false],
+    ["Section View", "Section View", false],
+    ["|"],
+    ["View Orientation", "View Orientation", true],
+    ["Display Style", "Display Style", true],
+    ["Hide/Show Items", "Hide/Show Items", true],
+    ["|"],
+    ["Appearance", "Edit Appearance", false],
+    ["Apply Scene", "Apply Scene", true],
+    ["View Settings", "View Settings", true],
+  ];
+  $("#heads").innerHTML = headsItems
+    .map((entry) => {
+      if (entry[0] === "|") return '<i class="sep"></i>';
+      const [actName, tip, hasDrop] = entry;
+      const on =
+        (actName === "Section View" && sectionState.active) ||
+        (actName === "Zoom to Area" && zoomAreaActive);
+      return `<button type="button" class="${on ? "active" : ""}" data-heads="${actName}" data-act="${actName}" title="${tip}">${ico(actName)}${hasDrop ? '<span class="caret">▾</span>' : ""}</button>`;
+    })
+    .join("");
+}
+
+function ui() {
+  const fullTitle = `SOLIDWORKS 2014 - [${doc.name}${docExt()}]`;
+  document.title = fullTitle;
+  $("#title").textContent = fullTitle;
+
+  const rSet = activeRibbons();
+  if (!(tab in rSet)) tab = Object.keys(rSet)[0];
+
+  $("#ribbon").innerHTML = renderButtons(rSet[tab], "large");
+  $("#tabs").innerHTML = Object.keys(rSet)
+    .map(
+      (t) =>
+        `<button type="button" class="${t === tab ? "active" : ""}" data-act="${t}">${t}</button>`,
+    )
+    .join("");
+
+  // Toggle 3D canvas vs Standalone 2D Engineering Drawing viewport
+  const inDrw = isDrawingDoc();
+  sheet2dWrap.hidden = !inDrw;
+  $("#axis").style.display = inDrw ? "none" : "";
+  $("#viewname").hidden = inDrw;
+  $("#rollback-bar").hidden = inDrw;
+  if (inDrw) renderSheet2d();
+
+  renderHeadsUp();
+  renderManagersBar();
+  renderRail();
+
+  // Confirmation corner (top-right of viewport)
+  $("#corner").innerHTML =
+    tool || propOpen || (inDrw && drwTool)
+      ? renderButtons("Finish,Cancel Sketch", "icon")
+      : "";
+
+  // Bottom quick document / mode buttons (preserves check.js selectors)
+  $("#modes").innerHTML = [
+    ["Model", "PartDoc", !inDrw && tab === "Features"],
+    ["Sketch", "Sketch", !inDrw && tab === "Sketch"],
+    ["Assembly", "AssemblyDoc", !inDrw && tab === "Assembly"],
+    ["2D Drawing", "DrawingDoc", inDrw],
+    ["Make Drawing", "Make Drawing", false],
+  ]
+    .map(
+      ([n, ic, isAct]) =>
+        `<button type="button" class="${isAct ? "active" : ""}" data-act="${n}">${ico(ic)}${n}</button>`,
+    )
+    .join("");
+
+  // Bottom-right sheet / motion study tabs
+  $("#motion-tabs").innerHTML = inDrw
+    ? `<button type="button" class="mtab active" data-act="Sheet Format">Sheet1 (${escape(ensureDrawing().format)})</button>`
+    : `<button type="button" class="mtab active" data-mtab="Model">Model</button>
+       <button type="button" class="mtab" data-mtab="3D Views">3D Views</button>
+       <button type="button" class="mtab" data-mtab="Motion Study 1">Motion Study 1</button>`;
+
+  // Status Bar
+  const statusText = inDrw
+    ? `Editing Sheet1  |  Scale ${ensureDrawing().scale}`
+    : tool
+      ? "Under Defined  |  Editing Sketch"
+      : tab === "Assembly" || doc.docType === "Assembly"
+        ? "Editing Assembly"
+        : "Editing Part";
+  $("#status").textContent = statusText;
+  $("#unit-btn").textContent = activeUnit().label + " ▴";
+
+  if (!tool && !inDrw) {
+    notice(
+      item()
+        ? `${item().name} selected · Double-click to edit · Press S for Shortcut Bar · Space for View Selector`
+        : "SOLIDWORKS 2014 Ready · Drag to rotate · Right-drag to pan · Space for View Selector · S for Shortcut Bar",
+    );
+  } else if (inDrw && !drwTool) {
+    notice(
+      drwSel >= 0
+        ? `Selected ${ensureDrawing().entities[drwSel]?.type || "Entity"} · Double-click to edit · Delete to remove`
+        : "2D Engineering Drawing Ready · Pick Sketch or Annotation tools above · Right-drag to pan · Scroll to zoom",
+    );
+  }
+
+  // Left pane visibility depending on active manager tab
+  treeView.hidden = propOpen || mgrTab !== "FeatureManager";
+  propPane.hidden = !propOpen;
+  managerAlt.hidden = propOpen || mgrTab === "FeatureManager";
+  if (!managerAlt.hidden) renderAltManager();
+
+  // Flyout FeatureManager in viewport top-left when PropertyManager is open
+  flyoutTree.hidden = !propOpen;
+  if (propOpen) renderFlyoutTree();
+
   tree();
 }
+
+function featureIconName(f) {
+  if (line(f)) return "SketchNode";
+  if (f.revolve) return "Revolved Boss/Base";
+  if (f.type === "Rib") return "Rib";
+  if (f.type === "Cylinder") return "Cylinder";
+  if (f.type === "Sphere") return "Sphere";
+  if (f.ops?.some((o) => o.cut)) return "Extruded Cut";
+  return "Extruded Boss/Base";
+}
+
 function tree() {
-  const row = (n, icon, a, cl = "", arrow = "") =>
-    '<button class="' +
-    cl +
-    '" data-act="' +
-    a +
-    '"><small>' +
-    arrow +
-    "</small>" +
-    classic(icon, pic) +
-    escape(n) +
-    "</button>";
-  $("#tree").innerHTML =
-    row(doc.name + " (Default)", "Box", "Rename", "", "▾") +
-    row(
-      "Solid Bodies (" + doc.items.filter((f) => !line(f)).length + ")",
+  const q = $("#filter input").value.toLowerCase().trim();
+  $("#filter-clear").hidden = !q;
+
+  if (isDrawingDoc()) {
+    const drw = ensureDrawing();
+    const row2d = (label, iconName, actName, { cls = "", indent = 0, twisty = "", twistyId = "" } = {}) =>
+      `<div class="tree-row ${cls} ${indent ? "indent-" + indent : ""}">
+        ${twistyId ? `<button type="button" class="twisty" data-twisty="${twistyId}">${twisty}</button>` : `<span class="twisty">${twisty}</span>`}
+        <button type="button" class="tree-btn" data-act="${escape(actName)}">${ico(iconName)}<span>${escape(label)}</span></button>
+      </div>`;
+    const rootOpen = expandedNodes.has("root");
+    const sheetOpen = expandedNodes.has("sheet1");
+    let html = row2d(`${doc.name}.SLDDRW`, "DrawingDoc", "Rename", {
+      cls: "root",
+      twisty: rootOpen ? "▾" : "▸",
+      twistyId: "root",
+    });
+    if (rootOpen) {
+      html += row2d("Annotations", "Folder", "Annotation", { indent: 1 });
+      html += row2d(`Sheet1 (${drw.format})`, "Sheet Format", "Sheet Format", {
+        indent: 1,
+        twisty: sheetOpen ? "▾" : "▸",
+        twistyId: "sheet1",
+      });
+      if (sheetOpen) {
+        html += row2d("Sheet Format1 (Title Block)", "FileProperties", "Sheet Format", {
+          indent: 2,
+        });
+        (drw.entities || []).forEach((e, i) => {
+          const nm = e.name || `${e.type}${i + 1}`;
+          if (q && !nm.toLowerCase().includes(q)) return;
+          html += row2d(nm, e.type === "Dimension" ? "Smart Dimension" : e.type, "ent" + i, {
+            indent: 2,
+            cls: drwSel === i ? "active" : "",
+          });
+        });
+      }
+    }
+    $("#tree").innerHTML = html;
+    return;
+  }
+
+  const limit = rollbackIdx === null ? doc.items.length : rollbackIdx;
+
+  const makeRow = (
+    label,
+    iconName,
+    actName,
+    {
+      cls = "",
+      indent = 0,
+      twisty = "",
+      twistyId = "",
+      dpIndex = -1,
+      hoverP = "",
+    } = {},
+  ) => {
+    const f = dpIndex >= 0 ? doc.items[dpIndex] : null;
+    const dpHtml =
+      displayPaneOpen && f
+        ? `<div class="tree-dp">
+            <button type="button" data-dp-hide="${dpIndex}" title="Hide/Show">${f.hidden ? "○" : "👁"}</button>
+            <button type="button" data-dp-wire="${dpIndex}" title="Display Mode">${f.displayStyle === "Wireframe" ? "◇" : "◼"}</button>
+            <button type="button" data-dp-col="${dpIndex}" title="Appearance"><span class="swatch" style="background:${f.color || getMaterial(doc.material).color}"></span></button>
+            <button type="button" data-dp-trans="${dpIndex}" title="Transparency">${f.transparent ? "◌" : "●"}</button>
+          </div>`
+        : "";
+    return `<div class="tree-row ${cls} ${indent ? "indent-" + indent : ""}" ${hoverP ? `data-hover-plane="${hoverP}"` : ""} ${dpIndex >= 0 ? `data-item-idx="${dpIndex}"` : ""}>
+      ${twistyId ? `<button type="button" class="twisty" data-twisty="${twistyId}">${twisty}</button>` : `<span class="twisty">${twisty}</span>`}
+      <button type="button" class="tree-btn" data-act="${escape(actName)}">${ico(iconName)}<span>${escape(label)}</span></button>
+      ${dpHtml}
+    </div>`;
+  };
+
+  const solids = doc.items.filter((f, i) => i < limit && !line(f));
+  const rootOpen = expandedNodes.has("root");
+  let html = makeRow(
+    `${doc.name} (${activeConfig})`,
+    doc.docType === "Assembly" ? "AssemblyDoc" : "PartDoc",
+    "Rename",
+    { cls: "root", twisty: rootOpen ? "▾" : "▸", twistyId: "root" },
+  );
+
+  if (rootOpen) {
+    html += makeRow("History", "Folder", "Feature Tree", { indent: 1 });
+    html += makeRow("Sensors", "Sensors", "Mass Properties", { indent: 1 });
+    html += makeRow("Annotations", "Folder", "FileProperties", { indent: 1 });
+
+    const solidsOpen = expandedNodes.has("solids");
+    html += makeRow(
+      `Solid Bodies(${solids.length})`,
       "Folder",
       "Zoom to Fit",
-      "gold",
-      "▸",
-    ) +
-    row("Annotations", "Folder", "Properties", "gold", "▸") +
-    row("Material <Custom>", "Layers", "Appearance") +
-    ["Front", "Top", "Right"]
-      .map((n) =>
-        row(
-          n + " Plane",
-          "SquareDashed",
-          n,
-          tool && plane === n ? "active" : "",
-        ),
-      )
-      .join("") +
-    row("Origin", "Axis3d", "Isometric") +
-    doc.items
-      .map((f, i) =>
-        f.name.toLowerCase().includes($("#filter input").value.toLowerCase())
-          ? row(
-              (f.hidden ? "(hidden) " : "") + f.name,
-              line(f) ? "PenTool" : f.type === "Rib" ? "TriangleRight" : "Box",
-              "id" + i,
-              (sel === i ? "active " : "") + "gold",
-              f.ops ? "▸" : "",
-            )
-          : "",
-      )
-      .join("");
-}
-$("#filter input").oninput = tree;
-function menu(n, b) {
-  const el = document.createElement("div");
-  el.id = "menu";
-  el.innerHTML = buttons(menus[n].replaceAll(",|", ""));
-  let r = b.getBoundingClientRect();
-  el.style.cssText = "left:" + r.left + "px;top:" + r.bottom + "px";
-  document.body.append(el);
-}
-document.addEventListener("click", (e) => {
-  $("#menu")?.remove();
-  let b = e.target.closest("[data-act]");
-  if (!b) return;
-  let n = b.dataset.act;
-  if (b.closest("nav")) menu(n, b);
-  else act(n);
-});
-$("#tree").ondblclick = () => {
-  if (item()) act("Edit Feature");
-};
-let down;
-canvas.onpointerdown = (e) => (down = [e.clientX, e.clientY]);
-canvas.onpointerup = (e) => {
-  if (
-    !down ||
-    e.button ||
-    Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4
-  )
-    return;
-  const ray = new T.Raycaster(),
-    [w, h] = dims();
-  ray.setFromCamera(
-    { x: (e.offsetX / w) * 2 - 1, y: 1 - (e.offsetY / h) * 2 },
-    camera,
-  );
-  sel =
-    ray.intersectObjects(model.children, false)[0]?.object.userData.id ?? -1;
-  rebuild();
-};
-canvas.ondblclick = () => {
-  if (item()) act("Edit Feature");
-};
-function form(title, fields, cb, info = "") {
-  const el = $("form");
-  el.innerHTML =
-    "<h3>" +
-    escape(title) +
-    "</h3>" +
-    info +
-    Object.entries(fields)
-      .map(
-        ([k, v]) =>
-          "<label>" +
-          escape(k[0].toUpperCase() + k.slice(1)) +
-          (Array.isArray(v)
-            ? "<select>" +
-              v
-                .map(
-                  (s, i) =>
-                    '<option value="' + i + '">' + escape(s) + "</option>",
-                )
-                .join("") +
-              "</select>"
-            : '<input required type="' +
-              (typeof v === "number"
-                ? 'number" step="any" min="' +
-                  ([
-                    "x",
-                    "y",
-                    "z",
-                    "rx",
-                    "ry",
-                    "rz",
-                    "axisX",
-                    "spacing",
-                    "offset",
-                  ].includes(k)
-                    ? -100000
-                    : 0.001) +
-                  '" max="100000'
-                : k === "color"
-                  ? "color"
-                  : "text") +
-              '" value="' +
-              escape(v) +
-              '">') +
-          "</label>",
-      )
-      .join("") +
-    '<div><button type="button">Cancel</button><button>OK</button></div>';
-  el.querySelector("button").onclick = () => dialog.close();
-  el.onsubmit = (e) => {
-    e.preventDefault();
-    let out = {};
-    el.querySelectorAll("input,select").forEach(
-      (node, i) =>
-        (out[Object.keys(fields)[i]] =
-          node.type === "number" || node.tagName === "SELECT"
-            ? +node.value
-            : node.value),
-    );
-    dialog.close();
-    cb(out);
-  };
-  const docked =
-    innerWidth > 650 &&
-    !$("aside").hidden &&
-    !["Quick Help", "New", "Sample Part", "Rename"].includes(title);
-  dialog.classList.toggle("docked", docked);
-  if (docked) {
-    const rect = $("aside").getBoundingClientRect();
-    dialog.style.cssText =
-      "left:" +
-      rect.left +
-      "px;top:" +
-      rect.top +
-      "px;width:" +
-      rect.width +
-      "px;height:" +
-      rect.height +
-      "px";
-    el.querySelector("div").after(
-      Object.assign(document.createElement("small"), {
-        textContent: "Lengths in mm  /  Angles in degrees",
-      }),
-    );
-  } else dialog.style.cssText = "";
-  dialog.showModal();
-  if (title.startsWith("Extruded")) {
-    const f = item(),
-      axis = { Front: "z", Top: "y", Right: "x" }[f.plane];
-    const mat = new T.MeshBasicMaterial({
-      color: 0xffc000,
-      transparent: true,
-      opacity: 0.55,
-      side: T.DoubleSide,
-    });
-    let preview;
-    fit("Isometric");
-    const update = () => {
-      if (preview) {
-        scene.remove(preview);
-        preview.geometry.dispose();
-      }
-      let [depth, offset] = Array.from(
-        el.querySelectorAll("input"),
-        (node) => +node.value,
-      );
-      if (depth > 0) {
-        preview = new T.Mesh(geometry({ ...f, depth, [axis]: offset }), mat);
-        scene.add(preview);
-      }
-      render();
-    };
-    el.oninput = update;
-    update();
-    dialog.addEventListener(
-      "close",
-      () => {
-        el.oninput = null;
-        if (preview) {
-          scene.remove(preview);
-          preview.geometry.dispose();
-        }
-        mat.dispose();
-        render();
+      {
+        indent: 1,
+        twisty: solidsOpen ? "▾" : "▸",
+        twistyId: "solids",
       },
-      { once: true },
     );
+    if (solidsOpen) {
+      doc.items.forEach((f, i) => {
+        if (i >= limit || line(f)) return;
+        html += makeRow(f.name, "PartDoc", "id" + i, {
+          indent: 2,
+          cls: sel === i ? "active" : "",
+        });
+      });
+    }
+
+    html += makeRow(`Material <${doc.material}>`, "Material", "Edit Material", {
+      indent: 1,
+    });
+
+    for (const pName of ["Front", "Top", "Right"]) {
+      html += makeRow(pName + " Plane", "Plane", pName, {
+        indent: 1,
+        cls: tool && plane === pName && !planeOffset ? "active" : "",
+        hoverP: pName,
+      });
+    }
+    for (const cp of doc.planes || []) {
+      html += makeRow(
+        `${cp.name} (${cp.base} +${cp.offset}mm)`,
+        "Plane",
+        "plane:" + cp.name,
+        { indent: 1, hoverP: cp.name },
+      );
+    }
+
+    html += makeRow("Origin", "Origin", "Isometric", { indent: 1 });
+
+    doc.items.forEach((f, i) => {
+      if (q && !f.name.toLowerCase().includes(q)) return;
+      const suppressed = i >= limit;
+      const hasKids = !line(f) && (f.sketchName || f.ops?.length);
+      const kidKey = "feat-" + i;
+      const kidsOpen = expandedNodes.has(kidKey);
+      html += makeRow(
+        (f.hidden ? "(Hidden) " : "") + f.name,
+        featureIconName(f),
+        "id" + i,
+        {
+          indent: 1,
+          cls: (sel === i ? "active " : "") + (suppressed ? "suppressed" : ""),
+          twisty: hasKids ? (kidsOpen ? "▾" : "▸") : "",
+          twistyId: hasKids ? kidKey : "",
+          dpIndex: i,
+        },
+      );
+      if (hasKids && kidsOpen) {
+        if (f.sketchName) {
+          html += makeRow(f.sketchName, "SketchNode", "id" + i, { indent: 2 });
+        }
+        (f.ops || []).forEach((op, oi) => {
+          html += makeRow(
+            op.item.name || (op.cut ? "Cut-Extrude" : "Combine") + (oi + 1),
+            op.cut ? "Extruded Cut" : "Combine",
+            "id" + i,
+            { indent: 2 },
+          );
+        });
+      }
+    });
+  }
+
+  $("#tree").innerHTML = html;
+}
+
+function renderFlyoutTree() {
+  const open = expandedNodes.has("flyout");
+  flyoutTree.innerHTML =
+    `<div class="fly-head" id="fly-toggle">${open ? "▾" : "▸"} ${ico("PartDoc")} <span>${escape(doc.name)}</span></div>` +
+    (open
+      ? `<div class="fly-list">` +
+        ["Front", "Top", "Right"]
+          .map(
+            (p) =>
+              `<button type="button" data-act="${p}">${ico("Plane")} ${p} Plane</button>`,
+          )
+          .join("") +
+        doc.items
+          .map(
+            (f, i) =>
+              `<button type="button" data-act="id${i}">${ico(featureIconName(f))} ${escape(f.name)}</button>`,
+          )
+          .join("") +
+        `</div>`
+      : "");
+  $("#fly-toggle").onclick = () => {
+    if (expandedNodes.has("flyout")) expandedNodes.delete("flyout");
+    else expandedNodes.add("flyout");
+    renderFlyoutTree();
+  };
+}
+
+function renderAltManager() {
+  if (mgrTab === "ConfigurationManager") {
+    managerAlt.innerHTML = `
+      <div class="mgr-section">
+        <h4>${escape(doc.name)} Configurations</h4>
+        <div class="mgr-section-body">
+          ${configs
+            .map(
+              (c) =>
+                `<button type="button" class="td-list-btn ${c === activeConfig ? "active" : ""}" data-cfg="${escape(c)}">${ico("ConfigurationManager")} ${escape(c)} ${c === activeConfig ? "(Active)" : ""}</button>`,
+            )
+            .join("")}
+          <button type="button" class="td-list-btn" id="add-cfg">+ Add Configuration...</button>
+        </div>
+      </div>`;
+    managerAlt.querySelectorAll("[data-cfg]").forEach((b) => {
+      b.onclick = () => {
+        activeConfig = b.dataset.cfg;
+        ui();
+      };
+    });
+    $("#add-cfg").onclick = () => {
+      const name = "Config" + (configs.length + 1);
+      configs.push(name);
+      activeConfig = name;
+      ui();
+    };
+  } else if (mgrTab === "DimXpertManager") {
+    const box = new T.Box3().setFromObject(model);
+    const sz = box.isEmpty() ? new T.Vector3() : box.getSize(new T.Vector3());
+    const u = activeUnit().len;
+    managerAlt.innerHTML = `
+      <div class="mgr-section">
+        <h4>DimXpert Geometric Tolerances</h4>
+        <div class="mgr-section-body">
+          <div>Overall X: <b>${fmtLen(sz.x)} ${u}</b> ±0.10</div>
+          <div>Overall Y: <b>${fmtLen(sz.y)} ${u}</b> ±0.10</div>
+          <div>Overall Z: <b>${fmtLen(sz.z)} ${u}</b> ±0.10</div>
+          <div>Features: <b>${doc.items.length}</b></div>
+          <button type="button" class="td-list-btn" data-act="Mass Properties">${ico("Mass Properties")} Evaluate Mass Properties</button>
+          <button type="button" class="td-list-btn" data-act="Make Drawing">${ico("Make Drawing")} Generate Drawing Sheet</button>
+        </div>
+      </div>`;
+  } else if (mgrTab === "DisplayManager") {
+    managerAlt.innerHTML = `
+      <div class="mgr-section">
+        <h4>Active Material &amp; Appearances</h4>
+        <div class="mgr-section-body">
+          <div>Material: <b>${escape(doc.material)}</b></div>
+          <button type="button" class="td-list-btn" data-act="Edit Material">${ico("Material")} Edit Material...</button>
+          <button type="button" class="td-list-btn" data-act="Appearance">${ico("Appearance")} Edit Color Appearance...</button>
+        </div>
+      </div>
+      <div class="mgr-section">
+        <h4>Active Scene</h4>
+        <div class="mgr-section-body">
+          ${Object.keys(SCENES)
+            .map(
+              (s) =>
+                `<button type="button" class="td-list-btn ${s === sceneName ? "active" : ""}" data-scene="${escape(s)}">${ico("Apply Scene")} ${escape(s)}</button>`,
+            )
+            .join("")}
+        </div>
+      </div>`;
+    managerAlt.querySelectorAll("[data-scene]").forEach((b) => {
+      b.onclick = () => setScene(b.dataset.scene);
+    });
+  } else if (mgrTab === "PropertyManager") {
+    managerAlt.innerHTML = `
+      <div class="mgr-section">
+        <h4>PropertyManager</h4>
+        <div class="mgr-section-body">
+          <p class="pm-info">Select a feature command (Extruded Boss/Base, Fillet, Hole Wizard, Section View...) or double-click a feature in the tree to open its PropertyManager.</p>
+          ${item() ? `<button type="button" class="td-list-btn" data-act="Edit Feature">${ico("Edit Feature")} Edit ${escape(item().name)}</button>` : ""}
+        </div>
+      </div>`;
   }
 }
-const bounds = (f) =>
-  new T.Box3().setFromBufferAttribute(geometry(f).attributes.position);
-const size = (f) => bounds(f).getSize(new T.Vector3());
-const move = (f, k, d) => {
-  f[k] = (f[k] || 0) + d;
-  f.ops?.forEach((o) => move(o.item, k, d));
+
+$("#filter input").oninput = tree;
+$("#filter-clear").onclick = () => {
+  $("#filter input").value = "";
+  tree();
 };
-function add(f) {
-  change(() => {
-    sel = doc.items.push(f) - 1;
-  }, true);
+
+// Hovering a plane in the FeatureManager previews that 3D plane!
+$("#tree").addEventListener("pointerover", (e) => {
+  const row = e.target.closest("[data-hover-plane]");
+  const next = row ? row.dataset.hoverPlane : "";
+  if (next !== hoverPlane) {
+    hoverPlane = next;
+    rebuildHelpers();
+    render();
+  }
+});
+$("#tree").addEventListener("pointerleave", () => {
+  if (hoverPlane) {
+    hoverPlane = "";
+    rebuildHelpers();
+    render();
+  }
+});
+
+// ============================================================================
+// TASK PANE DRAWER (RIGHT EDGE)
+// ============================================================================
+function openTaskPane(id) {
+  if (activeTaskTab === id) {
+    activeTaskTab = "";
+    taskDrawer.hidden = true;
+    renderRail();
+    return;
+  }
+  activeTaskTab = id;
+  taskDrawer.hidden = false;
+  renderRail();
+
+  const titles = Object.fromEntries(taskTabs);
+  let body = "";
+  if (id === "Resources") {
+    body = `
+      <div class="td-card">
+        <h5>Getting Started</h5>
+        <button type="button" class="td-list-btn" data-act="New">${ico("New")} New Document...</button>
+        <button type="button" class="td-list-btn" data-act="Open">${ico("Open")} Open Document...</button>
+        <button type="button" class="td-list-btn" data-act="Quick Help">${ico("FileProperties")} SOLIDWORKS 2014 Tutorials</button>
+      </div>
+      <div class="td-card">
+        <h5>Sample Parts Library</h5>
+        ${Object.keys(presets)
+          .map(
+            (k) =>
+              `<button type="button" class="td-list-btn" data-preset="${escape(k)}">${ico("PartDoc")} ${escape(k)}</button>`,
+          )
+          .join("")}
+      </div>
+      <div class="td-card">
+        <h5>Keyboard Shortcuts</h5>
+        <div style="font-size:10.5px;line-height:1.55;color:#33465e">
+          <b>Space</b>: View Orientation / Cube<br>
+          <b>S</b>: Contextual Shortcut Bar<br>
+          <b>F</b>: Zoom to Fit · <b>F9</b>: Toggle Tree<br>
+          <b>Ctrl+1..7</b>: Front/Back/Left/Right/Top/Bottom/Iso<br>
+          <b>Ctrl+8</b>: Normal To Plane
+        </div>
+      </div>`;
+  } else if (id === "DesignLibrary") {
+    body = `
+      <div class="td-card">
+        <h5>Toolbox Standard Parts</h5>
+        <button type="button" class="td-list-btn" data-act="Block">${ico("Block")} Rectangular Block</button>
+        <button type="button" class="td-list-btn" data-act="Cylinder">${ico("Cylinder")} Shaft / Cylinder</button>
+        <button type="button" class="td-list-btn" data-act="Sphere">${ico("Sphere")} Ball / Sphere</button>
+        <button type="button" class="td-list-btn" data-lib="Flange">${ico("Circular Pattern")} 6-Bolt Pipe Flange</button>
+        <button type="button" class="td-list-btn" data-lib="HexNut">${ico("Fillet")} M16 Hex Nut</button>
+      </div>`;
+  } else if (id === "FileExplorer") {
+    body = `
+      <div class="td-card">
+        <h5>Active Document</h5>
+        <div style="font-size:11px;margin-bottom:6px"><b>${escape(doc.name + docExt())}</b></div>
+        <button type="button" class="td-list-btn" data-act="Save">${ico("Save")} Save (.scadweb)</button>
+        <button type="button" class="td-list-btn" data-act="Open">${ico("Open")} Open (.scadweb)</button>
+        <button type="button" class="td-list-btn" data-act="Insert Part">${ico("Insert Part")} Insert Part into Assembly</button>
+        <button type="button" class="td-list-btn" data-act="Export STL">${ico("Export STL")} Export Binary STL</button>
+        <button type="button" class="td-list-btn" data-act="Make Drawing">${ico("Make Drawing")} Make Drawing from Part</button>
+      </div>`;
+  } else if (id === "ViewPalette") {
+    body = `
+      <div class="td-card">
+        <h5>Standard Views</h5>
+        <div class="vs-grid">
+          ${["Front", "Back", "Top", "Bottom", "Left", "Right", "Isometric", "Trimetric", "Dimetric"]
+            .map(
+              (v) =>
+                `<button type="button" data-view="${v}">${v}</button>`,
+            )
+            .join("")}
+        </div>
+      </div>
+      <div class="td-card">
+        <h5>Drawing</h5>
+        <button type="button" class="td-list-btn" data-act="Make Drawing">${ico("Make Drawing")} Generate 4-View Sheet</button>
+      </div>`;
+  } else if (id === "Appearance") {
+    body = `
+      <div class="td-card">
+        <h5>Metal &amp; Plastic Appearances</h5>
+        <div class="swatch-grid">
+          ${MATERIALS.map(
+            (m) =>
+              `<button type="button" class="swatch-tile" data-apply-mat="${escape(m.name)}" title="${escape(m.name)} (${m.density} g/cm³)">
+                <span class="swatch-ball" style="background:${m.color}"></span>
+                <span>${escape(m.name.split(" ")[0])}</span>
+              </button>`,
+          ).join("")}
+        </div>
+      </div>
+      <div class="td-card">
+        <h5>Studio Scenes</h5>
+        ${Object.keys(SCENES)
+          .map(
+            (s) =>
+              `<button type="button" class="td-list-btn ${s === sceneName ? "active" : ""}" data-scene="${escape(s)}">${ico("Apply Scene")} ${escape(s)}</button>`,
+          )
+          .join("")}
+      </div>`;
+  } else if (id === "CustomProperties") {
+    const cp = doc.customProps || {};
+    body = `
+      <div class="td-card">
+        <h5>Document Summary Properties</h5>
+        <div class="pm-group-content" style="padding:0">
+          <div class="pm-row"><label>Part No.</label><input id="cp-partno" type="text" value="${escape(cp.PartNo || "")}"/></div>
+          <div class="pm-row"><label>Description</label><input id="cp-desc" type="text" value="${escape(cp.Description || "")}"/></div>
+          <div class="pm-row"><label>Drawn By</label><input id="cp-drawn" type="text" value="${escape(cp.DrawnBy || "")}"/></div>
+          <div class="pm-row"><label>Revision</label><input id="cp-rev" type="text" value="${escape(cp.Revision || "A")}"/></div>
+          <button type="button" class="pm-ok" id="cp-save" style="margin-top:4px">Apply Properties</button>
+        </div>
+      </div>`;
+  }
+
+  taskDrawer.innerHTML = `
+    <div class="td-head">
+      <span>${escape(titles[id] || id)}</span>
+      <span>
+        <button type="button" id="td-pin" title="Pin Task Pane">${taskPinned ? "Pinned" : "Pin"}</button>
+        <button type="button" id="td-close" title="Close">×</button>
+      </span>
+    </div>
+    <div class="td-body">${body}</div>`;
+
+  $("#td-pin").onclick = () => {
+    taskPinned = !taskPinned;
+    $("#td-pin").textContent = taskPinned ? "Pinned" : "Pin";
+  };
+  $("#td-close").onclick = () => openTaskPane(activeTaskTab);
+
+  taskDrawer.querySelectorAll("[data-preset]").forEach((b) => {
+    b.onclick = () => {
+      change(() => {
+        doc = presets[b.dataset.preset]();
+        sel = -1;
+        rollbackIdx = null;
+      });
+      fit("Isometric");
+    };
+  });
+  taskDrawer.querySelectorAll("[data-lib]").forEach((b) => {
+    b.onclick = () => {
+      if (b.dataset.lib === "Flange") {
+        add({
+          type: "Flange",
+          name: "Flange" + (doc.items.length + 1),
+          radius: 46,
+          bore: 16,
+          height: 12,
+          boltRadius: 34,
+          hole: 4.5,
+          holes: 6,
+        });
+      } else if (b.dataset.lib === "HexNut") {
+        add({
+          type: "HexNut",
+          name: "HexNut" + (doc.items.length + 1),
+          radius: 14,
+          bore: 7.5,
+          height: 11,
+        });
+      }
+    };
+  });
+  taskDrawer.querySelectorAll("[data-view]").forEach((b) => {
+    b.onclick = () => fit(b.dataset.view);
+  });
+  taskDrawer.querySelectorAll("[data-apply-mat]").forEach((b) => {
+    b.onclick = () => {
+      const m = getMaterial(b.dataset.applyMat);
+      change(() => {
+        if (item()) item().color = m.color;
+        else {
+          doc.material = m.name;
+          doc.items.forEach((o) => delete o.color);
+        }
+      });
+      notice(`Applied appearance: ${m.name}`);
+    };
+  });
+  taskDrawer.querySelectorAll("[data-scene]").forEach((b) => {
+    b.onclick = () => setScene(b.dataset.scene);
+  });
+  const cpSave = $("#cp-save");
+  if (cpSave) {
+    cpSave.onclick = () => {
+      change(() => {
+        doc.customProps = {
+          PartNo: $("#cp-partno").value,
+          Description: $("#cp-desc").value,
+          DrawnBy: $("#cp-drawn").value,
+          Revision: $("#cp-rev").value,
+        };
+      });
+      notice("Custom Properties updated (will appear on Drawing title block)");
+    };
+  }
 }
+
+function setScene(name) {
+  if (!SCENES[name]) return;
+  sceneName = name;
+  area.style.background = SCENES[name];
+  if (activeTaskTab === "Appearance") {
+    activeTaskTab = "";
+    openTaskPane("Appearance");
+  }
+  ui();
+}
+
+// ============================================================================
+// SOLIDWORKS 2014 INTERACTIVE VIEW SELECTOR CUBE (SPACEBAR / ORIENTATION)
+// ============================================================================
+function toggleViewSelector(force) {
+  const show = force !== undefined ? force : viewSelector.hidden;
+  viewSelector.hidden = !show;
+  if (!show) return;
+  viewSelector.innerHTML = `
+    <div class="vs-title">
+      <span>Orientation (Spacebar)</span>
+      <button type="button" id="vs-close">×</button>
+    </div>
+    <div class="vs-grid">
+      <button type="button" data-vs="Front">${ico("Front")} Front</button>
+      <button type="button" data-vs="Back">${ico("Front")} Back</button>
+      <button type="button" data-vs="Top">${ico("Top")} Top</button>
+      <button type="button" data-vs="Bottom">${ico("Top")} Bottom</button>
+      <button type="button" data-vs="Left">${ico("Right")} Left</button>
+      <button type="button" data-vs="Right">${ico("Right")} Right</button>
+      <button type="button" data-vs="Isometric">${ico("Isometric")} Isometric</button>
+      <button type="button" data-vs="Trimetric">${ico("Isometric")} Trimetric</button>
+      <button type="button" data-vs="Dimetric">${ico("Isometric")} Dimetric</button>
+    </div>
+    <div class="vs-cube-wrap">
+      <div class="vs-cube-hint">View Selector Cube — Click a face or corner</div>
+      <svg width="144" height="122" viewBox="0 0 144 122">
+        <polygon data-vs="Top" points="72,10 124,34 72,58 20,34" fill="#d8ebff" stroke="#245a9e" stroke-width="1.3" style="cursor:pointer"/>
+        <polygon data-vs="Front" points="20,34 72,58 72,110 20,86" fill="#9cc6f2" stroke="#245a9e" stroke-width="1.3" style="cursor:pointer"/>
+        <polygon data-vs="Right" points="72,58 124,34 124,86 72,110" fill="#6ca3de" stroke="#245a9e" stroke-width="1.3" style="cursor:pointer"/>
+        <circle data-vs="Isometric" cx="72" cy="58" r="8" fill="#ffd666" stroke="#855a0c" stroke-width="1.2" style="cursor:pointer"/>
+        <text x="72" y="38" text-anchor="middle" font-size="10" font-weight="bold" fill="#163861" pointer-events="none">TOP</text>
+        <text x="45" y="75" text-anchor="middle" font-size="10" font-weight="bold" fill="#163861" pointer-events="none">FRONT</text>
+        <text x="98" y="75" text-anchor="middle" font-size="10" font-weight="bold" fill="#ffffff" pointer-events="none">RIGHT</text>
+      </svg>
+      <button type="button" class="td-list-btn" data-act="NormalTo" style="justify-content:center;margin-top:3px">${ico("NormalTo")} Normal To (${plane} Plane)</button>
+    </div>`;
+  $("#vs-close").onclick = () => (viewSelector.hidden = true);
+  viewSelector.querySelectorAll("[data-vs]").forEach((el) => {
+    el.onclick = () => {
+      fit(el.dataset.vs);
+      viewSelector.hidden = true;
+    };
+  });
+}
+
+// ============================================================================
+// POPOVER MENUS (MENU BAR, HEADS-UP DROPDOWNS, UNIT SWITCHER, CONTEXT MENU, S-KEY)
+// ============================================================================
+function closePopups() {
+  $("#menu")?.remove();
+  $("#ctx-menu")?.remove();
+  sBar.hidden = true;
+}
+
+function openMenuPopover(items, anchorRect, alignRight = false) {
+  closePopups();
+  const el = document.createElement("div");
+  el.id = "menu";
+  el.innerHTML = items
+    .map((entry) => {
+      if (entry === "|") return "<hr/>";
+      if (typeof entry === "object") {
+        return `<button type="button" data-pop-fn="${entry.id}">${entry.icon ? ico(entry.icon) : ""}<span>${escape(entry.label)}</span></button>`;
+      }
+      const [n, iconOverride] = entry.split(":");
+      return `<button type="button" data-act="${escape(n)}">${ico(iconOverride || n)}<span>${escape(n)}</span></button>`;
+    })
+    .join("");
+  document.body.append(el);
+  const left = alignRight
+    ? Math.max(6, anchorRect.right - el.offsetWidth)
+    : Math.min(window.innerWidth - el.offsetWidth - 6, anchorRect.left);
+  const top =
+    anchorRect.bottom + el.offsetHeight > window.innerHeight - 6
+      ? Math.max(6, anchorRect.top - el.offsetHeight)
+      : anchorRect.bottom;
+  el.style.left = left + "px";
+  el.style.top = top + "px";
+  return el;
+}
+
+function openHeadsDropdown(kind, btn) {
+  const rect = btn.getBoundingClientRect();
+  if (kind === "View Orientation") {
+    toggleViewSelector();
+    return;
+  }
+  if (kind === "Display Style") {
+    const styles = [
+      ["Shaded With Edges", "Edges", "Shaded With Edges"],
+      ["Shaded", "PartDoc", "Shaded"],
+      ["HLR", "Wireframe", "Hidden Lines Removed"],
+      ["HLV", "Wireframe", "Hidden Lines Visible"],
+      ["Wireframe", "Wireframe", "Wireframe"],
+    ];
+    const pop = openMenuPopover(
+      styles.map(([id, icon, label]) => ({
+        id,
+        icon,
+        label: (displayStyle === id ? "✓ " : "   ") + label,
+      })),
+      rect,
+    );
+    pop.querySelectorAll("[data-pop-fn]").forEach((b) => {
+      b.onclick = () => {
+        displayStyle = b.dataset.popFn;
+        pop.remove();
+        rebuild();
+      };
+    });
+    return;
+  }
+  if (kind === "Hide/Show Items") {
+    const items = [
+      ["planes", "Plane", `${showPlanes ? "✓ " : "   "}View Planes`],
+      ["origin", "Origin", `${showOrigin ? "✓ " : "   "}View Origins`],
+      ["sketches", "SketchNode", `${showSketches ? "✓ " : "   "}View Sketches`],
+    ];
+    const pop = openMenuPopover(
+      items.map(([id, icon, label]) => ({ id, icon, label })),
+      rect,
+    );
+    pop.querySelectorAll("[data-pop-fn]").forEach((b) => {
+      b.onclick = () => {
+        if (b.dataset.popFn === "planes") showPlanes = !showPlanes;
+        if (b.dataset.popFn === "origin") showOrigin = !showOrigin;
+        if (b.dataset.popFn === "sketches") showSketches = !showSketches;
+        pop.remove();
+        rebuild();
+      };
+    });
+    return;
+  }
+  if (kind === "Apply Scene") {
+    const pop = openMenuPopover(
+      Object.keys(SCENES).map((s) => ({
+        id: s,
+        icon: "Apply Scene",
+        label: (sceneName === s ? "✓ " : "   ") + s,
+      })),
+      rect,
+    );
+    pop.querySelectorAll("[data-pop-fn]").forEach((b) => {
+      b.onclick = () => {
+        setScene(b.dataset.popFn);
+        pop.remove();
+      };
+    });
+    return;
+  }
+  if (kind === "View Settings") {
+    const items = [
+      ["realview", "View Settings", `${realView ? "✓ " : "   "}RealView Graphics`],
+      ["shadows", "Apply Scene", `${showShadows ? "✓ " : "   "}Shadows In Shaded Mode`],
+      ["zebra", "Zebra Stripes", `${zebraMode ? "✓ " : "   "}Zebra Stripes`],
+    ];
+    const pop = openMenuPopover(
+      items.map(([id, icon, label]) => ({ id, icon, label })),
+      rect,
+    );
+    pop.querySelectorAll("[data-pop-fn]").forEach((b) => {
+      b.onclick = () => {
+        if (b.dataset.popFn === "realview") realView = !realView;
+        if (b.dataset.popFn === "shadows") showShadows = !showShadows;
+        if (b.dataset.popFn === "zebra") zebraMode = !zebraMode;
+        pop.remove();
+        rebuild();
+      };
+    });
+  }
+}
+
+$("#unit-btn").onclick = (e) => {
+  e.stopPropagation();
+  const rect = $("#unit-btn").getBoundingClientRect();
+  const pop = openMenuPopover(
+    Object.keys(UNITS).map((k) => ({
+      id: k,
+      label:
+        (doc.units === k ? "● " : "   ") +
+        k +
+        ` (${UNITS[k].len}, ${UNITS[k].mass}, s)`,
+    })),
+    rect,
+    true,
+  );
+  pop.querySelectorAll("[data-pop-fn]").forEach((b) => {
+    b.onclick = () => {
+      doc.units = b.dataset.popFn;
+      localStorage.setItem("cad1", JSON.stringify(doc));
+      pop.remove();
+      ui();
+      notice(`Document unit system set to ${doc.units}`);
+    };
+  });
+};
+
+$("#tags-btn").onclick = () => {
+  notice(
+    `Tags: ${doc.docType}, ${doc.material}, ${doc.units}, ${doc.items.length} features`,
+  );
+};
+
+// S-Key Contextual Shortcut Toolbar
+function showShortcutBar() {
+  closePopups();
+  const cmds = isDrawingDoc()
+    ? [
+        "Line",
+        "Hidden Line",
+        "Centerline",
+        "Rectangle",
+        "Circle",
+        "Smart Dimension",
+        "Note",
+        "Balloon",
+      ]
+    : tool
+      ? [
+          "Smart Dimension",
+          "Line",
+          "Rectangle",
+          "Center Rectangle",
+          "Circle",
+          "Straight Slot",
+          "Polygon",
+          "Extruded Boss/Base",
+        ]
+      : [
+          "Sketch",
+          "Extruded Boss/Base",
+          "Extruded Cut",
+          "Hole Wizard",
+          "Fillet",
+          "Chamfer",
+          "Measure",
+          "Section View",
+        ];
+  sBar.innerHTML = cmds
+    .map(
+      (c) =>
+        `<button type="button" data-act="${c}" title="${c}">${ico(c)}</button>`,
+    )
+    .join("");
+  sBar.hidden = false;
+  sBar.style.left =
+    Math.min(window.innerWidth - 140, Math.max(8, lastMouse[0] - 20)) + "px";
+  sBar.style.top =
+    Math.min(window.innerHeight - 90, Math.max(40, lastMouse[1] - 20)) + "px";
+}
+
+// Right-Click Context Toolbar + Context Menu (Viewport & FeatureManager Tree)
+function showContextMenu(e, itemIdx = -1) {
+  e.preventDefault();
+  closePopups();
+  if (itemIdx >= 0) {
+    sel = itemIdx;
+    rebuild();
+  }
+  const el = document.createElement("div");
+  el.id = "ctx-menu";
+  const quickRow = item()
+    ? ["Edit Feature", "Hide/Show", "Appearance", "Zoom to Fit", "Delete"]
+    : ["Sketch", "Isometric", "Zoom to Fit", "Section View", "Measure"];
+  const listRows = item()
+    ? [
+        "Edit Feature",
+        "Smart Dimension",
+        "|",
+        "Hide/Show",
+        "Appearance",
+        "Fillet",
+        "Chamfer",
+        "Shell",
+        "|",
+        "Duplicate",
+        "Delete",
+      ]
+    : [
+        "Sketch",
+        "Extruded Boss/Base",
+        "|",
+        "Isometric",
+        "NormalTo",
+        "Zoom to Fit",
+        "|",
+        "Section View",
+        "Mass Properties",
+      ];
+  el.innerHTML =
+    `<div class="ctx-toolbar">${quickRow.map((n) => `<button type="button" data-act="${n}" title="${n}">${ico(n)}</button>`).join("")}</div>` +
+    listRows
+      .map((n) =>
+        n === "|"
+          ? "<hr/>"
+          : `<button type="button" data-act="${n}">${ico(n)}<span>${n}</span></button>`,
+      )
+      .join("");
+  document.body.append(el);
+  el.style.left =
+    Math.min(window.innerWidth - el.offsetWidth - 8, e.clientX) + "px";
+  el.style.top =
+    Math.min(window.innerHeight - el.offsetHeight - 8, e.clientY) + "px";
+}
+
+$("#tree").addEventListener("contextmenu", (e) => {
+  const row = e.target.closest("[data-item-idx]");
+  showContextMenu(e, row ? +row.dataset.itemIdx : -1);
+});
+
+// ============================================================================
+// DOCKED PROPERTYMANAGER (NON-MODAL) & MODAL DIALOGS
+// ============================================================================
+function closePropertyManager() {
+  if (propCleanup) {
+    propCleanup();
+    propCleanup = null;
+  }
+  propOpen = false;
+  propForm.innerHTML = "";
+  mgrTab = "FeatureManager";
+  ui();
+}
+
+function openPropertyManager(title, groups, cb, opts = {}) {
+  closePropertyManager();
+  propOpen = true;
+  mgrTab = "PropertyManager";
+
+  const fieldKeys = [];
+  const groupsHtml = groups
+    .map((g) => {
+      const rows = Object.entries(g.fields)
+        .map(([k, spec]) => {
+          fieldKeys.push(k);
+          const label = spec.label || k[0].toUpperCase() + k.slice(1);
+          if (Array.isArray(spec.options)) {
+            return `<div class="pm-row"><label>${escape(label)}</label><select name="${escape(k)}">${spec.options
+              .map(
+                (opt, i) =>
+                  `<option value="${i}" ${spec.value === i || spec.value === opt ? "selected" : ""}>${escape(opt)}</option>`,
+              )
+              .join("")}</select></div>`;
+          }
+          if (spec.type === "checkbox") {
+            return `<div class="pm-row"><label>${escape(label)}</label><input name="${escape(k)}" type="checkbox" ${spec.value ? "checked" : ""}/></div>`;
+          }
+          if (spec.type === "color") {
+            return `<div class="pm-row"><label>${escape(label)}</label><input name="${escape(k)}" type="color" value="${escape(spec.value || "#bfc7d0")}"/></div>`;
+          }
+          const isNum = typeof spec.value === "number";
+          return `<div class="pm-row"><label>${escape(label)}</label><input required name="${escape(k)}" type="${isNum ? "number" : "text"}" ${isNum ? `step="${spec.step || "any"}" min="${spec.min ?? -100000}" max="${spec.max ?? 100000}"` : ""} value="${escape(spec.value)}"/></div>`;
+        })
+        .join("");
+      return `<div class="pm-group"><div class="pm-group-title"><span>${escape(g.title)}</span><span>«</span></div><div class="pm-group-content">${rows}</div></div>`;
+    })
+    .join("");
+
+  propForm.innerHTML = `
+    <div class="pm-head">${ico(opts.icon || title)}<span>${escape(title)}</span></div>
+    <div class="pm-actions">
+      <button type="submit" class="pm-ok" title="OK (Accept Feature)">✔ <span>OK</span></button>
+      <button type="button" class="pm-cancel" title="Cancel">✖ <span>Cancel</span></button>
+    </div>
+    <div class="pm-body">
+      ${opts.info ? `<p class="pm-info">${opts.info}</p>` : ""}
+      ${groupsHtml}
+    </div>
+    <div class="pm-foot">Units: ${activeUnit().label} (${activeUnit().len} / deg)</div>`;
+
+  const readValues = () => {
+    const out = {};
+    for (const k of fieldKeys) {
+      const node = propForm.elements[k];
+      if (!node) continue;
+      if (node.type === "checkbox") out[k] = node.checked;
+      else if (node.type === "number" || node.tagName === "SELECT")
+        out[k] = +node.value;
+      else out[k] = node.value;
+    }
+    return out;
+  };
+
+  propForm.querySelector(".pm-cancel").onclick = () => closePropertyManager();
+  propForm.onsubmit = (e) => {
+    e.preventDefault();
+    const vals = readValues();
+    closePropertyManager();
+    cb(vals);
+  };
+
+  if (opts.onPreview) {
+    const runPreview = () => opts.onPreview(readValues());
+    propForm.oninput = runPreview;
+    propForm.onchange = runPreview;
+    runPreview();
+  }
+  propCleanup = opts.onCleanup || null;
+  ui();
+}
+
+function openModal(title, bodyHtml, onSubmit, { okText = "OK", cancelText = "Cancel" } = {}) {
+  modalForm.innerHTML = `
+    <div class="dlg-title">
+      <span>${escape(title)}</span>
+      <button type="button" id="dlg-x">×</button>
+    </div>
+    <div class="dlg-body">${bodyHtml}</div>
+    <div class="dlg-foot">
+      ${cancelText ? `<button type="button" id="dlg-cancel">${escape(cancelText)}</button>` : ""}
+      <button type="submit" class="primary">${escape(okText)}</button>
+    </div>`;
+  $("#dlg-x").onclick = () => modal.close();
+  const cBtn = $("#dlg-cancel");
+  if (cBtn) cBtn.onclick = () => modal.close();
+  modalForm.onsubmit = (e) => {
+    e.preventDefault();
+    const frm = modalForm;
+    if (onSubmit) onSubmit(frm);
+    modal.close();
+  };
+  modal.onclose = () => {
+    modalForm.innerHTML = "";
+  };
+  modal.showModal();
+}
+
+// ============================================================================
+// SKETCHING ENGINE (WITH INFERENCE GUIDELINES, ORIGIN & LIVE DIMENSIONS)
+// ============================================================================
+let scale = 4;
+
 function endSketch() {
   tool = "";
   points = [];
@@ -592,152 +2037,1217 @@ function endSketch() {
   orbit.enabled = true;
   ui();
 }
-let scale = 4;
-function draw(cursor) {
+
+const dist = ([x, y], [u, v]) => Math.hypot(x - u, y - v);
+const rectPts = ([x, y], [u, v]) => [
+  [x, y],
+  [u, y],
+  [u, v],
+  [x, v],
+];
+const centerRectPts = ([cx, cy], [u, v]) => {
+  const dx = Math.abs(u - cx),
+    dy = Math.abs(v - cy);
+  return [
+    [cx - dx, cy - dy],
+    [cx + dx, cy - dy],
+    [cx + dx, cy + dy],
+    [cx - dx, cy + dy],
+  ];
+};
+
+function sketchCursor(e) {
+  const [w, h] = dims();
+  const step = snap ? 5 : 0.1;
+  let x = (e.offsetX - w / 2) / scale;
+  let y = (h / 2 - e.offsetY) / scale;
+  // Snap to Origin (0,0) if close
+  if (Math.hypot(x, y) < 8 / scale) return [0, 0];
+  return [Math.round(x / step) * step, Math.round(y / step) * step];
+}
+
+function draw(cur) {
   camera.zoom = scale;
   camera.updateProjectionMatrix();
   render();
-  let [w, h] = dims(),
-    cx = w / 2,
-    cy = h / 2,
-    step = scale * 5;
+
+  const [w, h] = dims();
+  const cx = w / 2,
+    cy = h / 2;
+  const step = scale * 5;
+  const pt = ([x, y]) => [cx + x * scale, cy - y * scale];
+
   let str =
-    '<defs><pattern id="grid" width="' +
-    step +
-    '" height="' +
-    step +
-    '" x="' +
-    cx +
-    '" y="' +
-    cy +
-    '" patternUnits="userSpaceOnUse"><path d="M0 ' +
-    step +
-    " V0 H" +
-    step +
-    '" stroke="#99afc4" fill="none"/></pattern></defs><rect width="100%" height="100%" fill="url(#grid)"/><path stroke="#789c8d" d="M0 ' +
-    cy +
-    " H" +
-    w +
-    " M" +
-    cx +
-    " 0 V" +
-    h +
-    '"/>';
-  let pt = ([x, y]) => [cx + x * scale, cy - y * scale];
-  let path = (p, closed) =>
-    '<polyline fill="' +
-    (closed ? "#6a9cdc27" : "none") +
-    '" stroke="#1460bb" stroke-width="2" points="' +
-    (closed ? [...p, p[0]] : p).map(pt).join(" ") +
-    '"/>';
-  let circle = (p, r) =>
-    '<circle cx="' +
-    pt(p)[0] +
-    '" cy="' +
-    pt(p)[1] +
-    '" r="' +
-    r * scale +
-    '" stroke="#1460bb" stroke-width="2" fill="#6a9cdc27"/>';
-  for (let f of doc.items)
-    if (line(f) && !f.hidden && f.plane === plane)
-      str +=
-        f.kind === "Circle"
-          ? circle(f.points[0], f.radius)
-          : path(f.points, f.closed);
-  if (points.length && cursor) {
-    const a = points[0];
-    str +=
-      tool === "Circle"
-        ? circle(a, dist(a, cursor))
-        : tool === "Rectangle"
-          ? path(rect(a, cursor), true)
-          : path([...points, cursor], tool === "Polygon");
+    `<defs><pattern id="sw-grid" width="${step}" height="${step}" x="${cx}" y="${cy}" patternUnits="userSpaceOnUse">` +
+    `<path d="M0 ${step} V0 H${step}" stroke="#b9cadc" stroke-width="0.7" fill="none"/></pattern></defs>` +
+    `<rect width="100%" height="100%" fill="url(#sw-grid)" fill-opacity="0.65"/>` +
+    // Subtle construction axes
+    `<path stroke="#9cb2c9" stroke-dasharray="4 3" d="M0 ${cy} H${w} M${cx} 0 V${h}"/>` +
+    // Authentic SolidWorks Red 2D Origin Arrows
+    `<g stroke="#d12922" fill="#d12922" stroke-width="1.8">` +
+    `<line x1="${cx}" y1="${cy}" x2="${cx + 26}" y2="${cy}"/>` +
+    `<polygon points="${cx + 28},${cy} ${cx + 21},${cy - 3.5} ${cx + 21},${cy + 3.5}"/>` +
+    `<line x1="${cx}" y1="${cy}" x2="${cx}" y2="${cy - 26}"/>` +
+    `<polygon points="${cx},${cy - 28} ${cx - 3.5},${cy - 21} ${cx + 3.5},${cy - 21}"/>` +
+    `<circle cx="${cx}" cy="${cy}" r="2.6" fill="#ffffff" stroke="#d12922" stroke-width="1.6"/>` +
+    `</g>`;
+
+  const drawPoly = (p, closed, dashed = false) =>
+    `<polyline fill="${closed ? "rgba(98,158,228,0.16)" : "none"}" stroke="#1460bb" stroke-width="2" ${dashed ? 'stroke-dasharray="7 3 2 3"' : ""} points="${(closed ? [...p, p[0]] : p).map(pt).join(" ")}"/>`;
+
+  const drawCirc = (p, r) => {
+    const [sx, sy] = pt(p);
+    return `<circle cx="${sx}" cy="${sy}" r="${r * scale}" stroke="#1460bb" stroke-width="2" fill="rgba(98,158,228,0.16)"/><circle cx="${sx}" cy="${sy}" r="2.5" fill="#1460bb"/>`;
+  };
+
+  const drawSlot = (a, b, r) => {
+    const [x1, y1] = pt(a),
+      [x2, y2] = pt(b);
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    const ang = (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
+    const pr = (r || 8) * scale;
+    return `<g transform="translate(${x1} ${y1}) rotate(${ang})">
+      <rect x="${-pr}" y="${-pr}" width="${len + pr * 2}" height="${pr * 2}" rx="${pr}" fill="rgba(98,158,228,0.16)" stroke="#1460bb" stroke-width="2"/>
+      <line x1="0" y1="0" x2="${len}" y2="0" stroke="#1460bb" stroke-dasharray="5 3" stroke-width="1"/>
+    </g>`;
+  };
+
+  // Existing sketches on current plane
+  for (const f of doc.items) {
+    if (!line(f) || f.hidden || f.plane !== plane) continue;
+    if (f.kind === "Circle") str += drawCirc(f.points[0], f.radius);
+    else if (f.kind === "Straight Slot")
+      str += drawSlot(f.points[0], f.points[1], f.radius || 8);
+    else str += drawPoly(f.points, f.closed, f.kind === "Centerline");
   }
+
+  // Active rubberband preview + SolidWorks yellow H/V inference badge + live dimension box
+  if (points.length && cur) {
+    const a = points[0];
+    const last = points[points.length - 1];
+    const [lx, ly] = pt(last);
+    const [mx, my] = pt(cur);
+
+    // Horizontal / Vertical inference guideline
+    if (Math.abs(cur[1] - last[1]) < 0.01 && cur[0] !== last[0]) {
+      str += `<line x1="0" y1="${my}" x2="${w}" y2="${my}" stroke="#4e94e4" stroke-dasharray="4 3" stroke-width="1"/>`;
+      str += `<rect x="${(lx + mx) / 2 - 7}" y="${my - 20}" width="14" height="14" rx="2" fill="#ffe77a" stroke="#856514"/><text x="${(lx + mx) / 2}" y="${my - 9.5}" text-anchor="middle" font-size="10" font-weight="bold" fill="#18202b">H</text>`;
+    } else if (Math.abs(cur[0] - last[0]) < 0.01 && cur[1] !== last[1]) {
+      str += `<line x1="${mx}" y1="0" x2="${mx}" y2="${h}" stroke="#4e94e4" stroke-dasharray="4 3" stroke-width="1"/>`;
+      str += `<rect x="${mx + 8}" y="${(ly + my) / 2 - 7}" width="14" height="14" rx="2" fill="#ffe77a" stroke="#856514"/><text x="${mx + 15}" y="${(ly + my) / 2 + 3.5}" text-anchor="middle" font-size="10" font-weight="bold" fill="#18202b">V</text>`;
+    }
+
+    let dimLabel = "";
+    if (tool === "Circle") {
+      const r = dist(a, cur);
+      str += drawCirc(a, r);
+      dimLabel = `R ${fmtLen(r)} ${activeUnit().len}`;
+    } else if (tool === "Rectangle") {
+      str += drawPoly(rectPts(a, cur), true);
+      dimLabel = `${fmtLen(Math.abs(cur[0] - a[0]))} × ${fmtLen(Math.abs(cur[1] - a[1]))} ${activeUnit().len}`;
+    } else if (tool === "Center Rectangle") {
+      str += drawPoly(centerRectPts(a, cur), true);
+      dimLabel = `${fmtLen(Math.abs(cur[0] - a[0]) * 2)} × ${fmtLen(Math.abs(cur[1] - a[1]) * 2)} ${activeUnit().len}`;
+    } else if (tool === "Straight Slot") {
+      str += drawSlot(a, cur, 8);
+      dimLabel = `L ${fmtLen(dist(a, cur))} · R 8.00 ${activeUnit().len}`;
+    } else {
+      str += drawPoly([...points, cur], tool === "Polygon", tool === "Centerline");
+      dimLabel = `L ${fmtLen(dist(last, cur))} ${activeUnit().len}`;
+    }
+
+    // Live floating SolidWorks dimension readout
+    if (dimLabel) {
+      str += `<g transform="translate(${mx + 14} ${my - 22})">
+        <rect x="0" y="0" width="${dimLabel.length * 6.5 + 12}" height="18" rx="2" fill="#ffffe6" stroke="#7c8ea6"/>
+        <text x="6" y="12.5" font-family="Tahoma, Arial" font-size="10.5" fill="#162840">${dimLabel}</text>
+      </g>`;
+    }
+  }
+
+  // Origin snap badge
+  if (cur && cur[0] === 0 && cur[1] === 0) {
+    str += `<circle cx="${cx}" cy="${cy}" r="5.5" fill="none" stroke="#f58b1f" stroke-width="2"/>`;
+  }
+
   draft.innerHTML = str;
 }
-const dist = ([x, y], [u, v]) => Math.hypot(x - u, y - v),
-  rect = ([x, y], [u, v]) => [
-    [x, y],
-    [u, y],
-    [u, v],
-    [x, v],
-  ];
-function cursor(e) {
-  const [w, h] = dims(),
-    step = snap ? 5 : 0.01;
-  return [(e.offsetX - w / 2) / scale, (h / 2 - e.offsetY) / scale].map(
-    (x) => Math.round(x / step) * step,
-  );
-}
+
 draft.onpointermove = (e) => {
-  let p = cursor(e);
+  const p = sketchCursor(e);
   draw(p);
+  $("#coords").textContent = `X: ${fmtLen(p[0])}  Y: ${fmtLen(p[1])}  Z: ${fmtLen(planeOffset)}`;
   notice(
-    p.map((n) => n.toFixed(2)).join(", ") +
-      " mm · " +
-      (tool === "Polygon" || tool === "Line"
-        ? "Enter to finish"
-        : "Click to set point"),
+    `Sketching ${tool} on ${plane} Plane  |  (${fmtLen(p[0])}, ${fmtLen(p[1])}) ${activeUnit().len}  |  ${
+      tool === "Polygon" || tool === "Line"
+        ? "Enter to finish · Click first point to close"
+        : "Click to place point · Esc to exit"
+    }`,
   );
 };
+
 draft.onwheel = (e) => {
   scale = T.MathUtils.clamp(scale * (e.deltaY < 0 ? 1.15 : 0.87), 1, 30);
   draw();
 };
+
 draft.onclick = (e) => {
-  let p = cursor(e);
+  const p = sketchCursor(e);
   if (points.length >= 3 && dist(points[0], p) < 6 / scale) return finish(true);
   if (points.length && dist(points.at(-1), p) < 0.001) return;
   points.push(p);
-  if (points.length === 2 && ["Circle", "Rectangle"].includes(tool))
-    finish(true);
-  else draw(p);
+  if (
+    points.length === 2 &&
+    ["Circle", "Rectangle", "Center Rectangle", "Straight Slot", "Centerline"].includes(
+      tool,
+    )
+  ) {
+    finish(tool !== "Centerline");
+  } else {
+    draw(p);
+  }
 };
+
 function finish(closed = tool === "Polygon") {
   if (points.length < (tool === "Polygon" ? 3 : 2)) return;
-  let [a, b] = points;
-  if (tool === "Rectangle" && (a[0] === b[0] || a[1] === b[1]))
-    return notice("Choose an opposite corner");
+  const [a, b] = points;
+  if (
+    (tool === "Rectangle" || tool === "Center Rectangle") &&
+    (a[0] === b[0] || a[1] === b[1])
+  ) {
+    return notice("Choose an opposite corner with non-zero width and height");
+  }
   const f = {
     type: "Sketch",
     name: "Sketch" + (doc.items.length + 1),
     kind: tool,
     plane,
+    planeOffset,
     closed,
-    points: tool === "Rectangle" ? rect(a, b) : points,
+    points:
+      tool === "Rectangle"
+        ? rectPts(a, b)
+        : tool === "Center Rectangle"
+          ? centerRectPts(a, b)
+          : points,
   };
   if (tool === "Circle") {
     f.radius = dist(a, b);
     f.points = [a];
+  } else if (tool === "Straight Slot") {
+    f.radius = 8;
+    f.closed = true;
   }
   endSketch();
   add(f);
   fit(plane);
 }
+
+// ============================================================================
+// GEOMETRY HELPERS & OPERATIONS
+// ============================================================================
+const bounds = (f) =>
+  new T.Box3().setFromBufferAttribute(geometry(f).attributes.position);
+const size = (f) => bounds(f).getSize(new T.Vector3());
+const move = (f, k, d) => {
+  f[k] = (f[k] || 0) + d;
+  f.ops?.forEach((o) => move(o.item, k, d));
+};
+
+function add(f) {
+  change(() => {
+    rollbackIdx = null;
+    sel = doc.items.push(f) - 1;
+  }, true);
+}
+
 function combine(target, source, cut, profile = doc.items[source]) {
   change(() => {
-    let f = doc.items[target];
+    const f = doc.items[target];
     (f.ops ??= []).push({ item: profile, cut });
     doc.items.splice(source, 1);
     sel = doc.items.indexOf(f);
   }, true);
 }
+
+// ============================================================================
+// POINTER INTERACTION ON 3D CANVAS (SELECTION, ZOOM-TO-AREA, COORDS, CONTEXT)
+// ============================================================================
+let downPos = null;
+
+canvas.onpointerdown = (e) => {
+  if (zoomAreaActive && e.button === 0) {
+    orbit.enabled = false;
+    zoomStart = [e.offsetX, e.offsetY];
+    zoomBox.hidden = false;
+    zoomBox.style.left = zoomStart[0] + "px";
+    zoomBox.style.top = zoomStart[1] + "px";
+    zoomBox.style.width = "0px";
+    zoomBox.style.height = "0px";
+    return;
+  }
+  downPos = [e.clientX, e.clientY];
+};
+
+canvas.onpointermove = (e) => {
+  if (zoomAreaActive && zoomStart) {
+    const x = Math.min(zoomStart[0], e.offsetX);
+    const y = Math.min(zoomStart[1], e.offsetY);
+    const w = Math.abs(e.offsetX - zoomStart[0]);
+    const h = Math.abs(e.offsetY - zoomStart[1]);
+    zoomBox.style.left = x + "px";
+    zoomBox.style.top = y + "px";
+    zoomBox.style.width = w + "px";
+    zoomBox.style.height = h + "px";
+    return;
+  }
+  // Update live XYZ coordinates in status bar
+  const [w, h] = dims();
+  const ndc = new T.Vector3(
+    (e.offsetX / w) * 2 - 1,
+    1 - (e.offsetY / h) * 2,
+    0,
+  ).unproject(camera);
+  $("#coords").textContent = `X: ${fmtLen(ndc.x)}  Y: ${fmtLen(ndc.y)}  Z: ${fmtLen(ndc.z)}`;
+};
+
+canvas.onpointerup = (e) => {
+  if (zoomAreaActive && zoomStart) {
+    const [vw, vh] = dims();
+    const bw = Math.abs(e.offsetX - zoomStart[0]);
+    const bh = Math.abs(e.offsetY - zoomStart[1]);
+    zoomBox.hidden = true;
+    zoomAreaActive = false;
+    zoomStart = null;
+    orbit.enabled = true;
+    if (bw > 10 && bh > 10) {
+      pushViewHistory();
+      const factor = Math.min(vw / bw, vh / bh);
+      camera.zoom = T.MathUtils.clamp(camera.zoom * factor * 0.9, 0.2, 60);
+      camera.updateProjectionMatrix();
+      render();
+    }
+    ui();
+    return;
+  }
+
+  if (
+    !downPos ||
+    e.button !== 0 ||
+    Math.hypot(e.clientX - downPos[0], e.clientY - downPos[1]) > 4
+  ) {
+    return;
+  }
+  const ray = new T.Raycaster();
+  const [w, h] = dims();
+  ray.setFromCamera(
+    { x: (e.offsetX / w) * 2 - 1, y: 1 - (e.offsetY / h) * 2 },
+    camera,
+  );
+  sel =
+    ray.intersectObjects(model.children, false)[0]?.object.userData.id ?? -1;
+  rebuild();
+};
+
+canvas.ondblclick = () => {
+  if (item()) act("Edit Feature");
+};
+
+canvas.addEventListener("contextmenu", (e) => showContextMenu(e, -1));
+
+// ============================================================================
+// STANDALONE 2D ENGINEERING DRAWING (.SLDDRW) INTERACTION CONTROLLER
+// ============================================================================
+const DRW_TOOLS = [
+  "Line",
+  "Hidden Line",
+  "Centerline",
+  "Rectangle",
+  "Center Rectangle",
+  "Circle",
+  "3 Point Arc",
+  "Straight Slot",
+  "Polygon",
+  "Area Hatch",
+  "Trim Entities",
+  "Smart Dimension",
+  "Note",
+  "Balloon",
+  "Center Mark",
+  "Datum Feature",
+  "Section Line",
+  "Detail View",
+];
+
+function createNewDocument(docType, name, sheetFormat = "A3 (ISO)") {
+  startupPicker.hidden = true;
+  closePropertyManager();
+  endSketch();
+  drwTool = "";
+  drwPts = [];
+  drwCur = null;
+  drwSel = -1;
+  drwDimCircle = null;
+
+  change(() => {
+    doc = {
+      name:
+        name ||
+        (docType === "Assembly"
+          ? "Assem1"
+          : docType === "Drawing"
+            ? "Drawing1"
+            : "Part1"),
+      docType,
+      material: "Plain Carbon Steel",
+      units: doc.units || "MMGS",
+      customProps: {
+        Description:
+          docType === "Drawing" ? "2D Engineering Drawing" : "",
+        PartNo: "SW2014-001",
+        DrawnBy: "Engineer",
+        Revision: "A",
+      },
+      planes: [],
+      items: [],
+      drawing: createDefaultDrawing(sheetFormat),
+    };
+    sel = -1;
+    rollbackIdx = null;
+    tab =
+      docType === "Drawing"
+        ? "Sketch"
+        : docType === "Assembly"
+          ? "Assembly"
+          : "Features";
+  });
+
+  if (docType === "Drawing") {
+    fitSheet2d();
+    notice(
+      `New 2D Engineering Drawing (${sheetFormat}) created · Select Line, Rectangle, Circle, Hidden Line, or Smart Dimension to draw`,
+    );
+  } else {
+    fit("Isometric");
+  }
+}
+
+function fitSheet2d() {
+  const drw = ensureDrawing();
+  const fmt = SHEET_FORMATS[drw.format] || SHEET_FORMATS["A3 (ISO)"];
+  const [vw, vh] = dims();
+  const aspect = vw / Math.max(vh, 1);
+  const pad = 22;
+  const needW = fmt.w + pad * 2;
+  const needH = fmt.h + pad * 2;
+  if (needW / needH > aspect) {
+    drwCam.w = needW;
+    drwCam.h = needW / aspect;
+  } else {
+    drwCam.h = needH;
+    drwCam.w = needH * aspect;
+  }
+  drwCam.x = (fmt.w - drwCam.w) / 2;
+  drwCam.y = (fmt.h - drwCam.h) / 2;
+  renderSheet2d();
+}
+
+function renderSheet2d() {
+  if (!isDrawingDoc()) return;
+  const u = activeUnit();
+  const preview = previewMarkup(drwTool, drwPts, drwCur, u.factor, u.len);
+  const { inner } = renderSheetSvgContent(doc, {
+    selId: drwSel,
+    preview,
+  });
+  sheet2d.classList.toggle("drawing-tool", !!drwTool);
+  sheet2d.setAttribute(
+    "viewBox",
+    `${drwCam.x.toFixed(2)} ${drwCam.y.toFixed(2)} ${drwCam.w.toFixed(2)} ${drwCam.h.toFixed(2)}`,
+  );
+  sheet2d.innerHTML = `<g class="paper-shadow">${inner}</g>`;
+}
+
+function sheetPointFromEvent(e) {
+  const rect = sheet2d.getBoundingClientRect();
+  let x = drwCam.x + ((e.clientX - rect.left) / Math.max(rect.width, 1)) * drwCam.w;
+  let y = drwCam.y + ((e.clientY - rect.top) / Math.max(rect.height, 1)) * drwCam.h;
+
+  // Snap to existing entity vertices/centers first
+  const drw = ensureDrawing();
+  const snapPts = collectSnapPoints(drw.entities || []);
+  const tol = Math.max(2.5, drwCam.w * 0.008);
+  let snapped = false;
+  for (const sp of snapPts) {
+    if (Math.hypot(sp[0] - x, sp[1] - y) <= tol) {
+      x = sp[0];
+      y = sp[1];
+      snapped = true;
+      break;
+    }
+  }
+  // H/V inference from last point
+  if (!snapped && drwPts.length) {
+    const last = drwPts[drwPts.length - 1];
+    if (Math.abs(y - last[1]) < tol * 0.7) y = last[1];
+    if (Math.abs(x - last[0]) < tol * 0.7) x = last[0];
+  }
+  if (!snapped && snap) {
+    x = Math.round(x / 5) * 5;
+    y = Math.round(y / 5) * 5;
+  } else if (!snapped) {
+    x = Math.round(x * 2) / 2;
+    y = Math.round(y * 2) / 2;
+  }
+  return [x, y];
+}
+
+function addDrawingEntity(ent) {
+  const drw = ensureDrawing();
+  change(() => {
+    drw.entities.push(ent);
+    drwSel = drw.entities.length - 1;
+  });
+  renderSheet2d();
+}
+
+function finishDrwChain() {
+  if (
+    drwPts.length >= 2 &&
+    ["Line", "Hidden Line", "Centerline", "Polygon"].includes(drwTool)
+  ) {
+    if (drwTool === "Polygon" && drwPts.length >= 3) {
+      addDrawingEntity({
+        type: "Polygon",
+        name: "Polygon" + (ensureDrawing().entities.length + 1),
+        points: drwPts.slice(),
+      });
+    } else if (drwTool !== "Polygon") {
+      addDrawingEntity({
+        type: drwTool,
+        name: drwTool + (ensureDrawing().entities.length + 1),
+        points: drwPts.slice(),
+      });
+    }
+  }
+  drwPts = [];
+  drwDimCircle = null;
+  renderSheet2d();
+}
+
+function editDrawingEntity(idx) {
+  const drw = ensureDrawing();
+  const e = drw.entities[idx];
+  if (!e) return;
+  const fields = { name: { value: e.name || e.type } };
+  if (e.type === "Note") {
+    fields.text = { label: "Note Text", value: e.text || "" };
+    fields.fontSize = { label: "Font Size (mm)", value: e.fontSize || 4.2, min: 2, max: 20, step: 0.5 };
+  } else if (e.type === "Circle" || e.type === "Detail View") {
+    fields.r = { label: "Radius (mm)", value: +e.r.toFixed(2), min: 1 };
+  } else if (e.type === "Rectangle" || e.type === "Center Rectangle") {
+    fields.width = { label: "Width (mm)", value: +Math.abs(e.x2 - e.x1).toFixed(2), min: 1 };
+    fields.height = { label: "Height (mm)", value: +Math.abs(e.y2 - e.y1).toFixed(2), min: 1 };
+  } else if (e.type === "Dimension") {
+    fields.label = { label: "Dimension Text", value: e.label || "" };
+  } else if (e.type === "Balloon") {
+    fields.num = { label: "Item Number", value: String(e.num || 1) };
+  } else if (e.type === "Datum Feature" || e.type === "Section Line") {
+    fields.letter = { label: "Label Letter", value: e.letter || "A" };
+  } else if (e.type === "Model View") {
+    fields.label = { label: "View Label", value: e.label || "" };
+    fields.w = { label: "Width (mm)", value: +e.w.toFixed(1), min: 20 };
+  }
+  openPropertyManager(
+    `Edit ${e.type}`,
+    [{ title: "Entity Properties", fields }],
+    (v) => {
+      change(() => {
+        e.name = v.name;
+        if (e.type === "Note") {
+          e.text = v.text;
+          e.fontSize = v.fontSize;
+        } else if (e.type === "Circle" || e.type === "Detail View") {
+          e.r = v.r;
+        } else if (e.type === "Rectangle" || e.type === "Center Rectangle") {
+          const minX = Math.min(e.x1, e.x2),
+            minY = Math.min(e.y1, e.y2);
+          e.x1 = minX;
+          e.y1 = minY;
+          e.x2 = minX + v.width;
+          e.y2 = minY + v.height;
+        } else if (e.type === "Dimension") {
+          e.label = v.label;
+        } else if (e.type === "Balloon") {
+          e.num = v.num;
+        } else if (e.type === "Datum Feature" || e.type === "Section Line") {
+          e.letter = v.letter;
+        } else if (e.type === "Model View") {
+          const ratio = e.h / Math.max(e.w, 1);
+          e.label = v.label;
+          e.w = v.w;
+          e.h = v.w * ratio;
+        }
+      });
+      renderSheet2d();
+    },
+    { icon: e.type === "Dimension" ? "Smart Dimension" : e.type },
+  );
+}
+
+function capture3DViewDataUrl(axis, isTop = false) {
+  const box = new T.Box3().setFromObject(model);
+  if (box.isEmpty()) return null;
+  const mid = box.getCenter(new T.Vector3());
+  const s = box.getSize(new T.Vector3());
+  const tmpScene = new T.Scene();
+  const whiteMat = new T.ShaderMaterial({
+    vertexShader: "void main(){gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}",
+    fragmentShader: "void main(){gl_FragColor=vec4(vec3(gl_FragCoord.z),1.);}",
+    side: T.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
+  });
+  const ink = new T.LineBasicMaterial({ color: 0x111111 });
+  const edgesList = [];
+  for (const o of model.children) {
+    if (o.isMesh) {
+      const eg = new T.EdgesGeometry(o.geometry, 24);
+      edgesList.push(eg);
+      tmpScene.add(new T.Mesh(o.geometry, whiteMat), new T.LineSegments(eg, ink));
+    }
+  }
+  const W = 640,
+    H = 440;
+  const z = Math.min(500 / Math.max(s.x, s.z, 1), 320 / Math.max(s.y, s.z, 1));
+  const cam = new T.OrthographicCamera(-W / 2 / z, W / 2 / z, H / 2 / z, -H / 2 / z, 0.1, s.length() * 6 + 20);
+  if (isTop) cam.up.set(0, 0, -1);
+  cam.position.copy(mid).addScaledVector(new T.Vector3(...axis).normalize(), s.length() * 2 + 2);
+  cam.lookAt(mid);
+
+  const oldSz = renderer.getSize(new T.Vector2());
+  const oldPr = renderer.getPixelRatio();
+  const c = document.createElement("canvas");
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext("2d");
+  try {
+    renderer.setPixelRatio(1);
+    renderer.setSize(W, H, false);
+    renderer.render(tmpScene, cam);
+    ctx.drawImage(renderer.domElement, 0, 0);
+    const img = ctx.getImageData(0, 0, W, H);
+    const px = img.data;
+    const d = px.slice();
+    for (let i = 0; i < px.length; i += 4) {
+      const v = d[i];
+      const isEdge =
+        v < 28 ||
+        Math.abs(v - d[i + 4]) > 6 ||
+        Math.abs(v - d[i + W * 4]) > 6;
+      px[i] = px[i + 1] = px[i + 2] = isEdge ? 18 : 255;
+      px[i + 3] = isEdge ? 255 : 0;
+    }
+    ctx.putImageData(img, 0, 0);
+  } finally {
+    renderer.setPixelRatio(oldPr);
+    renderer.setSize(oldSz.x, oldSz.y, false);
+    edgesList.forEach((e) => e.dispose());
+    ink.dispose();
+    whiteMat.dispose();
+  }
+  return c.toDataURL("image/png");
+}
+
+function insertModelViews2d(allThree = true) {
+  if (!doc.items.length) {
+    // Temporarily load Bearing Support geometry if drawing started blank and user asks for 3D model view
+    return notice(
+      "No 3D part in this document yet. Draw directly with Sketch/Annotation tools or open a 3D Part first.",
+    );
+  }
+  const views = allThree
+    ? [
+        ["TOP VIEW", [0, 1, 0], true, 32, 24, 130, 88],
+        ["FRONT VIEW", [0, 0, 1], false, 32, 136, 130, 88],
+        ["RIGHT VIEW", [1, 0, 0], false, 185, 136, 130, 88],
+        ["ISOMETRIC VIEW", [1, 0.85, 1], false, 195, 24, 120, 82],
+      ]
+    : [["FRONT VIEW", [0, 0, 1], false, 50, 75, 150, 102]];
+  const drw = ensureDrawing();
+  change(() => {
+    for (const [label, axis, isTop, x, y, w, h] of views) {
+      const img = capture3DViewDataUrl(axis, isTop);
+      if (img) {
+        drw.entities.push({
+          type: "Model View",
+          name: label,
+          label,
+          img,
+          x,
+          y,
+          w,
+          h,
+        });
+      }
+    }
+  });
+  renderSheet2d();
+}
+
+// Pointer handlers for 2D Engineering Drawing SVG Canvas
+sheet2d.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const rect = sheet2d.getBoundingClientRect();
+  const rx = (e.clientX - rect.left) / Math.max(rect.width, 1);
+  const ry = (e.clientY - rect.top) / Math.max(rect.height, 1);
+  const factor = e.deltaY < 0 ? 0.86 : 1.16;
+  const nw = T.MathUtils.clamp(drwCam.w * factor, 40, 1400);
+  const nh = T.MathUtils.clamp(drwCam.h * factor, 30, 1000);
+  drwCam.x += (drwCam.w - nw) * rx;
+  drwCam.y += (drwCam.h - nh) * ry;
+  drwCam.w = nw;
+  drwCam.h = nh;
+  renderSheet2d();
+});
+
+sheet2d.addEventListener("pointerdown", (e) => {
+  if (e.button === 1 || e.button === 2) {
+    e.preventDefault();
+    drwPanning = {
+      sx: e.clientX,
+      sy: e.clientY,
+      cx: drwCam.x,
+      cy: drwCam.y,
+    };
+    return;
+  }
+  if (e.button !== 0) return;
+
+  const pt = sheetPointFromEvent(e);
+  const drw = ensureDrawing();
+
+  // Select & drag mode when no tool is active
+  if (!drwTool) {
+    const hit = hitTestEntity(drw.entities || [], pt, Math.max(3, drwCam.w * 0.01));
+    drwSel = hit;
+    if (hit >= 0) {
+      drwDragging = { idx: hit, start: pt, orig: structuredClone(drw.entities[hit]) };
+    }
+    ui();
+    return;
+  }
+
+  // Single-click tools
+  if (drwTool === "Trim Entities") {
+    const hit = hitTestEntity(drw.entities || [], pt, Math.max(4, drwCam.w * 0.012));
+    if (hit >= 0) {
+      change(() => {
+        drw.entities.splice(hit, 1);
+        drwSel = -1;
+      });
+      renderSheet2d();
+    }
+    return;
+  }
+
+  if (drwTool === "Area Hatch") {
+    const hit = hitTestEntity(drw.entities || [], pt, 5);
+    if (
+      hit >= 0 &&
+      ["Rectangle", "Center Rectangle", "Circle", "Straight Slot", "Polygon"].includes(
+        drw.entities[hit].type,
+      )
+    ) {
+      change(() => {
+        drw.entities[hit].hatched = !drw.entities[hit].hatched;
+        drwSel = hit;
+      });
+      renderSheet2d();
+    } else {
+      notice("Click inside a closed Rectangle, Circle, Slot, or Polygon to toggle ANSI31 Hatch");
+    }
+    return;
+  }
+
+  if (drwTool === "Center Mark") {
+    let cx = pt[0],
+      cy = pt[1],
+      sz = 6;
+    const hit = hitTestEntity(drw.entities || [], pt, 6);
+    if (hit >= 0 && drw.entities[hit].type === "Circle") {
+      cx = drw.entities[hit].cx;
+      cy = drw.entities[hit].cy;
+      sz = drw.entities[hit].r + 3;
+    }
+    addDrawingEntity({
+      type: "Center Mark",
+      name: "CenterMark" + (drw.entities.length + 1),
+      x: cx,
+      y: cy,
+      size: sz,
+    });
+    return;
+  }
+
+  if (drwTool === "Datum Feature") {
+    const letter = String.fromCharCode(65 + ((drw.nextDatum || 0) % 26));
+    drw.nextDatum = (drw.nextDatum || 0) + 1;
+    addDrawingEntity({
+      type: "Datum Feature",
+      name: "Datum " + letter,
+      letter,
+      x: pt[0],
+      y: pt[1],
+    });
+    return;
+  }
+
+  if (drwTool === "Note") {
+    openModal(
+      "Insert Engineering Note",
+      `<div class="pm-row"><label>Note Text</label><input name="txt" type="text" required value="ALL FILLETS R2.0 UNLESS NOTED" style="width:240px"/></div>
+       <div class="pm-row" style="margin-top:8px"><label>Font Size (mm)</label><input name="sz" type="number" step="0.5" min="2" max="20" value="4.2" style="width:100px"/></div>`,
+      (frm) => {
+        addDrawingEntity({
+          type: "Note",
+          name: "Note" + (drw.entities.length + 1),
+          x: pt[0],
+          y: pt[1],
+          text: frm.elements.txt.value.trim() || "NOTE",
+          fontSize: +frm.elements.sz.value || 4.2,
+        });
+      },
+    );
+    return;
+  }
+
+  // Smart Dimension (supports clicking a Circle for Ø Diameter OR 2 points + placement for Linear Dimension)
+  if (drwTool === "Smart Dimension") {
+    if (!drwPts.length && !drwDimCircle) {
+      const hit = hitTestEntity(drw.entities || [], pt, 5);
+      if (hit >= 0 && drw.entities[hit].type === "Circle") {
+        drwDimCircle = drw.entities[hit];
+        drwPts = [[drwDimCircle.cx, drwDimCircle.cy]];
+        notice("Click where to place the Diameter (Ø) dimension callout");
+        return;
+      }
+    } else if (drwDimCircle) {
+      const c = drwDimCircle;
+      drwDimCircle = null;
+      drwPts = [];
+      addDrawingEntity({
+        type: "Dimension",
+        mode: "diameter",
+        name: `Dim Ø${(c.r * 2).toFixed(1)}`,
+        cx: c.cx,
+        cy: c.cy,
+        r: c.r,
+        tx: pt[0],
+        ty: pt[1],
+        label: `Ø${fmtLen(c.r * 2)}`,
+      });
+      return;
+    }
+    drwPts.push(pt);
+    if (drwPts.length === 3) {
+      const [p1, p2, pos] = drwPts;
+      drwPts = [];
+      addDrawingEntity({
+        type: "Dimension",
+        mode: "linear",
+        name: "Dimension" + (drw.entities.length + 1),
+        p1,
+        p2,
+        ox: pos[0],
+        oy: pos[1],
+      });
+    } else if (drwPts.length === 2) {
+      notice("Click offset location to place the linear dimension");
+    } else {
+      notice("Click second point for Smart Dimension");
+    }
+    renderSheet2d();
+    return;
+  }
+
+  // 3-Point Arc (3 clicks)
+  if (drwTool === "3 Point Arc") {
+    drwPts.push(pt);
+    if (drwPts.length === 3) {
+      const [p1, p2, p3] = drwPts;
+      drwPts = [];
+      addDrawingEntity({
+        type: "3 Point Arc",
+        name: "Arc" + (drw.entities.length + 1),
+        p1,
+        p2,
+        p3,
+      });
+    }
+    renderSheet2d();
+    return;
+  }
+
+  // Polygon (multi-click until clicking first point or pressing Enter)
+  if (drwTool === "Polygon") {
+    if (drwPts.length >= 3 && Math.hypot(drwPts[0][0] - pt[0], drwPts[0][1] - pt[1]) < 4) {
+      finishDrwChain();
+      return;
+    }
+    drwPts.push(pt);
+    renderSheet2d();
+    return;
+  }
+
+  // Line / Hidden Line / Centerline (chaining segments; every click commits segment cleanly)
+  if (["Line", "Hidden Line", "Centerline"].includes(drwTool)) {
+    drwPts.push(pt);
+    if (drwPts.length === 2) {
+      const seg = drwPts.slice();
+      addDrawingEntity({
+        type: drwTool,
+        name: drwTool + (drw.entities.length + 1),
+        points: seg,
+      });
+      drwPts = [pt]; // continue chaining smoothly; Esc/Right-click ends chain
+    }
+    renderSheet2d();
+    return;
+  }
+
+  // 2-Click Tools: Rectangle, Center Rectangle, Circle, Straight Slot, Balloon, Section Line, Detail View
+  drwPts.push(pt);
+  if (drwPts.length === 2) {
+    const [a, b] = drwPts;
+    drwPts = [];
+    if (drwTool === "Rectangle") {
+      addDrawingEntity({
+        type: "Rectangle",
+        name: "Rectangle" + (drw.entities.length + 1),
+        x1: a[0],
+        y1: a[1],
+        x2: b[0],
+        y2: b[1],
+      });
+    } else if (drwTool === "Center Rectangle") {
+      const dx = Math.abs(b[0] - a[0]),
+        dy = Math.abs(b[1] - a[1]);
+      addDrawingEntity({
+        type: "Center Rectangle",
+        name: "CenterRect" + (drw.entities.length + 1),
+        x1: a[0] - dx,
+        y1: a[1] - dy,
+        x2: a[0] + dx,
+        y2: a[1] + dy,
+      });
+    } else if (drwTool === "Circle") {
+      const r = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (r > 0.5) {
+        addDrawingEntity({
+          type: "Circle",
+          name: `Circle Ø${(r * 2).toFixed(1)}`,
+          cx: a[0],
+          cy: a[1],
+          r,
+          centerMark: true,
+        });
+      }
+    } else if (drwTool === "Straight Slot") {
+      addDrawingEntity({
+        type: "Straight Slot",
+        name: "Slot" + (drw.entities.length + 1),
+        p1: a,
+        p2: b,
+        r: 8,
+      });
+    } else if (drwTool === "Balloon") {
+      const num = drw.nextBalloon || 1;
+      drw.nextBalloon = num + 1;
+      addDrawingEntity({
+        type: "Balloon",
+        name: "Balloon " + num,
+        num,
+        tx: a[0],
+        ty: a[1],
+        cx: b[0],
+        cy: b[1],
+      });
+    } else if (drwTool === "Section Line") {
+      const letter = String.fromCharCode(65 + ((drw.nextSection || 0) % 26));
+      drw.nextSection = (drw.nextSection || 0) + 1;
+      addDrawingEntity({
+        type: "Section Line",
+        name: `Section ${letter}-${letter}`,
+        letter,
+        p1: a,
+        p2: b,
+      });
+    } else if (drwTool === "Detail View") {
+      const r = Math.max(8, Math.hypot(b[0] - a[0], b[1] - a[1]));
+      const letter = String.fromCharCode(66 + ((drw.nextSection || 0) % 25));
+      drw.nextSection = (drw.nextSection || 0) + 1;
+      addDrawingEntity({
+        type: "Detail View",
+        name: `Detail ${letter}`,
+        letter,
+        cx: a[0],
+        cy: a[1],
+        r,
+      });
+    }
+  }
+  renderSheet2d();
+});
+
+sheet2d.addEventListener("pointermove", (e) => {
+  if (drwPanning) {
+    const rect = sheet2d.getBoundingClientRect();
+    const dx = ((e.clientX - drwPanning.sx) / Math.max(rect.width, 1)) * drwCam.w;
+    const dy = ((e.clientY - drwPanning.sy) / Math.max(rect.height, 1)) * drwCam.h;
+    drwCam.x = drwPanning.cx - dx;
+    drwCam.y = drwPanning.cy - dy;
+    renderSheet2d();
+    return;
+  }
+  const pt = sheetPointFromEvent(e);
+  drwCur = pt;
+  $("#coords").textContent = `X: ${fmtLen(pt[0])}  Y: ${fmtLen(pt[1])}  (Sheet)`;
+
+  if (drwDragging) {
+    const dx = pt[0] - drwDragging.start[0];
+    const dy = pt[1] - drwDragging.start[1];
+    const o = drwDragging.orig;
+    const ent = ensureDrawing().entities[drwDragging.idx];
+    if (!ent) return;
+    if ("x" in ent && "y" in ent) {
+      ent.x = o.x + dx;
+      ent.y = o.y + dy;
+    } else if ("cx" in ent && "cy" in ent) {
+      ent.cx = o.cx + dx;
+      ent.cy = o.cy + dy;
+      if ("tx" in ent) {
+        ent.tx = o.tx + dx;
+        ent.ty = o.ty + dy;
+      }
+    } else if ("x1" in ent) {
+      ent.x1 = o.x1 + dx;
+      ent.y1 = o.y1 + dy;
+      ent.x2 = o.x2 + dx;
+      ent.y2 = o.y2 + dy;
+    } else if ("ox" in ent) {
+      ent.ox = o.ox + dx;
+      ent.oy = o.oy + dy;
+    } else if (ent.points) {
+      ent.points = o.points.map((p) => [p[0] + dx, p[1] + dy]);
+    }
+    renderSheet2d();
+    return;
+  }
+  if (drwTool && drwPts.length) renderSheet2d();
+});
+
+window.addEventListener("pointerup", () => {
+  drwPanning = null;
+  if (drwDragging) {
+    drwDragging = null;
+    localStorage.setItem("cad1", JSON.stringify(doc));
+  }
+});
+
+sheet2d.addEventListener("dblclick", () => {
+  if (drwTool && drwPts.length) {
+    finishDrwChain();
+    return;
+  }
+  if (drwSel >= 0) editDrawingEntity(drwSel);
+});
+
+sheet2d.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  if (drwPts.length) {
+    drwPts = [];
+    drwDimCircle = null;
+    renderSheet2d();
+    return;
+  }
+  if (drwTool) {
+    drwTool = "";
+    ui();
+    return;
+  }
+  openMenuPopover(
+    [
+      "Line",
+      "Hidden Line",
+      "Centerline",
+      "Rectangle",
+      "Circle",
+      "|",
+      "Smart Dimension",
+      "Note",
+      "Balloon",
+      "Area Hatch",
+      "|",
+      "Sheet Format",
+      "Zoom to Fit",
+      "Delete",
+    ],
+    { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY },
+  );
+});
+
+// ============================================================================
+// SOLIDWORKS 2014 STARTUP "NEW SOLIDWORKS DOCUMENT" 3-OPTION PICKER
+// ============================================================================
+function showStartupPicker() {
+  const descriptions = {
+    Part: "A 3D representation of a single design component.",
+    Assembly: "A 3D arrangement of parts and/or other assemblies.",
+    Drawing: "A 2D engineering drawing, typically of a part or assembly (standalone 2D drafting & annotations).",
+  };
+  let selected = "Part";
+  startupPicker.hidden = false;
+  startupPicker.innerHTML = `
+    <div class="sp-head">
+      <span>New SOLIDWORKS Document</span>
+      <button type="button" id="sp-close" title="Continue with current workspace">×</button>
+    </div>
+    <div class="sp-body">
+      <div class="sp-sub">Novice — Choose a SOLIDWORKS 2014 document type to start:</div>
+      <div class="sp-cards">
+        <button type="button" class="sp-card selected" data-sp-type="Part">
+          ${ico("PartDoc")}<span>Part</span>
+        </button>
+        <button type="button" class="sp-card" data-sp-type="Assembly">
+          ${ico("AssemblyDoc")}<span>Assembly</span>
+        </button>
+        <button type="button" class="sp-card" data-sp-type="Drawing">
+          ${ico("DrawingDoc")}<span>Drawing</span>
+        </button>
+      </div>
+      <div class="sp-desc" id="sp-desc">${descriptions.Part}</div>
+      <div class="sp-opts">
+        <div class="pm-row"><label>Name</label><input id="sp-name" type="text" value="Part1"/></div>
+        <div class="pm-row" id="sp-fmt-row" hidden><label>Sheet Size</label><select id="sp-fmt">${Object.keys(SHEET_FORMATS)
+          .map((f) => `<option value="${escape(f)}">${escape(f)}</option>`)
+          .join("")}</select></div>
+      </div>
+    </div>
+    <div class="sp-foot">
+      <button type="button" id="sp-sample">Open Sample Part</button>
+      <div class="sp-foot-right">
+        <button type="button" class="primary" id="sp-ok">Start Document</button>
+        <button type="button" id="sp-cancel">Cancel</button>
+      </div>
+    </div>`;
+
+  const applySelection = (t) => {
+    selected = t;
+    startupPicker
+      .querySelectorAll(".sp-card")
+      .forEach((c) => c.classList.toggle("selected", c.dataset.spType === t));
+    $("#sp-desc").textContent = descriptions[t];
+    $("#sp-name").value =
+      t === "Assembly" ? "Assem1" : t === "Drawing" ? "Drawing1" : "Part1";
+    $("#sp-fmt-row").hidden = t !== "Drawing";
+  };
+
+  startupPicker.querySelectorAll(".sp-card").forEach((c) => {
+    c.onclick = () => applySelection(c.dataset.spType);
+    c.ondblclick = () => {
+      applySelection(c.dataset.spType);
+      createNewDocument(
+        selected,
+        $("#sp-name").value.trim(),
+        $("#sp-fmt").value,
+      );
+    };
+  });
+  $("#sp-ok").onclick = () =>
+    createNewDocument(
+      selected,
+      $("#sp-name").value.trim(),
+      $("#sp-fmt").value,
+    );
+  $("#sp-sample").onclick = () => {
+    startupPicker.hidden = true;
+    change(() => {
+      doc = example();
+      sel = -1;
+      rollbackIdx = null;
+      tab = "Features";
+    });
+    fit("Isometric");
+  };
+  $("#sp-close").onclick = () => (startupPicker.hidden = true);
+  $("#sp-cancel").onclick = () => (startupPicker.hidden = true);
+}
+
+// ============================================================================
+// MAIN COMMAND DISPATCHER (`act`)
+// ============================================================================
 function act(n) {
-  if (dialog.open) return;
+  if (modal.open) return;
+  startupPicker.hidden = true;
+  closePopups();
+  viewSelector.hidden = true;
+
   if (n === "Finish") {
+    if (propOpen) {
+      propForm.requestSubmit();
+      return;
+    }
+    if (isDrawingDoc()) {
+      finishDrwChain();
+      drwTool = "";
+      ui();
+      return;
+    }
     if (points.length >= 2) finish();
     else endSketch();
     return;
   }
   if (n === "Cancel Sketch" || n === "Select") {
+    if (propOpen) closePropertyManager();
+    if (isDrawingDoc()) {
+      drwTool = "";
+      drwPts = [];
+      drwDimCircle = null;
+      drwSel = -1;
+      ui();
+      return;
+    }
     endSketch();
+    zoomAreaActive = false;
     sel = -1;
     rebuild();
     return;
   }
   if (n === "Rebuild") {
+    if (isDrawingDoc()) {
+      renderSheet2d();
+      notice("Drawing sheet rebuilt cleanly");
+      return;
+    }
     rebuild();
     fit();
+    notice("Model rebuilt cleanly (0 errors, 0 warnings)");
+    return;
+  }
+  if (n === "Collapse Tree") {
+    expandedNodes.clear();
+    expandedNodes.add("root");
+    tree();
+    return;
+  }
+
+  // Standalone 2D Drawing entity selection from tree
+  if (n.startsWith("ent")) {
+    drwSel = +n.slice(3);
+    renderSheet2d();
+    ui();
     return;
   }
 
@@ -746,25 +3256,204 @@ function act(n) {
     rebuild();
     return;
   }
-  if (n === "Sketch" && tab === "Sketch" && !tool) {
+  if (n.startsWith("plane:")) {
+    const cp = (doc.planes || []).find((p) => p.name === n.slice(6));
+    if (cp) {
+      plane = cp.base;
+      planeOffset = cp.offset;
+      fit(cp.base);
+      notice(`Selected ${cp.name} (${cp.base} Plane + ${cp.offset} mm)`);
+    }
+    return;
+  }
+
+  // Switch cleanly into Standalone 2D Engineering Drawing Mode
+  if (n === "2D Drawing" || n === "New 2D Drawing") {
+    if (isDrawingDoc() && n === "2D Drawing") return;
+    if (n === "New 2D Drawing") {
+      createNewDocument("Drawing", "Drawing1", "A3 (ISO)");
+      return;
+    }
+    doc.docType = "Drawing";
+    ensureDrawing();
+    tab = "Sketch";
+    drwTool = "";
+    ui();
+    fitSheet2d();
+    return;
+  }
+
+  // Switch tabs within the active document's CommandManager
+  const rSet = activeRibbons();
+  if (!isDrawingDoc() && n === "Sketch" && tab === "Sketch" && !tool) {
     act("Rectangle");
     return;
   }
-  if (n in ribbons) {
-    endSketch();
+  if (n in rSet) {
+    if (propOpen) closePropertyManager();
+    if (!isDrawingDoc()) endSketch();
     tab = n;
     ui();
     return;
   }
   if (n === "Grid Snap") {
     snap = !snap;
+    if (isDrawingDoc()) ensureDrawing().showGrid = snap;
     ui();
-    render();
+    if (isDrawingDoc()) renderSheet2d();
+    else render();
     return;
   }
-  if (["Line", "Circle", "Rectangle", "Polygon"].includes(n)) {
+
+  // Standalone 2D Engineering Drawing commands
+  if (isDrawingDoc()) {
+    if (DRW_TOOLS.includes(n)) {
+      if (propOpen) closePropertyManager();
+      drwTool = drwTool === n ? "" : n;
+      drwPts = [];
+      drwDimCircle = null;
+      ui();
+      if (drwTool) {
+        notice(
+          `2D Tool Active: ${drwTool} · Click on the engineering sheet to draw · Right-click or Esc to stop`,
+        );
+      }
+      return;
+    }
+    if (n === "BOM Table") {
+      const drw = ensureDrawing();
+      const fmt = SHEET_FORMATS[drw.format] || SHEET_FORMATS["A3 (ISO)"];
+      const rows = doc.items.length
+        ? doc.items.map((it, i) => [
+            String(i + 1),
+            `SW2014-0${i + 1}`,
+            it.name,
+            "1",
+          ])
+        : [
+            ["1", "SW2014-01", doc.name, "1"],
+            ["2", "SW2014-02", "Fastener M8", "4"],
+          ];
+      addDrawingEntity({
+        type: "BOM Table",
+        name: "BOM Table",
+        x: fmt.w - 126,
+        y: 16,
+        rows,
+      });
+      return;
+    }
+    if (n === "Standard 3 View") return insertModelViews2d(true);
+    if (n === "Model View") return insertModelViews2d(false);
+    if (n === "Sheet Format") {
+      const drw = ensureDrawing();
+      const cp = doc.customProps || {};
+      const fmtKeys = Object.keys(SHEET_FORMATS);
+      return openPropertyManager(
+        "Sheet Properties",
+        [
+          {
+            title: "Sheet Format / Size",
+            fields: {
+              format: {
+                label: "Standard Sheet Size",
+                options: fmtKeys,
+                value: Math.max(0, fmtKeys.indexOf(drw.format)),
+              },
+              scale: { label: "Drawing Scale", value: drw.scale || "1:1" },
+            },
+          },
+          {
+            title: "Title Block Fields",
+            fields: {
+              title: { label: "Title", value: doc.name },
+              partNo: { label: "Drawing No.", value: cp.PartNo || "SW2014-DWG-01" },
+              desc: { label: "Description", value: cp.Description || "" },
+              drawnBy: { label: "Drawn By", value: cp.DrawnBy || "Engineer" },
+              rev: { label: "Revision", value: cp.Revision || "A" },
+            },
+          },
+        ],
+        (v) => {
+          change(() => {
+            drw.format = fmtKeys[v.format];
+            drw.scale = v.scale || "1:1";
+            doc.name = v.title || doc.name;
+            doc.customProps = {
+              ...cp,
+              PartNo: v.partNo,
+              Description: v.desc,
+              DrawnBy: v.drawnBy,
+              Revision: v.rev,
+            };
+          });
+          fitSheet2d();
+        },
+        { icon: "Sheet Format" },
+      );
+    }
+    if (n === "Export PNG" || n === "Print") {
+      exportDrawingPng(doc, (blob) => download(blob, "png"));
+      notice("Exported 2D engineering drawing sheet as PNG");
+      return;
+    }
+    if (n === "Export SVG") {
+      download(buildStandaloneSvg(doc), "svg");
+      notice("Exported 2D engineering drawing sheet as vector SVG");
+      return;
+    }
+    if (n === "Zoom to Fit") return fitSheet2d();
+    if (n === "Zoom In" || n === "Zoom Out") {
+      const f = n === "Zoom In" ? 0.8 : 1.25;
+      const nw = drwCam.w * f,
+        nh = drwCam.h * f;
+      drwCam.x += (drwCam.w - nw) / 2;
+      drwCam.y += (drwCam.h - nh) / 2;
+      drwCam.w = nw;
+      drwCam.h = nh;
+      return renderSheet2d();
+    }
+    if (n === "Delete" && drwSel >= 0) {
+      change(() => {
+        ensureDrawing().entities.splice(drwSel, 1);
+        drwSel = -1;
+      });
+      renderSheet2d();
+      return;
+    }
+    if (n === "Edit Feature" && drwSel >= 0) return editDrawingEntity(drwSel);
+    if (n === "Model") {
+      doc.docType = "Part";
+      tab = "Features";
+      drwTool = "";
+      ui();
+      fit("Isometric");
+      return;
+    }
+    if (n === "Assembly") {
+      doc.docType = "Assembly";
+      tab = "Assembly";
+      drwTool = "";
+      ui();
+      fit("Isometric");
+      return;
+    }
+  }
+
+  if (
+    [
+      "Line",
+      "Centerline",
+      "Circle",
+      "Rectangle",
+      "Center Rectangle",
+      "Straight Slot",
+      "Polygon",
+    ].includes(n)
+  ) {
+    if (propOpen) closePropertyManager();
     tab = "Sketch";
-    tool = n === "Sketch" ? "Rectangle" : n;
+    tool = n;
     points = [];
     orbit.enabled = false;
     fit(plane);
@@ -778,153 +3467,508 @@ function act(n) {
     render();
     return;
   }
+
   if (tool) {
     if (points.length >= 2) finish();
     endSketch();
   }
+
   let f = item();
   const others = doc.items
-    .map((v, i) => i)
+    .map((_, i) => i)
     .filter((i) => i !== sel && !line(doc.items[i]));
   const names = others.map((i) => doc.items[i].name);
-  const edit = (fields, fn, zoom = false) =>
-    form(n, fields, (v) => change(() => fn(v), zoom));
+
   switch (n) {
     case "Model":
     case "Exit Sketch":
+      if (propOpen) closePropertyManager();
+      doc.docType = "Part";
       tab = "Features";
       ui();
       return;
-    case "New":
+
+    case "New": {
+      let chosenType = "Part";
+      openModal(
+        "New SOLIDWORKS Document",
+        `<div class="new-doc-grid">
+          <button type="button" class="new-doc-card selected" data-dtype="Part">
+            ${ico("PartDoc")}<span>Part</span><small>3D solid model</small>
+          </button>
+          <button type="button" class="new-doc-card" data-dtype="Assembly">
+            ${ico("AssemblyDoc")}<span>Assembly</span><small>Parts &amp; mates</small>
+          </button>
+          <button type="button" class="new-doc-card" data-dtype="Drawing">
+            ${ico("DrawingDoc")}<span>Drawing</span><small>2D engineering sheet</small>
+          </button>
+        </div>
+        <div class="pm-row"><label>Document Name</label><input name="name" type="text" required value="Part1" style="width:210px"/></div>
+        <div class="pm-row" id="new-fmt-row" hidden style="margin-top:6px"><label>Sheet Format</label><select name="format" style="width:210px">${Object.keys(SHEET_FORMATS)
+          .map((fm) => `<option value="${escape(fm)}">${escape(fm)}</option>`)
+          .join("")}</select></div>`,
+        (frm) => {
+          const nm = frm.elements.name.value.trim() || "Part1";
+          const fmt = frm.elements.format?.value || "A3 (ISO)";
+          createNewDocument(chosenType, nm, fmt);
+        },
+      );
+      modalForm.querySelectorAll(".new-doc-card").forEach((c) => {
+        c.onclick = () => {
+          modalForm
+            .querySelectorAll(".new-doc-card")
+            .forEach((x) => x.classList.remove("selected"));
+          c.classList.add("selected");
+          chosenType = c.dataset.dtype;
+          modalForm.elements.name.value =
+            chosenType === "Assembly"
+              ? "Assem1"
+              : chosenType === "Drawing"
+                ? "Drawing1"
+                : "Part1";
+          $("#new-fmt-row").hidden = chosenType !== "Drawing";
+        };
+      });
+      return;
+    }
+
     case "Sample Part":
-      return form(
-        n,
-        n === "New" ? { name: "Part1" } : {},
-        (v) => {
+      return openModal(
+        "Open Sample Part",
+        `<p>Replace the current workspace with the default Bearing Support part?</p>`,
+        () => {
           change(() => {
-            doc = v.name ? { ...v, items: [] } : example();
+            doc = example();
             sel = -1;
+            rollbackIdx = null;
             tab = "Features";
           });
           fit("Isometric");
         },
-        "<p>Replace the current workspace? Save a copy first to keep it.</p>",
       );
+
     case "Rename":
-      return edit({ name: doc.name }, (v) => (doc.name = v.name));
+      return openModal(
+        "Rename Document",
+        `<div class="pm-row"><label>Document Name</label><input name="name" type="text" required value="${escape(doc.name)}" style="width:220px"/></div>`,
+        (frm) => change(() => (doc.name = frm.elements.name.value.trim() || doc.name)),
+      );
+
     case "Undo":
       return historyStep(undo, redo);
     case "Redo":
       return historyStep(redo, undo);
     case "Save":
-      return download(JSON.stringify(doc), "scadweb");
+      return download(JSON.stringify(doc, null, 2), "scadweb");
+    case "Print":
+      return act("Make Drawing");
     case "Open":
     case "Insert Part":
       $("#file").dataset.mode = n;
       $("#file").click();
       return;
+
     case "Export STL": {
-      let meshes = new T.Group();
+      const meshes = new T.Group();
       model.children
         .filter((o) => o.isMesh)
         .forEach((o) => meshes.add(new T.Mesh(o.geometry)));
       if (!meshes.children.length)
-        return notice("Create or show a solid first");
+        return notice("Create or show a solid body before exporting STL");
       return download(new STLExporter().parse(meshes, { binary: true }), "stl");
     }
+
     case "Quick Help":
-      return form(
-        "SolidCAD",
-        {},
-        () => {},
-        "<p>File → New starts a blank part. Choose Front, Top or Right Plane in the tree. Under Sketch select Rectangle or Circle and click twice. For a polygon, click vertices then press Enter. Choose Extruded Boss/Base for depth.</p><p>Double-click a body to edit. Assembly → Insert Part loads a saved .scadweb project. Mate aligns bounding faces once. All lengths are mm and rotations are degrees.</p><p>Drawing → Make Drawing opens a four-view sheet. F9 toggles the tree. Ctrl+1/4/5/7 switches views. Ctrl+S saves a copy. Ctrl+Z undoes. F fits the view. Esc cancels sketching. Work autosaves locally.</p>",
+      return openModal(
+        "SOLIDWORKS 2014 Help & Quick Reference",
+        `<p><b>Workflow:</b> Select Front, Top or Right Plane in the FeatureManager design tree → Switch to <b>Sketch</b> → Draw a Rectangle, Circle, Straight Slot, or Polygon → Select <b>Extruded Boss/Base</b> or <b>Revolved Boss/Base</b>.</p>
+         <p><b>Classic 2014 Controls:</b> Drag the <b>Blue Rollback Bar</b> or click ▲/▼ to step through feature history. Click <b>&raquo;</b> on the tree header to open the <b>Display Pane</b>. Press <b>Spacebar</b> for the <b>View Selector Cube</b>. Press <b>S</b> for the contextual <b>Shortcut Bar</b>. Right-click anywhere for the <b>Context Toolbar</b>.</p>
+         <p><b>Shortcuts:</b> F (Zoom to Fit), F9 (Toggle Tree), Ctrl+1..7 (Standard Views), Ctrl+8 (Normal To), Ctrl+S (Save), Ctrl+Z/Y (Undo/Redo), Esc (Cancel).</p>`,
+        null,
+        { cancelText: "" },
       );
+
+    case "FileProperties":
+      return openTaskPane("CustomProperties");
+
+    case "Options":
+      return openModal(
+        "System Options - General",
+        `<div class="pm-group"><div class="pm-group-title"><span>Display &amp; Performance</span></div><div class="pm-group-content">
+          <div class="pm-row"><label>RealView Graphics</label><input name="rv" type="checkbox" ${realView ? "checked" : ""}/></div>
+          <div class="pm-row"><label>Shadows In Shaded Mode</label><input name="sh" type="checkbox" ${showShadows ? "checked" : ""}/></div>
+          <div class="pm-row"><label>Show 3D Reference Planes</label><input name="pl" type="checkbox" ${showPlanes ? "checked" : ""}/></div>
+          <div class="pm-row"><label>Show 3D Origin</label><input name="or" type="checkbox" ${showOrigin ? "checked" : ""}/></div>
+          <div class="pm-row"><label>Unit System</label><select name="un">${Object.keys(UNITS)
+            .map(
+              (u) =>
+                `<option value="${u}" ${doc.units === u ? "selected" : ""}>${u}</option>`,
+            )
+            .join("")}</select></div>
+        </div></div>`,
+        (frm) => {
+          realView = frm.elements.rv.checked;
+          showShadows = frm.elements.sh.checked;
+          showPlanes = frm.elements.pl.checked;
+          showOrigin = frm.elements.or.checked;
+          doc.units = frm.elements.un.value;
+          localStorage.setItem("cad1", JSON.stringify(doc));
+          rebuild();
+        },
+      );
+
+    case "Edit Material":
+      return openModal(
+        "Material — SOLIDWORKS Materials",
+        `<div class="pm-row" style="margin-bottom:8px"><label>Select Material</label><select name="mat" style="width:230px">${MATERIALS.map(
+          (m) =>
+            `<option value="${escape(m.name)}" ${doc.material === m.name ? "selected" : ""}>${escape(m.category)} — ${escape(m.name)} (${m.density} g/cm³)</option>`,
+        ).join("")}</select></div>
+        <p class="pm-info">Applying a material updates the RealView surface appearance and physical density used by Evaluate → Mass Properties and Drawing title blocks.</p>`,
+        (frm) => {
+          const chosen = frm.elements.mat.value;
+          change(() => {
+            doc.material = chosen;
+            doc.items.forEach((o) => delete o.color);
+          });
+          notice(`Material assigned: ${chosen}`);
+        },
+        { okText: "Apply" },
+      );
+
     case "Feature Tree":
       $("#filter input").value = "";
-      tree();
+      mgrTab = "FeatureManager";
+      ui();
       return;
+
     case "Zoom to Fit":
       return fit();
+    case "Zoom to Area":
+      zoomAreaActive = !zoomAreaActive;
+      notice(
+        zoomAreaActive
+          ? "Zoom to Area: Drag a rectangle across the viewport"
+          : "Zoom to Area canceled",
+      );
+      ui();
+      return;
+    case "Previous View": {
+      const prev = viewHistory.pop();
+      if (!prev) return notice("No previous view in history");
+      camera.position.copy(prev.pos);
+      orbit.target.copy(prev.target);
+      camera.zoom = prev.zoom;
+      view = prev.view;
+      orbit.update();
+      camera.updateProjectionMatrix();
+      render();
+      return;
+    }
     case "Zoom In":
     case "Zoom Out":
       camera.zoom *= n === "Zoom In" ? 1.25 : 0.8;
       camera.updateProjectionMatrix();
       return render();
+
     case "Front":
     case "Top":
     case "Right":
       plane = n;
+      planeOffset = 0;
       return fit(n);
+    case "NormalTo":
+      return fit(plane);
     case "Isometric":
-      return fit(n);
+      return fit("Isometric");
     case "Wireframe":
-      wire = !wire;
+      displayStyle =
+        displayStyle === "Wireframe" ? "Shaded With Edges" : "Wireframe";
       return rebuild();
     case "Edges":
-      edges = !edges;
+      displayStyle =
+        displayStyle === "Shaded With Edges" ? "Shaded" : "Shaded With Edges";
       return rebuild();
+    case "Zebra Stripes":
+      zebraMode = !zebraMode;
+      notice(
+        zebraMode
+          ? "Zebra Stripes curvature evaluation enabled"
+          : "Zebra Stripes disabled",
+      );
+      return rebuild();
+    case "Exploded View":
+      exploded = !exploded;
+      notice(exploded ? "Exploded View active" : "Collapsed to normal view");
+      return rebuild();
+
+    case "Section View": {
+      if (sectionState.active && !propOpen) {
+        sectionState.active = false;
+        rebuild();
+        return;
+      }
+      sectionState.active = true;
+      rebuild();
+      return openPropertyManager(
+        "Section View",
+        [
+          {
+            title: "Section 1",
+            fields: {
+              axis: {
+                label: "Reference Plane",
+                options: ["Front Plane (Z)", "Top Plane (Y)", "Right Plane (X)"],
+                value: ["Z", "Y", "X"].indexOf(sectionState.axis),
+              },
+              offset: {
+                label: "Offset Distance",
+                value: sectionState.offset,
+                step: 2,
+              },
+              flip: {
+                label: "Flip Section Direction",
+                type: "checkbox",
+                value: sectionState.flip,
+              },
+            },
+          },
+        ],
+        (v) => {
+          sectionState = {
+            active: true,
+            axis: ["Z", "Y", "X"][v.axis],
+            offset: v.offset,
+            flip: v.flip,
+          };
+          rebuild();
+        },
+        {
+          icon: "Section View",
+          info: "Drag or enter an offset to slice the model live with a section plane.",
+          onPreview: (v) => {
+            sectionState = {
+              active: true,
+              axis: ["Z", "Y", "X"][v.axis],
+              offset: v.offset,
+              flip: v.flip,
+            };
+            rebuild();
+          },
+        },
+      );
+    }
+
+    case "Reference Plane":
+      return openPropertyManager(
+        "Plane",
+        [
+          {
+            title: "First Reference",
+            fields: {
+              base: {
+                label: "Base Plane",
+                options: ["Front", "Top", "Right"],
+                value: ["Front", "Top", "Right"].indexOf(plane),
+              },
+              offset: { label: "Offset Distance", value: 25, step: 5 },
+            },
+          },
+        ],
+        (v) => {
+          const base = ["Front", "Top", "Right"][v.base];
+          change(() => {
+            (doc.planes ??= []).push({
+              name: "Plane" + ((doc.planes?.length || 0) + 1),
+              base,
+              offset: v.offset,
+            });
+            showPlanes = true;
+            plane = base;
+            planeOffset = v.offset;
+          });
+        },
+        {
+          icon: "Reference Plane",
+          info: "Creates a parallel Reference Plane visible in 3D space and selectable for sketching.",
+        },
+      );
+
     case "Block":
     case "Cylinder":
     case "Sphere":
-      return form(
+      return openPropertyManager(
         n,
-        n === "Block"
-          ? { width: 60, height: 40, depth: 30 }
-          : n === "Sphere"
-            ? { radius: 25 }
-            : { radius: 20, height: 45 },
+        [
+          {
+            title: "Parameters",
+            fields:
+              n === "Block"
+                ? {
+                    width: { value: 60, min: 0.1 },
+                    height: { value: 40, min: 0.1 },
+                    depth: { value: 30, min: 0.1 },
+                  }
+                : n === "Sphere"
+                  ? { radius: { value: 25, min: 0.1 } }
+                  : {
+                      radius: { value: 20, min: 0.1 },
+                      height: { value: 45, min: 0.1 },
+                    },
+          },
+        ],
         (v) => add({ type: n, name: n + (doc.items.length + 1), ...v }),
+        { icon: n },
       );
+
     case "Make Drawing": {
-      if (!model.children.length) return notice("Show a part first");
-      const sheet = drawing(renderer, model, doc.name);
+      if (!model.children.length) return notice("Show a solid part first");
+      const mp = massProperties(
+        model.children.filter((o) => o.isMesh),
+        doc.material,
+      );
+      const cp = doc.customProps || {};
+      const sheet = drawing(renderer, model, doc.name, {
+        material: doc.material,
+        massGrams: mp.massGrams,
+        units: doc.units,
+        partNo: cp.PartNo,
+        description: cp.Description,
+        drawnBy: cp.DrawnBy,
+        revision: cp.Revision,
+      });
       render();
       const popup = document.createElement("dialog");
       popup.id = "sheet";
       popup.innerHTML =
-        "<section><b>Sheet1 — A3</b><button>Save PNG</button><button>Close</button></section>";
+        `<section><b>${escape(doc.name)}.SLDDRW — Sheet1 (A3 ANSI/ISO)</b><button type="button" id="sh-edit">Edit in 2D Drawing</button><button type="button" id="sh-png">Save PNG</button><button type="button" id="sh-close">Close</button></section>`;
       popup.append(sheet);
       document.body.append(popup);
-      popup.querySelector("button").onclick = () =>
+      popup.querySelector("#sh-edit").onclick = () => {
+        popup.close();
+        doc.docType = "Drawing";
+        doc.drawing = createDefaultDrawing("A3 (ISO)");
+        tab = "Annotation";
+        insertModelViews2d(true);
+        ui();
+        fitSheet2d();
+      };
+      popup.querySelector("#sh-png").onclick = () =>
         sheet.toBlob((blob) => download(blob, "png"));
-      popup.querySelector("button:last-child").onclick = () => popup.close();
+      popup.querySelector("#sh-close").onclick = () => popup.close();
       popup.onclose = () => popup.remove();
       popup.showModal();
       return;
     }
+
     case "Hole Wizard": {
-      if (!f || line(f)) return notice("Select a solid for the through hole");
-      const box = bounds(f),
-        c = box.getCenter(new T.Vector3()),
-        sz = size(f);
-      return form(
-        n,
-        { diameter: 10, x: c.x, z: c.z },
+      if (!f || line(f)) return notice("Select a solid body for Hole Wizard");
+      const box = bounds(f);
+      const c = box.getCenter(new T.Vector3());
+      const sz = size(f);
+      return openPropertyManager(
+        "Hole Specification",
+        [
+          {
+            title: "Hole Type",
+            fields: {
+              holeType: {
+                label: "Type",
+                options: [
+                  "Simple Through Hole",
+                  "Counterbore",
+                  "Countersink",
+                  "Blind Hole",
+                ],
+                value: 0,
+              },
+              diameter: { label: "Diameter", value: 10, min: 0.5 },
+              cboreDia: { label: "Head Dia (CB/CS)", value: 16, min: 1 },
+              cboreDepth: { label: "Head / Blind Depth", value: 6, min: 0.5 },
+            },
+          },
+          {
+            title: "Position (Top Plane)",
+            fields: {
+              x: { label: "X Position", value: +c.x.toFixed(2) },
+              z: { label: "Z Position", value: +c.z.toFixed(2) },
+            },
+          },
+        ],
         (v) =>
           change(() => {
-            (f.ops ??= []).push({
+            f.ops ??= [];
+            const isBlind = v.holeType === 3;
+            const h = isBlind ? Math.min(v.cboreDepth, sz.y) : sz.y + 4;
+            const yPos = isBlind ? box.max.y - h / 2 + 0.5 : c.y;
+            f.ops.push({
               cut: true,
               item: {
                 type: "Cylinder",
-                name: "Through Hole",
+                name: ["Through Hole", "CBore Hole", "CSink Hole", "Blind Hole"][
+                  v.holeType
+                ],
                 radius: v.diameter / 2,
-                height: sz.y + 2,
+                height: h,
                 x: v.x,
-                y: c.y,
+                y: yPos,
                 z: v.z,
               },
             });
+            if (v.holeType === 1) {
+              // Counterbore head
+              f.ops.push({
+                cut: true,
+                item: {
+                  type: "Cylinder",
+                  name: "Counterbore Head",
+                  radius: Math.max(v.cboreDia, v.diameter + 2) / 2,
+                  height: v.cboreDepth + 1,
+                  x: v.x,
+                  y: box.max.y - v.cboreDepth / 2 + 0.5,
+                  z: v.z,
+                },
+              });
+            } else if (v.holeType === 2) {
+              // Countersink cone
+              f.ops.push({
+                cut: true,
+                item: {
+                  type: "Cylinder",
+                  name: "Countersink Cone",
+                  radius: v.diameter / 2,
+                  radiusTop: Math.max(v.cboreDia, v.diameter + 2) / 2,
+                  radiusBottom: v.diameter / 2,
+                  height: v.cboreDepth,
+                  x: v.x,
+                  y: box.max.y - v.cboreDepth / 2 + 0.4,
+                  z: v.z,
+                },
+              });
+            }
           }),
-        "<p>Through All · Top Plane (Y direction)</p>",
+        {
+          icon: "Hole Wizard",
+          info: "Creates Simple, Counterbore, Countersink, or Blind holes along Y.",
+        },
       );
     }
+
     case "Revolved Boss/Base": {
       if (!f || !line(f) || !f.closed)
         return notice("Select a closed sketch to revolve");
       const left = Math.min(...f.points.map((p) => p[0])) - (f.radius || 0);
-      return form(
-        n,
-        { axisX: left - 10 },
+      return openPropertyManager(
+        "Revolve",
+        [
+          {
+            title: "Axis & Direction 1",
+            fields: {
+              axisX: { label: "Axis of Revolution (X)", value: +(left - 10).toFixed(2) },
+              angle: { label: "Revolution Angle (°)", value: 360, min: 10, max: 360 },
+            },
+          },
+        ],
         (v) => {
           if (v.axisX > left)
             return notice("Choose an axis at or left of the sketch");
@@ -933,6 +3977,8 @@ function act(n) {
               Object.assign(f, {
                 revolve: true,
                 axisX: v.axisX,
+                angle: v.angle,
+                sketchName: f.name,
                 name: "Revolve" + (sel + 1),
               }),
             true,
@@ -941,68 +3987,179 @@ function act(n) {
           ui();
           fit("Isometric");
         },
-        "<p>360° around a vertical sketch axis. Maximum X = " +
-          left +
-          " mm</p>",
+        {
+          icon: "Revolved Boss/Base",
+          info: `Revolve closed contour around vertical axis (Max X = ${left.toFixed(1)} mm).`,
+        },
       );
     }
+
     case "Extruded Cut":
     case "Extruded Boss/Base": {
       if (!f || !line(f) || !f.closed) {
         act("Rectangle");
         return notice(
-          "Draw a closed profile, then select Extruded Boss/Base or Extruded Cut",
+          "Draw a closed sketch contour, then select Extruded Boss/Base or Extruded Cut",
         );
       }
-      let cut = n === "Extruded Cut";
-      if (cut && !names.length) return notice("A cut needs a target body");
-      return form(
-        n,
-        { depth: 25, offset: 0, ...(cut ? { target: names } : {}) },
+      const cut = n === "Extruded Cut";
+      if (cut && !names.length) return notice("Extruded Cut requires an existing solid body");
+      const axisKey = { Front: "z", Top: "y", Right: "x" }[f.plane];
+      const previewMat = new T.MeshPhongMaterial({
+        color: 0xffc824,
+        transparent: true,
+        opacity: 0.56,
+        side: T.DoubleSide,
+      });
+      fit("Isometric");
+
+      const groups = [
+        {
+          title: "From",
+          fields: {
+            offset: { label: "Offset", value: 0 },
+          },
+        },
+        {
+          title: "Direction 1",
+          fields: {
+            endCondition: {
+              label: "End Condition",
+              options: ["Blind", "Mid Plane", "Through All"],
+              value: 0,
+            },
+            depth: { label: "Depth (D1)", value: 25, min: 0.1 },
+            draft: { label: "Draft (°)", value: 0, min: -45, max: 45 },
+            reverse: { label: "Reverse Direction", type: "checkbox", value: false },
+            ...(cut ? { target: { label: "Target Body", options: names, value: 0 } } : {}),
+          },
+        },
+      ];
+
+      return openPropertyManager(
+        cut ? "Cut-Extrude" : "Boss-Extrude",
+        groups,
         (v) => {
-          let axis = { Front: "z", Top: "y", Right: "x" }[f.plane];
+          const endCond = ["Blind", "Mid Plane", "Through All"][v.endCondition];
+          const depthVal = endCond === "Through All" ? Math.max(v.depth, 160) : v.depth;
           if (cut) {
             combine(others[v.target], sel, true, {
               ...f,
-              depth: v.depth,
-              [axis]: v.offset,
+              depth: depthVal,
+              draft: v.draft,
+              endCondition: endCond,
+              reverse: v.reverse,
+              [axisKey]: v.offset,
+              name: "Cut-Extrude" + (sel + 1),
             });
-          } else
+          } else {
             change(() => {
-              f.depth = v.depth;
-              f[axis] = v.offset;
+              f.sketchName = f.name;
+              f.depth = depthVal;
+              f.draft = v.draft;
+              f.endCondition = endCond;
+              f.reverse = v.reverse;
+              f[axisKey] = v.offset;
               f.name = "Boss-Extrude" + (sel + 1);
             }, true);
+          }
           tab = "Features";
           ui();
           fit("Isometric");
         },
+        {
+          icon: n,
+          onPreview: (v) => {
+            previewGroup.traverse((o) => o.geometry?.dispose());
+            previewGroup.clear();
+            const endCond = ["Blind", "Mid Plane", "Through All"][v.endCondition];
+            const depthVal = endCond === "Through All" ? Math.max(v.depth, 160) : v.depth;
+            if (depthVal > 0) {
+              const g = geometry({
+                ...f,
+                depth: depthVal,
+                draft: v.draft,
+                endCondition: endCond,
+                reverse: v.reverse,
+                [axisKey]: v.offset,
+              });
+              previewGroup.add(new T.Mesh(g, previewMat));
+            }
+            render();
+          },
+          onCleanup: () => {
+            previewGroup.traverse((o) => o.geometry?.dispose());
+            previewGroup.clear();
+            previewMat.dispose();
+            render();
+          },
+        },
       );
     }
+
+    case "Mass Properties":
     case "Properties":
     case "Measure": {
-      let box = f ? bounds(f) : new T.Box3().setFromObject(model);
-      let s = box.getSize(new T.Vector3());
-      return form(
-        n,
-        {},
-        () => {},
-        "<p>" +
-          escape(f?.name || doc.name) +
-          "</p><p>Bounding dimensions (mm)</p>" +
-          ["x", "y", "z"]
-            .map(
-              (k) => "<p>" + k.toUpperCase() + ": " + s[k].toFixed(3) + "</p>",
-            )
-            .join(""),
+      const targetMeshes = f && !line(f)
+        ? model.children.filter((o) => o.isMesh && o.userData.id === sel)
+        : model.children.filter((o) => o.isMesh);
+      const box = f ? bounds(f) : new T.Box3().setFromObject(model);
+      const s = box.isEmpty() ? new T.Vector3() : box.getSize(new T.Vector3());
+      const mp = massProperties(targetMeshes, doc.material);
+      const u = activeUnit();
+      const vol = mp.volumeMm3 * Math.pow(u.factor, 3);
+      const areaVal = mp.surfaceAreaMm2 * Math.pow(u.factor, 2);
+      const massVal = mp.massGrams * u.massFactor;
+      return openModal(
+        n === "Measure" ? "Measure" : "Mass Properties",
+        `<table class="mp-table">
+          <tr><th>Target</th><td><b>${escape(f?.name || doc.name)}</b></td></tr>
+          <tr><th>Material</th><td>${escape(mp.material)} (${mp.density} g/cm³)</td></tr>
+          <tr><th>Mass</th><td><b>${massVal.toFixed(2)} ${u.mass}</b></td></tr>
+          <tr><th>Volume</th><td>${vol.toFixed(2)} ${u.len}³</td></tr>
+          <tr><th>Surface Area</th><td>${areaVal.toFixed(2)} ${u.len}²</td></tr>
+          <tr><th>Center of Mass</th><td>X: ${fmtLen(mp.centerOfMass.x)}, Y: ${fmtLen(mp.centerOfMass.y)}, Z: ${fmtLen(mp.centerOfMass.z)} ${u.len}</td></tr>
+          <tr><th>Bounding Box (X × Y × Z)</th><td>${fmtLen(s.x)} × ${fmtLen(s.y)} × ${fmtLen(s.z)} ${u.len}</td></tr>
+        </table>`,
+        null,
+        { okText: "Close", cancelText: "" },
       );
     }
+
     case "Appearance":
-      return edit({ color: f?.color || "#5386bd" }, (v) =>
-        (f ? [f] : doc.items).forEach((o) => (o.color = v.color)),
+      return openPropertyManager(
+        "Appearances",
+        [
+          {
+            title: "Color",
+            fields: {
+              color: {
+                label: "Surface Color",
+                type: "color",
+                value: f?.color || getMaterial(doc.material).color,
+              },
+              transparent: {
+                label: "Translucent Glass",
+                type: "checkbox",
+                value: !!f?.transparent,
+              },
+            },
+          },
+        ],
+        (v) =>
+          change(() => {
+            (f ? [f] : doc.items).forEach((o) => {
+              o.color = v.color;
+              o.transparent = v.transparent;
+            });
+          }),
+        { icon: "Appearance" },
       );
   }
-  if (!f) return notice("Select a body or sketch in the design tree first");
+
+  if (!f)
+    return notice("Select a body or feature in the FeatureManager design tree first");
+
   switch (n) {
     case "Delete":
       return change(() => {
@@ -1011,10 +4168,65 @@ function act(n) {
       });
     case "Hide/Show":
       return change(() => (f.hidden = !f.hidden));
+
+    case "Fillet":
+    case "Chamfer":
+      if (line(f)) return notice(`Select a solid body to apply ${n}`);
+      return openPropertyManager(
+        n,
+        [
+          {
+            title: `${n} Parameters`,
+            fields: {
+              radius: {
+                label: n === "Fillet" ? "Radius" : "Distance",
+                value: (n === "Fillet" ? f.fillet : f.chamfer) || 2.5,
+                min: 0,
+                max: 25,
+                step: 0.5,
+              },
+            },
+          },
+        ],
+        (v) =>
+          change(() => {
+            if (n === "Fillet") {
+              f.fillet = v.radius;
+              f.chamfer = 0;
+            } else {
+              f.chamfer = v.radius;
+              f.fillet = 0;
+            }
+          }),
+        { icon: n, info: `Applies constant-size ${n.toLowerCase()} to edges of ${f.name}.` },
+      );
+
+    case "Shell":
+      if (line(f)) return notice("Select a solid body to shell");
+      return openPropertyManager(
+        "Shell",
+        [
+          {
+            title: "Parameters",
+            fields: {
+              thickness: {
+                label: "Wall Thickness (D1)",
+                value: f.shell || 3,
+                min: 0,
+                max: 50,
+                step: 0.5,
+              },
+            },
+          },
+        ],
+        (v) => change(() => (f.shell = v.thickness)),
+        { icon: "Shell", info: "Hollows out the selected solid leaving thin walls (0 removes shell)." },
+      );
+
     case "Edit Feature":
     case "Smart Dimension": {
-      let fields = { name: f.name };
-      for (let k of [
+      const fields = { name: { value: f.name } };
+      for (const k of [
         "width",
         "height",
         "depth",
@@ -1022,56 +4234,75 @@ function act(n) {
         "length",
         "hole",
         "bore",
-      ])
-        if (k in f) fields[k] = f[k];
-      if (f.points && !f.radius) {
-        let xs = f.points.map((p) => p[0]),
-          ys = f.points.map((p) => p[1]);
-        fields.spanX = Math.max(...xs) - Math.min(...xs);
-        fields.spanY = Math.max(...ys) - Math.min(...ys);
-        if (!fields.spanX) delete fields.spanX;
-        if (!fields.spanY) delete fields.spanY;
+        "fillet",
+        "chamfer",
+        "draft",
+      ]) {
+        if (k in f) fields[k] = { value: f[k], min: k === "draft" ? -45 : 0 };
       }
-      return edit(
-        fields,
-        (v) => {
-          for (let [i, k] of ["spanX", "spanY"].entries())
-            if (v[k]) {
-              for (let p of f.points)
-                p[i] =
-                  f.points[0][i] + ((p[i] - f.points[0][i]) * v[k]) / fields[k];
-              delete v[k];
+      if (f.points && !f.radius) {
+        const xs = f.points.map((p) => p[0]);
+        const ys = f.points.map((p) => p[1]);
+        const sx = Math.max(...xs) - Math.min(...xs);
+        const sy = Math.max(...ys) - Math.min(...ys);
+        if (sx) fields.spanX = { label: "Width (X)", value: +sx.toFixed(2), min: 0.1 };
+        if (sy) fields.spanY = { label: "Height (Y)", value: +sy.toFixed(2), min: 0.1 };
+      }
+      return openPropertyManager(
+        n === "Smart Dimension" ? "Modify Dimension" : `Edit ${f.name}`,
+        [{ title: "Parameters", fields }],
+        (v) =>
+          change(() => {
+            for (const [i, k] of ["spanX", "spanY"].entries()) {
+              if (v[k] && fields[k]) {
+                for (const p of f.points) {
+                  p[i] =
+                    f.points[0][i] +
+                    ((p[i] - f.points[0][i]) * v[k]) / fields[k].value;
+                }
+                delete v[k];
+              }
             }
-          Object.assign(f, v);
-        },
-        true,
+            Object.assign(f, v);
+          }, true),
+        { icon: n },
       );
     }
+
     case "Move/Copy":
     case "Move Component":
     case "Rotate Component": {
-      let fields = Object.fromEntries(
-        ["x", "y", "z", "rx", "ry", "rz"].map((k) => [k, f[k] || 0]),
+      const fields = Object.fromEntries(
+        ["x", "y", "z", "rx", "ry", "rz"].map((k) => [
+          k,
+          { label: k.toUpperCase(), value: f[k] || 0 },
+        ]),
       );
-      if (n === "Move/Copy") fields.mode = ["Move", "Copy"];
-      return edit(
-        fields,
-        (v) => {
-          if (v.mode) {
-            f = structuredClone(f);
-            sel = doc.items.push(f) - 1;
-          }
-          delete v.mode;
-          for (let k in v) move(f, k, v[k] - (f[k] || 0));
-        },
-        true,
+      if (n === "Move/Copy")
+        fields.mode = { label: "Operation", options: ["Move", "Copy"], value: 0 };
+      return openPropertyManager(
+        n,
+        [{ title: "Translate / Rotate", fields }],
+        (v) =>
+          change(() => {
+            if (v.mode) {
+              f = structuredClone(f);
+              f.name += "-Copy";
+              sel = doc.items.push(f) - 1;
+            }
+            delete v.mode;
+            for (const k in v) move(f, k, v[k] - (f[k] || 0));
+          }, true),
+        { icon: n },
       );
     }
+
     case "Duplicate":
     case "Linear Pattern":
+    case "Circular Pattern":
     case "Mirror": {
       const clone = (axis, delta) => {
-        let c = structuredClone(f);
+        const c = structuredClone(f);
         c.name += "-" + (doc.items.length + 1);
         move(c, axis, delta);
         sel = doc.items.push(c) - 1;
@@ -1080,58 +4311,271 @@ function act(n) {
       if (n === "Duplicate")
         return change(() => clone("x", size(f).x + 10), true);
       if (n === "Mirror")
-        return edit(
-          { plane: ["Right", "Top", "Front"] },
-          (v) => {
-            let c = clone("x", 0);
-            c.flip = v.plane;
-          },
-          true,
+        return openPropertyManager(
+          "Mirror",
+          [
+            {
+              title: "Mirror Face / Plane",
+              fields: {
+                plane: {
+                  label: "Mirror Plane",
+                  options: ["Right Plane", "Top Plane", "Front Plane"],
+                  value: 0,
+                },
+              },
+            },
+          ],
+          (v) =>
+            change(() => {
+              const c = clone("x", 0);
+              c.flip = v.plane;
+            }, true),
+          { icon: "Mirror" },
         );
-      return edit(
-        { axis: ["X", "Y", "Z"], spacing: size(f).x + 5, count: 3 },
-        (v) => {
-          for (let i = 1; i < Math.min(100, Math.floor(v.count)); i++)
-            clone("xyz"[v.axis], v.spacing * i);
-        },
-        true,
+      if (n === "Circular Pattern")
+        return openPropertyManager(
+          "Circular Pattern",
+          [
+            {
+              title: "Parameters",
+              fields: {
+                axis: { label: "Pattern Axis", options: ["Y", "Z", "X"], value: 0 },
+                count: { label: "Instances", value: 4, min: 2, max: 36 },
+                angle: { label: "Total Angle (°)", value: 360, min: 15, max: 360 },
+              },
+            },
+          ],
+          (v) =>
+            change(() => {
+              const cnt = Math.min(36, Math.max(2, Math.floor(v.count)));
+              const step = v.angle / cnt;
+              const rotKey = ["ry", "rz", "rx"][v.axis];
+              for (let i = 1; i < cnt; i++) {
+                const c = structuredClone(f);
+                c.name += "-CP" + i;
+                c[rotKey] = (c[rotKey] || 0) + step * i;
+                sel = doc.items.push(c) - 1;
+              }
+            }, true),
+          { icon: "Circular Pattern" },
+        );
+
+      return openPropertyManager(
+        "Linear Pattern",
+        [
+          {
+            title: "Direction 1",
+            fields: {
+              axis: { label: "Direction Axis", options: ["X", "Y", "Z"], value: 0 },
+              spacing: { label: "Spacing", value: +(size(f).x + 5).toFixed(1) },
+              count: { label: "Number of Instances", value: 3, min: 2, max: 50 },
+            },
+          },
+        ],
+        (v) =>
+          change(() => {
+            for (let i = 1; i < Math.min(50, Math.floor(v.count)); i++) {
+              clone("xyz"[v.axis], v.spacing * i);
+            }
+          }, true),
+        { icon: "Linear Pattern" },
       );
     }
+
     case "Combine":
     case "Subtract":
     case "Mate": {
-      if (!names.length || line(f)) return notice("Two solids are required");
+      if (!names.length || line(f)) return notice("Two solid bodies are required");
       if (n === "Mate")
-        return edit(
-          {
-            target: names,
-            axis: ["X", "Y", "Z"],
-            align: ["Touch positive face", "Touch negative face", "Center"],
-            offset: 0,
-          },
-          (v) => {
-            let a = bounds(f),
-              b = bounds(doc.items[others[v.target]]),
-              k = "xyz"[v.axis];
-            move(
-              f,
-              k,
-              v.offset +
-                [
-                  b.max[k] - a.min[k],
-                  b.min[k] - a.max[k],
-                  (b.min[k] + b.max[k] - a.min[k] - a.max[k]) / 2,
-                ][v.align],
-            );
-          },
-          true,
+        return openPropertyManager(
+          "Mate",
+          [
+            {
+              title: "Mate Selections & Alignment",
+              fields: {
+                target: { label: "Target Component", options: names, value: 0 },
+                axis: { label: "Alignment Axis", options: ["X", "Y", "Z"], value: 0 },
+                align: {
+                  label: "Mate Type",
+                  options: [
+                    "Coincident (+Face)",
+                    "Coincident (-Face)",
+                    "Concentric / Center",
+                  ],
+                  value: 0,
+                },
+                offset: { label: "Distance Offset", value: 0 },
+              },
+            },
+          ],
+          (v) =>
+            change(() => {
+              const a = bounds(f);
+              const b = bounds(doc.items[others[v.target]]);
+              const k = "xyz"[v.axis];
+              move(
+                f,
+                k,
+                v.offset +
+                  [
+                    b.max[k] - a.min[k],
+                    b.min[k] - a.max[k],
+                    (b.min[k] + b.max[k] - a.min[k] - a.max[k]) / 2,
+                  ][v.align],
+              );
+            }, true),
+          { icon: "Mate" },
         );
-      return form(n, { tool: names }, (v) =>
-        combine(sel, others[v.tool], n === "Subtract"),
+
+      return openPropertyManager(
+        n,
+        [
+          {
+            title: "Bodies to " + n,
+            fields: {
+              tool: { label: "Tool Body", options: names, value: 0 },
+            },
+          },
+        ],
+        (v) => combine(sel, others[v.tool], n === "Subtract"),
+        { icon: n },
       );
     }
   }
 }
+
+// ============================================================================
+// GLOBAL CLICK DELEGATION, FILE IO & KEYBOARD SHORTCUTS
+// ============================================================================
+document.addEventListener("click", (e) => {
+  const menuBtn = e.target.closest("[data-menu]");
+  if (menuBtn) {
+    e.stopPropagation();
+    openMenuPopover(
+      menus[menuBtn.dataset.menu].split(","),
+      menuBtn.getBoundingClientRect(),
+    );
+    return;
+  }
+
+  const headsBtn = e.target.closest("[data-heads]");
+  if (headsBtn) {
+    const kind = headsBtn.dataset.heads;
+    if (
+      [
+        "View Orientation",
+        "Display Style",
+        "Hide/Show Items",
+        "Apply Scene",
+        "View Settings",
+      ].includes(kind)
+    ) {
+      e.stopPropagation();
+      openHeadsDropdown(kind, headsBtn);
+      return;
+    }
+  }
+
+  const mgrBtn = e.target.closest("[data-mgr]");
+  if (mgrBtn) {
+    if (propOpen && mgrBtn.dataset.mgr !== "PropertyManager") {
+      closePropertyManager();
+    }
+    mgrTab = mgrBtn.dataset.mgr;
+    ui();
+    return;
+  }
+
+  const taskBtn = e.target.closest("[data-task]");
+  if (taskBtn) {
+    openTaskPane(taskBtn.dataset.task);
+    return;
+  }
+
+  const twistyBtn = e.target.closest("[data-twisty]");
+  if (twistyBtn) {
+    const id = twistyBtn.dataset.twisty;
+    if (expandedNodes.has(id)) expandedNodes.delete(id);
+    else expandedNodes.add(id);
+    tree();
+    return;
+  }
+
+  // Display Pane per-feature quick toggles
+  const dpHide = e.target.closest("[data-dp-hide]");
+  if (dpHide) {
+    const idx = +dpHide.dataset.dpHide;
+    change(() => (doc.items[idx].hidden = !doc.items[idx].hidden));
+    return;
+  }
+  const dpWire = e.target.closest("[data-dp-wire]");
+  if (dpWire) {
+    const idx = +dpWire.dataset.dpWire;
+    change(
+      () =>
+        (doc.items[idx].displayStyle =
+          doc.items[idx].displayStyle === "Wireframe" ? null : "Wireframe"),
+    );
+    return;
+  }
+  const dpCol = e.target.closest("[data-dp-col]");
+  if (dpCol) {
+    sel = +dpCol.dataset.dpCol;
+    rebuild();
+    act("Appearance");
+    return;
+  }
+  const dpTrans = e.target.closest("[data-dp-trans]");
+  if (dpTrans) {
+    const idx = +dpTrans.dataset.dpTrans;
+    change(() => (doc.items[idx].transparent = !doc.items[idx].transparent));
+    return;
+  }
+
+  // Motion Study bottom tabs
+  const mtab = e.target.closest("[data-mtab]");
+  if (mtab) {
+    document
+      .querySelectorAll(".mtab")
+      .forEach((b) => b.classList.remove("active"));
+    mtab.classList.add("active");
+    if (mtab.dataset.mtab === "3D Views") toggleViewSelector(true);
+    else if (mtab.dataset.mtab === "Motion Study 1")
+      notice("Motion Study 1 — Use Exploded View or Rotate Component to inspect motion");
+    return;
+  }
+
+  if (
+    !e.target.closest("#menu") &&
+    !e.target.closest("#ctx-menu") &&
+    !e.target.closest("#s-bar")
+  ) {
+    closePopups();
+  }
+  if (
+    !taskPinned &&
+    activeTaskTab &&
+    !e.target.closest("#task-drawer") &&
+    !e.target.closest("#rail")
+  ) {
+    openTaskPane(activeTaskTab);
+  }
+  if (!e.target.closest("#view-selector") && !e.target.closest("[data-heads]")) {
+    viewSelector.hidden = true;
+  }
+
+  const actEl = e.target.closest("[data-act]");
+  if (actEl) act(actEl.dataset.act);
+});
+
+$("#tree").ondblclick = () => {
+  if (isDrawingDoc()) {
+    if (drwSel >= 0) editDrawingEntity(drwSel);
+    return;
+  }
+  if (item()) act("Edit Feature");
+};
+
 function download(data, ext) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([data]));
@@ -1139,54 +4583,107 @@ function download(data, ext) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
+
 $("#file").onchange = async (e) => {
-  let input = e.target;
+  const input = e.target;
   try {
-    let v = JSON.parse(await input.files[0].text());
+    const v = JSON.parse(await input.files[0].text());
     if (!Array.isArray(v.items) || typeof v.name !== "string") throw Error();
     change(() => {
       if (input.dataset.mode === "Open") {
-        doc = v;
+        doc = { ...example(), ...v };
         sel = -1;
+        rollbackIdx = null;
       } else {
         sel = doc.items.length;
         doc.items.push(...v.items);
       }
     }, true);
+    if (isDrawingDoc()) fitSheet2d();
   } catch {
-    notice("Choose a valid .scadweb project");
+    notice("Choose a valid .scadweb project file");
   }
   input.value = "";
 };
-onkeydown = (e) => {
-  if ($("dialog[open]") || e.target.matches("input")) return;
+
+window.onkeydown = (e) => {
+  if (modal.open || e.target.matches("input, select, textarea")) return;
   if (e.key === "F9") {
     e.preventDefault();
-    $("aside").toggleAttribute("hidden");
+    $("#pane-collapse").click();
     return;
   }
-  if (e.ctrlKey && "15784".includes(e.key)) {
+  if (e.key === " ") {
     e.preventDefault();
-    act({ 1: "Front", 5: "Top", 7: "Isometric", 8: plane, 4: "Right" }[e.key]);
+    if (isDrawingDoc()) fitSheet2d();
+    else toggleViewSelector();
+    return;
+  }
+  if ((e.key === "s" || e.key === "S") && !e.ctrlKey && !e.metaKey) {
+    e.preventDefault();
+    showShortcutBar();
+    return;
+  }
+  if (e.ctrlKey && "12345678".includes(e.key) && !isDrawingDoc()) {
+    e.preventDefault();
+    const map = {
+      1: "Front",
+      2: "Back",
+      3: "Left",
+      4: "Right",
+      5: "Top",
+      6: "Bottom",
+      7: "Isometric",
+      8: plane,
+    };
+    fit(map[e.key]);
     return;
   }
   if (e.key === "Escape") {
+    startupPicker.hidden = true;
+    closePopups();
+    viewSelector.hidden = true;
+    if (propOpen) closePropertyManager();
+    if (isDrawingDoc()) {
+      if (drwPts.length) {
+        drwPts = [];
+        drwDimCircle = null;
+        renderSheet2d();
+      } else {
+        drwTool = "";
+        drwSel = -1;
+        ui();
+      }
+      return;
+    }
     endSketch();
+    zoomAreaActive = false;
     sel = -1;
     rebuild();
     return;
   }
+  if (e.key === "Enter" && isDrawingDoc() && drwTool) {
+    finishDrwChain();
+    return;
+  }
   if (e.key === "Enter" && tool) return finish();
-  let action =
+  const action =
     e.ctrlKey || e.metaKey
-      ? { s: "Save", z: "Undo", y: "Redo" }[e.key]
+      ? { s: "Save", z: "Undo", y: "Redo", b: "Rebuild", q: "Rebuild" }[
+          e.key.toLowerCase()
+        ]
       : { Delete: "Delete", f: "Zoom to Fit", F1: "Quick Help" }[e.key];
   if (action) {
     e.preventDefault();
     act(action);
   }
 };
+
+// Boot SolidWorks 2014 workspace
+setScene(sceneName);
 resize();
 rebuild();
-fit("Isometric");
+if (isDrawingDoc()) fitSheet2d();
+else fit("Isometric");
+showStartupPicker();
 new ResizeObserver(resize).observe(area);
