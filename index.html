@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  /><link rel="icon" href="data:," /><title>SolidCAD | Browser CAD</title>
+  <body>
+    <header>
+      <strong>SolidCAD</strong>
+      <nav></nav>
+      <section id="quick"></section>
+      <span id="title"></span><button id="help" title="Help (F1)">?</button>
+    </header>
+    <section id="ribbon"></section>
+    <section id="tabs"></section>
+    <main>
+      <aside>
+        <div id="managers"></div>
+        <label id="filter">▽ <input placeholder="Filter design tree" /></label>
+        <div id="tree"></div>
+      </aside>
+      <article>
+        <canvas></canvas><svg id="draft"></svg>
+        <section id="heads"></section>
+        <section id="rail"></section>
+        <svg id="axis" width="108" height="108"></svg>
+        <div id="viewname"></div>
+      </article>
+    </main>
+    <footer>
+      <div id="modes"></div>
+      <span id="hint"></span><span id="status"></span><b>MMGS</b>
+    </footer>
+    <dialog><form></form></dialog>
+    <input hidden type="file" accept=".json,.scadweb" id="file" />
+    <script type="module" src="/main.js"></script>
+  </body>
+</html>

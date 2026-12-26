@@ -1,0 +1,31 @@
+{
+  "name": "solidworks",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "build": "vite build --base=./",
+    "dev": "vite",
+    "test": "node check.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TalhaBinKamal/SolidWorks.git"
+  },
+  "keywords": [],
+  "author": "",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/TalhaBinKamal/SolidWorks/issues"
+  },
+  "homepage": "https://github.com/TalhaBinKamal/SolidWorks#readme",
+  "dependencies": {
+    "lucide": "^1.96.0",
+    "three": "^0.188.0",
+    "three-bvh-csg": "^0.0.19",
+    "vite": "^8.4.6"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1",
+    "prettier": "^3.10.3"
+  }
+}
