@@ -24,6 +24,20 @@ import {
   collectSnapPoints,
   previewMarkup,
 } from "./drawing2d";
+import {
+  nextEntId,
+  parseDimensionExpr,
+  ensureSketchEntities,
+  solveSketch,
+  applySketchFillet,
+  offsetSketchEntity,
+  mirrorSketchEntities,
+  getSketchCenterlineAxisX,
+  getSketchBoundsX,
+  hitTestSketchEntity,
+  collectSketchSnaps,
+  renderSketchSvg,
+} from "./sketcher";
 
 injectIconDefs();
 
@@ -34,6 +48,7 @@ const draft = $("#draft");
 const sheet2dWrap = $("#sheet2d-wrap");
 const sheet2d = $("#sheet2d");
 const startupPicker = $("#startup-picker");
+const modifyDimEl = $("#modify-dim");
 const modal = $("#modal");
 const modalForm = $("#modal-form");
 const propPane = $("#prop-pane");
@@ -128,6 +143,14 @@ let plane = "Front";
 let planeOffset = 0;
 let tool = "";
 let points = [];
+let inSketchMode = false;
+let activeSketchIdx = -1;
+let sketchSel = [];
+let showRelations = true;
+let dimPick = null;
+let sketchDrag = null;
+let lastSnap = null;
+let lastSketchCursor = [0, 0];
 let undo = [];
 let redo = [];
 let displayStyle = "Shaded With Edges"; // Shaded With Edges | Shaded | HLR | HLV | Wireframe
@@ -170,6 +193,7 @@ let drwDragging = null;
 
 const isDrawingDoc = () => doc.docType === "Drawing";
 const ensureDrawing = () => (doc.drawing ??= createDefaultDrawing("A3 (ISO)"));
+const activeSketch = () => (activeSketchIdx >= 0 ? doc.items[activeSketchIdx] : null);
 const item = () => doc.items[sel];
 const line = (f) => f && f.type === "Sketch" && !f.depth && !f.revolve;
 const activeUnit = () => UNITS[doc.units] || UNITS.MMGS;
@@ -697,9 +721,9 @@ function notice(s) {
 // ============================================================================
 const ribbons = {
   Features:
-    "Extruded Boss/Base,Revolved Boss/Base,|,Extruded Cut,Hole Wizard,|,Fillet,Chamfer,Shell,|,Linear Pattern,Circular Pattern,Mirror,|,Reference Plane,|,Block,Cylinder,Sphere,|,Combine,Subtract,Move/Copy,Edit Feature",
+    "Extruded Boss/Base,Revolved Boss/Base,Swept Boss/Base,Lofted Boss/Base,|,Extruded Cut,Hole Wizard,Revolved Cut,|,Fillet,Chamfer,Shell,|,Linear Pattern,Circular Pattern,Mirror,|,Reference Plane,|,Block,Cylinder,Sphere,|,Combine,Subtract,Move/Copy,Edit Feature,Edit Sketch",
   Sketch:
-    "Sketch,Smart Dimension,|,Line,Centerline,Rectangle,Center Rectangle,Straight Slot,Circle,Polygon,|,Grid Snap,|,Extruded Boss/Base,Extruded Cut,Exit Sketch",
+    "Sketch,Smart Dimension,|,Line,Centerline,Rectangle,Center Rectangle,Straight Slot,Circle,3 Point Arc,Polygon,|,Sketch Fillet,Trim Entities,Offset Entities,Mirror Entities,|,Add Relation,Grid Snap,|,Extruded Boss/Base,Extruded Cut,Exit Sketch",
   Evaluate:
     "Measure,Mass Properties,|,Zebra Stripes,Section View,|,Zoom to Fit,Wireframe,Edges,|,Export STL",
   DimXpert: "Smart Dimension,Measure,Mass Properties,|,Make Drawing",
@@ -1010,14 +1034,14 @@ function ui() {
 
   // Confirmation corner (top-right of viewport)
   $("#corner").innerHTML =
-    tool || propOpen || (inDrw && drwTool)
+    inSketchMode || tool || propOpen || (inDrw && drwTool)
       ? renderButtons("Finish,Cancel Sketch", "icon")
       : "";
 
   // Bottom quick document / mode buttons (preserves check.js selectors)
   $("#modes").innerHTML = [
     ["Model", "PartDoc", !inDrw && tab === "Features"],
-    ["Sketch", "Sketch", !inDrw && tab === "Sketch"],
+    ["Sketch", "Sketch", !inDrw && (tab === "Sketch" || inSketchMode)],
     ["Assembly", "AssemblyDoc", !inDrw && tab === "Assembly"],
     ["2D Drawing", "DrawingDoc", inDrw],
     ["Make Drawing", "Make Drawing", false],
@@ -1035,21 +1059,29 @@ function ui() {
        <button type="button" class="mtab" data-mtab="3D Views">3D Views</button>
        <button type="button" class="mtab" data-mtab="Motion Study 1">Motion Study 1</button>`;
 
-  // Status Bar
-  const statusText = inDrw
-    ? `Editing Sheet1  |  Scale ${ensureDrawing().scale}`
-    : tool
-      ? "Under Defined  |  Editing Sketch"
+  // Status Bar (authentic SolidWorks 2014 Fully Defined / Under Defined indicator)
+  const skSt = inSketchMode
+    ? activeSketch()?._status || "Under Defined"
+    : "";
+  const statusEl = $("#status");
+  statusEl.classList.remove("fully-defined", "under-defined");
+  if (inSketchMode) {
+    statusEl.textContent = `${skSt}  |  Editing ${activeSketch()?.name || "Sketch"}`;
+    if (skSt === "Fully Defined") statusEl.classList.add("fully-defined");
+    else statusEl.classList.add("under-defined");
+  } else {
+    statusEl.textContent = inDrw
+      ? `Editing Sheet1  |  Scale ${ensureDrawing().scale}`
       : tab === "Assembly" || doc.docType === "Assembly"
         ? "Editing Assembly"
         : "Editing Part";
-  $("#status").textContent = statusText;
+  }
   $("#unit-btn").textContent = activeUnit().label + " ▴";
 
-  if (!tool && !inDrw) {
+  if (!inSketchMode && !tool && !inDrw) {
     notice(
       item()
-        ? `${item().name} selected · Double-click to edit · Press S for Shortcut Bar · Space for View Selector`
+        ? `${item().name} selected · Double-click to edit · Right-click for Edit Sketch · Space for View Selector`
         : "SOLIDWORKS 2014 Ready · Drag to rotate · Right-drag to pan · Space for View Selector · S for Shortcut Bar",
     );
   } else if (inDrw && !drwTool) {
@@ -1714,6 +1746,7 @@ function openHeadsDropdown(kind, btn) {
       ["planes", "Plane", `${showPlanes ? "✓ " : "   "}View Planes`],
       ["origin", "Origin", `${showOrigin ? "✓ " : "   "}View Origins`],
       ["sketches", "SketchNode", `${showSketches ? "✓ " : "   "}View Sketches`],
+      ["relations", "Add Relation", `${showRelations ? "✓ " : "   "}View Sketch Relations`],
     ];
     const pop = openMenuPopover(
       items.map(([id, icon, label]) => ({ id, icon, label })),
@@ -1724,8 +1757,10 @@ function openHeadsDropdown(kind, btn) {
         if (b.dataset.popFn === "planes") showPlanes = !showPlanes;
         if (b.dataset.popFn === "origin") showOrigin = !showOrigin;
         if (b.dataset.popFn === "sketches") showSketches = !showSketches;
+        if (b.dataset.popFn === "relations") showRelations = !showRelations;
         pop.remove();
-        rebuild();
+        if (inSketchMode) draw(lastSketchCursor);
+        else rebuild();
       };
     });
     return;
@@ -1859,11 +1894,12 @@ function showContextMenu(e, itemIdx = -1) {
   const el = document.createElement("div");
   el.id = "ctx-menu";
   const quickRow = item()
-    ? ["Edit Feature", "Hide/Show", "Appearance", "Zoom to Fit", "Delete"]
+    ? ["Edit Feature", "Edit Sketch", "Hide/Show", "Appearance", "Delete"]
     : ["Sketch", "Isometric", "Zoom to Fit", "Section View", "Measure"];
   const listRows = item()
     ? [
         "Edit Feature",
+        "Edit Sketch",
         "Smart Dimension",
         "|",
         "Hide/Show",
@@ -2025,44 +2061,233 @@ function openModal(title, bodyHtml, onSubmit, { okText = "OK", cancelText = "Can
 }
 
 // ============================================================================
-// SKETCHING ENGINE (WITH INFERENCE GUIDELINES, ORIGIN & LIVE DIMENSIONS)
+// AUTHENTIC SOLIDWORKS 2014 PARAMETRIC SKETCHING ENGINE & SMART DIMENSION
 // ============================================================================
 let scale = 4;
 
-function endSketch() {
+function closeModifyDim() {
+  modifyDimEl.hidden = true;
+  modifyDimEl.innerHTML = "";
+}
+
+function getOrCreateActiveSketch() {
+  if (activeSketchIdx >= 0 && doc.items[activeSketchIdx]) {
+    const sk = doc.items[activeSketchIdx];
+    ensureSketchEntities(sk);
+    return sk;
+  }
+  const sk = {
+    type: "Sketch",
+    name: "Sketch" + (doc.items.length + 1),
+    kind: "Rectangle",
+    plane,
+    planeOffset,
+    closed: false,
+    points: [],
+    entities: [],
+    dimensions: [],
+    relations: [],
+  };
+  rollbackIdx = null;
+  activeSketchIdx = doc.items.push(sk) - 1;
+  sel = activeSketchIdx;
+  return sk;
+}
+
+function enterSketchMode(existingIdx = -1, initialTool = "") {
+  if (propOpen) closePropertyManager();
+  closeModifyDim();
+  tab = "Sketch";
+  inSketchMode = true;
+  sketchSel = [];
+  points = [];
+  dimPick = null;
+  sketchDrag = null;
+
+  if (existingIdx >= 0 && doc.items[existingIdx]?.type === "Sketch") {
+    activeSketchIdx = existingIdx;
+    sel = existingIdx;
+    const sk = doc.items[existingIdx];
+    ensureSketchEntities(sk);
+    plane = sk.plane || "Front";
+    planeOffset = sk.planeOffset || 0;
+    solveSketch(sk);
+  } else {
+    activeSketchIdx = -1;
+  }
+
+  tool = initialTool;
+  orbit.enabled = false;
+  fit(plane);
+  camera.position.sub(orbit.target);
+  orbit.target.set(0, 0, 0);
+  orbit.update();
+  canvas.style.opacity = ".28";
+  draft.style.display = "block";
+  draw();
+  ui();
+  render();
+}
+
+function endSketch(discardEmpty = true) {
+  closeModifyDim();
+  if (
+    discardEmpty &&
+    activeSketchIdx >= 0 &&
+    doc.items[activeSketchIdx]?.type === "Sketch" &&
+    !doc.items[activeSketchIdx].depth &&
+    !doc.items[activeSketchIdx].revolve &&
+    (!doc.items[activeSketchIdx].entities ||
+      doc.items[activeSketchIdx].entities.length === 0)
+  ) {
+    doc.items.splice(activeSketchIdx, 1);
+    sel = -1;
+  } else if (activeSketchIdx >= 0 && doc.items[activeSketchIdx]) {
+    solveSketch(doc.items[activeSketchIdx]);
+    sel = activeSketchIdx;
+    localStorage.setItem("cad1", JSON.stringify(doc));
+  }
+  inSketchMode = false;
+  activeSketchIdx = -1;
   tool = "";
   points = [];
+  dimPick = null;
+  sketchDrag = null;
+  sketchSel = [];
   draft.style.display = "none";
   canvas.style.opacity = "";
   orbit.enabled = true;
+  rebuild();
+}
+
+function commitSketchMutation(fn) {
+  const prev = JSON.stringify(doc);
+  const sk = getOrCreateActiveSketch();
+  fn(sk);
+  solveSketch(sk);
+  localStorage.setItem("cad1", JSON.stringify(doc));
+  undo.push(prev);
+  if (undo.length > 60) undo.shift();
+  redo = [];
+  draw(lastSketchCursor);
   ui();
 }
 
+// Iconic SolidWorks 2014 Floating "Modify" Smart Dimension Popup!
+function openModifyDimension(dimIdx, screenX, screenY) {
+  const sk = activeSketch();
+  if (!sk || !sk.dimensions?.[dimIdx]) return;
+  const d = sk.dimensions[dimIdx];
+  const u = activeUnit();
+  const isAngle = d.kind === "angle";
+  const displayVal = isAngle
+    ? Number(d.value).toFixed(2)
+    : (Number(d.value) * u.factor).toFixed(2);
+  const unitSuffix = isAngle ? "°" : u.len;
+  const origVal = d.value;
+
+  modifyDimEl.hidden = false;
+  modifyDimEl.innerHTML = `
+    <div class="md-head">
+      <span>Modify</span>
+      <small>${escape(d.name || `D${dimIdx + 1}@${sk.name}`)}</small>
+    </div>
+    <div class="md-body">
+      <div class="md-row">
+        <input id="md-input" type="text" value="${displayVal}${unitSuffix}" aria-label="Dimension Value"/>
+        <div class="md-btns">
+          <button type="button" class="md-ok" id="md-ok" title="Accept (Enter)">✔</button>
+          <button type="button" class="md-cancel" id="md-cancel" title="Cancel (Esc)">✖</button>
+        </div>
+      </div>
+      <div class="md-wheel">
+        <span>Wheel</span>
+        <input id="md-slider" type="range" min="${isAngle ? 5 : 2}" max="${isAngle ? 355 : Math.max(200, Math.round(d.value * 2.5))}" step="${isAngle ? 1 : 0.5}" value="${d.value}"/>
+      </div>
+      <div class="md-hint">Enter value or math (e.g. 60+10, 2in) · Enter to apply</div>
+    </div>`;
+
+  const left = Math.min(window.innerWidth - 256, Math.max(12, screenX + 12));
+  const top = Math.min(window.innerHeight - 132, Math.max(46, screenY - 30));
+  modifyDimEl.style.left = left + "px";
+  modifyDimEl.style.top = top + "px";
+
+  const inp = $("#md-input");
+  const slider = $("#md-slider");
+  inp.focus();
+  inp.select();
+
+  const applyVal = (mmVal, closeAfter = false) => {
+    if (!Number.isFinite(mmVal) || mmVal <= 0.05) return;
+    d.value = mmVal;
+    solveSketch(sk);
+    localStorage.setItem("cad1", JSON.stringify(doc));
+    draw(lastSketchCursor);
+    ui();
+    if (closeAfter) closeModifyDim();
+  };
+
+  slider.oninput = () => {
+    const v = +slider.value;
+    inp.value = isAngle
+      ? `${v.toFixed(2)}°`
+      : `${(v * u.factor).toFixed(2)}${u.len}`;
+    applyVal(v, false);
+  };
+
+  $("#md-ok").onclick = () => {
+    const parsed = isAngle
+      ? parseDimensionExpr(inp.value, 1)
+      : parseDimensionExpr(inp.value, u.factor);
+    if (Number.isFinite(parsed) && parsed > 0.05) applyVal(parsed, true);
+    else closeModifyDim();
+  };
+  $("#md-cancel").onclick = () => {
+    d.value = origVal;
+    solveSketch(sk);
+    draw(lastSketchCursor);
+    ui();
+    closeModifyDim();
+  };
+  inp.onkeydown = (ev) => {
+    ev.stopPropagation();
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      $("#md-ok").click();
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      $("#md-cancel").click();
+    }
+  };
+}
+
 const dist = ([x, y], [u, v]) => Math.hypot(x - u, y - v);
-const rectPts = ([x, y], [u, v]) => [
-  [x, y],
-  [u, y],
-  [u, v],
-  [x, v],
-];
-const centerRectPts = ([cx, cy], [u, v]) => {
-  const dx = Math.abs(u - cx),
-    dy = Math.abs(v - cy);
-  return [
-    [cx - dx, cy - dy],
-    [cx + dx, cy - dy],
-    [cx + dx, cy + dy],
-    [cx - dx, cy + dy],
-  ];
-};
 
 function sketchCursor(e) {
   const [w, h] = dims();
+  const rawX = (e.offsetX - w / 2) / scale;
+  const rawY = (h / 2 - e.offsetY) / scale;
+  const sk = activeSketch();
+  const snaps = collectSketchSnaps(sk);
+  const tol = 8 / scale;
+
+  lastSnap = null;
+  for (const s of snaps) {
+    if (Math.hypot(s.pt[0] - rawX, s.pt[1] - rawY) < tol) {
+      lastSnap = s;
+      return [s.pt[0], s.pt[1]];
+    }
+  }
+
+  let x = rawX,
+    y = rawY;
+  // Horizontal / Vertical alignment inference to previous sketch point
+  if (points.length && tool && tool !== "Smart Dimension") {
+    const last = points[points.length - 1];
+    if (Math.abs(y - last[1]) < tol * 0.7) y = last[1];
+    if (Math.abs(x - last[0]) < tol * 0.7) x = last[0];
+  }
   const step = snap ? 5 : 0.1;
-  let x = (e.offsetX - w / 2) / scale;
-  let y = (h / 2 - e.offsetY) / scale;
-  // Snap to Origin (0,0) if close
-  if (Math.hypot(x, y) < 8 / scale) return [0, 0];
   return [Math.round(x / step) * step, Math.round(y / step) * step];
 }
 
@@ -2070,177 +2295,468 @@ function draw(cur) {
   camera.zoom = scale;
   camera.updateProjectionMatrix();
   render();
-
   const [w, h] = dims();
-  const cx = w / 2,
-    cy = h / 2;
-  const step = scale * 5;
-  const pt = ([x, y]) => [cx + x * scale, cy - y * scale];
-
-  let str =
-    `<defs><pattern id="sw-grid" width="${step}" height="${step}" x="${cx}" y="${cy}" patternUnits="userSpaceOnUse">` +
-    `<path d="M0 ${step} V0 H${step}" stroke="#b9cadc" stroke-width="0.7" fill="none"/></pattern></defs>` +
-    `<rect width="100%" height="100%" fill="url(#sw-grid)" fill-opacity="0.65"/>` +
-    // Subtle construction axes
-    `<path stroke="#9cb2c9" stroke-dasharray="4 3" d="M0 ${cy} H${w} M${cx} 0 V${h}"/>` +
-    // Authentic SolidWorks Red 2D Origin Arrows
-    `<g stroke="#d12922" fill="#d12922" stroke-width="1.8">` +
-    `<line x1="${cx}" y1="${cy}" x2="${cx + 26}" y2="${cy}"/>` +
-    `<polygon points="${cx + 28},${cy} ${cx + 21},${cy - 3.5} ${cx + 21},${cy + 3.5}"/>` +
-    `<line x1="${cx}" y1="${cy}" x2="${cx}" y2="${cy - 26}"/>` +
-    `<polygon points="${cx},${cy - 28} ${cx - 3.5},${cy - 21} ${cx + 3.5},${cy - 21}"/>` +
-    `<circle cx="${cx}" cy="${cy}" r="2.6" fill="#ffffff" stroke="#d12922" stroke-width="1.6"/>` +
-    `</g>`;
-
-  const drawPoly = (p, closed, dashed = false) =>
-    `<polyline fill="${closed ? "rgba(98,158,228,0.16)" : "none"}" stroke="#1460bb" stroke-width="2" ${dashed ? 'stroke-dasharray="7 3 2 3"' : ""} points="${(closed ? [...p, p[0]] : p).map(pt).join(" ")}"/>`;
-
-  const drawCirc = (p, r) => {
-    const [sx, sy] = pt(p);
-    return `<circle cx="${sx}" cy="${sy}" r="${r * scale}" stroke="#1460bb" stroke-width="2" fill="rgba(98,158,228,0.16)"/><circle cx="${sx}" cy="${sy}" r="2.5" fill="#1460bb"/>`;
-  };
-
-  const drawSlot = (a, b, r) => {
-    const [x1, y1] = pt(a),
-      [x2, y2] = pt(b);
-    const len = Math.hypot(x2 - x1, y2 - y1);
-    const ang = (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
-    const pr = (r || 8) * scale;
-    return `<g transform="translate(${x1} ${y1}) rotate(${ang})">
-      <rect x="${-pr}" y="${-pr}" width="${len + pr * 2}" height="${pr * 2}" rx="${pr}" fill="rgba(98,158,228,0.16)" stroke="#1460bb" stroke-width="2"/>
-      <line x1="0" y1="0" x2="${len}" y2="0" stroke="#1460bb" stroke-dasharray="5 3" stroke-width="1"/>
-    </g>`;
-  };
-
-  // Existing sketches on current plane
-  for (const f of doc.items) {
-    if (!line(f) || f.hidden || f.plane !== plane) continue;
-    if (f.kind === "Circle") str += drawCirc(f.points[0], f.radius);
-    else if (f.kind === "Straight Slot")
-      str += drawSlot(f.points[0], f.points[1], f.radius || 8);
-    else str += drawPoly(f.points, f.closed, f.kind === "Centerline");
+  const sk = activeSketch();
+  const others = doc.items.filter(
+    (f, idx) => idx !== activeSketchIdx && line(f) && !f.hidden && f.plane === plane,
+  );
+  const u = activeUnit();
+  let dimPrev = null;
+  if (tool === "Smart Dimension" && dimPick) {
+    dimPrev = `Click to place ${dimPick.previewLabel}`;
   }
-
-  // Active rubberband preview + SolidWorks yellow H/V inference badge + live dimension box
-  if (points.length && cur) {
-    const a = points[0];
-    const last = points[points.length - 1];
-    const [lx, ly] = pt(last);
-    const [mx, my] = pt(cur);
-
-    // Horizontal / Vertical inference guideline
-    if (Math.abs(cur[1] - last[1]) < 0.01 && cur[0] !== last[0]) {
-      str += `<line x1="0" y1="${my}" x2="${w}" y2="${my}" stroke="#4e94e4" stroke-dasharray="4 3" stroke-width="1"/>`;
-      str += `<rect x="${(lx + mx) / 2 - 7}" y="${my - 20}" width="14" height="14" rx="2" fill="#ffe77a" stroke="#856514"/><text x="${(lx + mx) / 2}" y="${my - 9.5}" text-anchor="middle" font-size="10" font-weight="bold" fill="#18202b">H</text>`;
-    } else if (Math.abs(cur[0] - last[0]) < 0.01 && cur[1] !== last[1]) {
-      str += `<line x1="${mx}" y1="0" x2="${mx}" y2="${h}" stroke="#4e94e4" stroke-dasharray="4 3" stroke-width="1"/>`;
-      str += `<rect x="${mx + 8}" y="${(ly + my) / 2 - 7}" width="14" height="14" rx="2" fill="#ffe77a" stroke="#856514"/><text x="${mx + 15}" y="${(ly + my) / 2 + 3.5}" text-anchor="middle" font-size="10" font-weight="bold" fill="#18202b">V</text>`;
-    }
-
-    let dimLabel = "";
-    if (tool === "Circle") {
-      const r = dist(a, cur);
-      str += drawCirc(a, r);
-      dimLabel = `R ${fmtLen(r)} ${activeUnit().len}`;
-    } else if (tool === "Rectangle") {
-      str += drawPoly(rectPts(a, cur), true);
-      dimLabel = `${fmtLen(Math.abs(cur[0] - a[0]))} × ${fmtLen(Math.abs(cur[1] - a[1]))} ${activeUnit().len}`;
-    } else if (tool === "Center Rectangle") {
-      str += drawPoly(centerRectPts(a, cur), true);
-      dimLabel = `${fmtLen(Math.abs(cur[0] - a[0]) * 2)} × ${fmtLen(Math.abs(cur[1] - a[1]) * 2)} ${activeUnit().len}`;
-    } else if (tool === "Straight Slot") {
-      str += drawSlot(a, cur, 8);
-      dimLabel = `L ${fmtLen(dist(a, cur))} · R 8.00 ${activeUnit().len}`;
-    } else {
-      str += drawPoly([...points, cur], tool === "Polygon", tool === "Centerline");
-      dimLabel = `L ${fmtLen(dist(last, cur))} ${activeUnit().len}`;
-    }
-
-    // Live floating SolidWorks dimension readout
-    if (dimLabel) {
-      str += `<g transform="translate(${mx + 14} ${my - 22})">
-        <rect x="0" y="0" width="${dimLabel.length * 6.5 + 12}" height="18" rx="2" fill="#ffffe6" stroke="#7c8ea6"/>
-        <text x="6" y="12.5" font-family="Tahoma, Arial" font-size="10.5" fill="#162840">${dimLabel}</text>
-      </g>`;
-    }
-  }
-
-  // Origin snap badge
-  if (cur && cur[0] === 0 && cur[1] === 0) {
-    str += `<circle cx="${cx}" cy="${cy}" r="5.5" fill="none" stroke="#f58b1f" stroke-width="2"/>`;
-  }
-
-  draft.innerHTML = str;
+  draft.innerHTML = renderSketchSvg({
+    w,
+    h,
+    scale,
+    sketch: sk,
+    otherSketches: others,
+    tool,
+    points,
+    cursor: cur,
+    snapInfo: lastSnap,
+    selectedIds: sketchSel,
+    showRelations,
+    unitFactor: u.factor,
+    unitLen: u.len,
+    dimPreview: dimPrev,
+  });
 }
+
+let powerTrimActive = false;
+
+draft.onpointerdown = (e) => {
+  if (e.button !== 0) return;
+  const p = sketchCursor(e);
+  lastSketchCursor = p;
+  const sk = activeSketch();
+
+  if (tool === "Trim Entities" && sk) {
+    powerTrimActive = true;
+    const hit = hitTestSketchEntity(sk, p, 8 / scale);
+    if (hit) {
+      commitSketchMutation((s) => {
+        s.entities = s.entities.filter((x) => x.id !== hit.entity.id);
+        s.dimensions = s.dimensions.filter(
+          (d) => d.entityId !== hit.entity.id && d.entityB !== hit.entity.id,
+        );
+        s.relations = s.relations.filter(
+          (r) => r.a !== hit.entity.id && r.b !== hit.entity.id,
+        );
+      });
+    }
+    return;
+  }
+
+  // Live entity dragging when in Select mode inside active sketch (under-defined blue entities move smoothly!)
+  if (!tool && sk) {
+    const dimEl = e.target.closest?.("[data-dim-idx]");
+    if (dimEl) {
+      openModifyDimension(+dimEl.dataset.dimIdx, e.clientX, e.clientY);
+      return;
+    }
+    const hit = hitTestSketchEntity(sk, p, 8 / scale);
+    if (hit) {
+      if (e.shiftKey) {
+        if (!sketchSel.includes(hit.entity.id)) sketchSel.push(hit.entity.id);
+      } else {
+        sketchSel = [hit.entity.id];
+      }
+      if (!hit.entity._defined) {
+        sketchDrag = {
+          entity: hit.entity,
+          start: p,
+          orig: structuredClone(hit.entity),
+        };
+      }
+      draw(p);
+      ui();
+    } else {
+      sketchSel = [];
+      draw(p);
+      ui();
+    }
+  }
+};
 
 draft.onpointermove = (e) => {
   const p = sketchCursor(e);
-  draw(p);
+  lastSketchCursor = p;
   $("#coords").textContent = `X: ${fmtLen(p[0])}  Y: ${fmtLen(p[1])}  Z: ${fmtLen(planeOffset)}`;
-  notice(
-    `Sketching ${tool} on ${plane} Plane  |  (${fmtLen(p[0])}, ${fmtLen(p[1])}) ${activeUnit().len}  |  ${
-      tool === "Polygon" || tool === "Line"
-        ? "Enter to finish · Click first point to close"
-        : "Click to place point · Esc to exit"
-    }`,
-  );
+
+  // Power Trim drag across entities (classic SolidWorks 2014 Power Trim!)
+  if (powerTrimActive && tool === "Trim Entities" && activeSketch()) {
+    const sk = activeSketch();
+    const hit = hitTestSketchEntity(sk, p, 8 / scale);
+    if (hit) {
+      commitSketchMutation((s) => {
+        s.entities = s.entities.filter((x) => x.id !== hit.entity.id);
+        s.dimensions = s.dimensions.filter((d) => d.entityId !== hit.entity.id);
+      });
+    }
+  }
+
+  // Drag under-defined sketch entity live
+  if (sketchDrag && activeSketch()) {
+    const dx = p[0] - sketchDrag.start[0];
+    const dy = p[1] - sketchDrag.start[1];
+    const o = sketchDrag.orig;
+    const ent = sketchDrag.entity;
+    if (ent.kind === "circle") {
+      ent.cx = o.cx + dx;
+      ent.cy = o.cy + dy;
+    } else if (ent.kind === "rect" || ent.kind === "line" || ent.kind === "centerline" || ent.kind === "slot") {
+      ent.x1 = o.x1 + dx;
+      ent.y1 = o.y1 + dy;
+      ent.x2 = o.x2 + dx;
+      ent.y2 = o.y2 + dy;
+    } else if (ent.kind === "polygon") {
+      ent.points = o.points.map((pt) => [pt[0] + dx, pt[1] + dy]);
+    }
+    solveSketch(activeSketch());
+    draw(p);
+    return;
+  }
+
+  draw(p);
+  if (tool === "Smart Dimension") {
+    notice(
+      dimPick
+        ? `Smart Dimension: Click to place ${dimPick.previewLabel} (opens Modify dialog)`
+        : "Smart Dimension: Click any edge, circle, or line (or two lines for angle) · Double-click any dimension to Modify",
+    );
+  } else if (tool) {
+    notice(
+      `Editing ${activeSketch()?.name || "Sketch"} (${plane} Plane) · Tool: ${tool} · (${fmtLen(p[0])}, ${fmtLen(p[1])}) ${activeUnit().len} · Esc to Select · Exit Sketch or Extrude when ready`,
+    );
+  }
 };
 
+window.addEventListener("pointerup", () => {
+  powerTrimActive = false;
+  if (sketchDrag && activeSketch()) {
+    sketchDrag = null;
+    localStorage.setItem("cad1", JSON.stringify(doc));
+    ui();
+  }
+});
+
 draft.onwheel = (e) => {
+  e.preventDefault();
   scale = T.MathUtils.clamp(scale * (e.deltaY < 0 ? 1.15 : 0.87), 1, 30);
-  draw();
+  draw(lastSketchCursor);
+};
+
+draft.ondblclick = (e) => {
+  const dimEl = e.target.closest?.("[data-dim-idx]");
+  if (dimEl) {
+    openModifyDimension(+dimEl.dataset.dimIdx, e.clientX, e.clientY);
+    return;
+  }
+  if (["Line", "Centerline", "Polygon"].includes(tool) && points.length >= 2) {
+    finish();
+  }
 };
 
 draft.onclick = (e) => {
   const p = sketchCursor(e);
-  if (points.length >= 3 && dist(points[0], p) < 6 / scale) return finish(true);
+  lastSketchCursor = p;
+
+  // Clicking an existing dimension label opens the SolidWorks Modify box!
+  const dimEl = e.target.closest?.("[data-dim-idx]");
+  if (dimEl && (!tool || tool === "Smart Dimension")) {
+    openModifyDimension(+dimEl.dataset.dimIdx, e.clientX, e.clientY);
+    return;
+  }
+
+  if (!tool || tool === "Trim Entities") return;
+
+  // Sketch Fillet click on rectangle/corner
+  if (tool === "Sketch Fillet") {
+    const sk = activeSketch();
+    if (!sk) return;
+    const hit = hitTestSketchEntity(sk, p, 10 / scale);
+    if (hit && hit.entity.kind === "rect") {
+      openPropertyManager(
+        "Sketch Fillet",
+        [
+          {
+            title: "Fillet Parameters",
+            fields: {
+              radius: { label: "Fillet Radius", value: 6, min: 0.5, max: 100, step: 0.5 },
+            },
+          },
+        ],
+        (v) => commitSketchMutation((s) => applySketchFillet(s, v.radius, hit.entity.id)),
+        { icon: "Sketch Fillet" },
+      );
+    } else {
+      notice("Click a rectangle contour in the sketch to apply Sketch Fillet");
+    }
+    return;
+  }
+
+  // Authentic SolidWorks 2014 Smart Dimension Interaction!
+  if (tool === "Smart Dimension") {
+    const sk = activeSketch();
+    if (!sk) return notice("Draw sketch entities first before applying Smart Dimension");
+
+    // Step 2: Placing the picked dimension -> creates dimension & opens Modify dialog!
+    if (dimPick) {
+      const picked = dimPick;
+      // Check if user clicked a second line to create an ANGLE dimension!
+      if (picked.kind === "lineLength") {
+        const hit2 = hitTestSketchEntity(sk, p, 8 / scale);
+        if (hit2 && hit2.entity.id !== picked.entityId && hit2.entity.kind === "line") {
+          const e1 = sk.entities.find((x) => x.id === picked.entityId);
+          const e2 = hit2.entity;
+          const a1 = Math.atan2(e1.y2 - e1.y1, e1.x2 - e1.x1);
+          const a2 = Math.atan2(e2.y2 - e2.y1, e2.x2 - e2.x1);
+          let deg = (((a2 - a1) * 180) / Math.PI + 360) % 360;
+          if (deg > 180) deg = 360 - deg;
+          dimPick = null;
+          let newIdx = -1;
+          commitSketchMutation((s) => {
+            s.dimensions.push({
+              name: `D${s.dimensions.length + 1}@${s.name}`,
+              kind: "angle",
+              entityId: e1.id,
+              entityB: e2.id,
+              value: +deg.toFixed(1),
+            });
+            newIdx = s.dimensions.length - 1;
+          });
+          openModifyDimension(newIdx, e.clientX, e.clientY);
+          return;
+        }
+      }
+
+      dimPick = null;
+      let newIdx = -1;
+      commitSketchMutation((s) => {
+        s.dimensions.push({
+          name: `D${s.dimensions.length + 1}@${s.name}`,
+          kind: picked.kind,
+          entityId: picked.entityId,
+          value: picked.value,
+          tx: p[0],
+          ty: p[1],
+        });
+        newIdx = s.dimensions.length - 1;
+      });
+      openModifyDimension(newIdx, e.clientX, e.clientY);
+      return;
+    }
+
+    // Step 1: Pick entity/edge to dimension
+    const hit = hitTestSketchEntity(sk, p, 10 / scale);
+    if (!hit) return notice("Click directly on a sketch line, rectangle edge, or circle");
+    const ent = hit.entity;
+    if (ent.kind === "circle") {
+      dimPick = {
+        kind: "diameter",
+        entityId: ent.id,
+        value: +(ent.r * 2).toFixed(2),
+        previewLabel: `Ø${fmtLen(ent.r * 2)}`,
+      };
+    } else if (ent.kind === "rect") {
+      const isW = hit.part === "top" || hit.part === "bottom";
+      const val = isW ? Math.abs(ent.x2 - ent.x1) : Math.abs(ent.y2 - ent.y1);
+      dimPick = {
+        kind: isW ? "rectWidth" : "rectHeight",
+        entityId: ent.id,
+        value: +val.toFixed(2),
+        previewLabel: `${fmtLen(val)} ${activeUnit().len}`,
+      };
+    } else if (ent.kind === "line" || ent.kind === "centerline") {
+      const val = Math.hypot(ent.x2 - ent.x1, ent.y2 - ent.y1);
+      dimPick = {
+        kind: "lineLength",
+        entityId: ent.id,
+        value: +val.toFixed(2),
+        previewLabel: `${fmtLen(val)} ${activeUnit().len}`,
+      };
+    } else if (ent.kind === "slot") {
+      const val = Math.hypot(ent.x2 - ent.x1, ent.y2 - ent.y1);
+      dimPick = {
+        kind: "slotLength",
+        entityId: ent.id,
+        value: +val.toFixed(2),
+        previewLabel: `${fmtLen(val)} ${activeUnit().len}`,
+      };
+    }
+    draw(p);
+    return;
+  }
+
+  // 3 Point Arc (3 clicks)
+  if (tool === "3 Point Arc") {
+    points.push(p);
+    if (points.length === 3) {
+      const [p1, p2, p3] = points;
+      points = [];
+      commitSketchMutation((sk) => {
+        sk.entities.push({
+          id: nextEntId(sk),
+          kind: "arc",
+          x1: p1[0],
+          y1: p1[1],
+          x2: p2[0],
+          y2: p2[1],
+          x3: p3[0],
+          y3: p3[1],
+        });
+      });
+    } else {
+      draw(p);
+    }
+    return;
+  }
+
+  // Polygon (multi-click until clicking first point or Enter)
+  if (tool === "Polygon") {
+    if (points.length >= 3 && dist(points[0], p) < 8 / scale) {
+      finish(true);
+      return;
+    }
+    if (points.length && dist(points.at(-1), p) < 0.001) return;
+    points.push(p);
+    draw(p);
+    return;
+  }
+
+  // Continuous Line / Centerline chaining (just like real SolidWorks 2014!)
+  if (tool === "Line" || tool === "Centerline") {
+    if (points.length && dist(points.at(-1), p) < 0.001) return;
+    points.push(p);
+    if (points.length === 2) {
+      const [a, b] = points;
+      const isClosedLoop = false;
+      commitSketchMutation((sk) => {
+        const ent = {
+          id: nextEntId(sk),
+          kind: tool === "Centerline" ? "centerline" : "line",
+          x1: a[0],
+          y1: a[1],
+          x2: b[0],
+          y2: b[1],
+        };
+        sk.entities.push(ent);
+        // Auto-apply SolidWorks H / V geometric relations!
+        if (Math.abs(a[1] - b[1]) < 0.05 && Math.abs(a[0] - b[0]) > 0.5) {
+          sk.relations.push({ type: "Horizontal", a: ent.id });
+        } else if (Math.abs(a[0] - b[0]) < 0.05 && Math.abs(a[1] - b[1]) > 0.5) {
+          sk.relations.push({ type: "Vertical", a: ent.id });
+        }
+        if (Math.hypot(a[0], a[1]) < 0.05) {
+          sk.relations.push({ type: "Coincident", a: ent.id, toOrigin: true });
+        }
+      });
+      // If snapped back to an existing endpoint closing a loop, stop chain; otherwise continue chaining!
+      if (lastSnap?.kind === "endpoint" || isClosedLoop) points = [];
+      else points = [b];
+      draw(p);
+    } else {
+      draw(p);
+    }
+    return;
+  }
+
+  // 2-Click Sketch Entities (Rectangle, Center Rectangle, Circle, Straight Slot)
   if (points.length && dist(points.at(-1), p) < 0.001) return;
   points.push(p);
   if (
     points.length === 2 &&
-    ["Circle", "Rectangle", "Center Rectangle", "Straight Slot", "Centerline"].includes(
-      tool,
-    )
+    ["Circle", "Rectangle", "Center Rectangle", "Straight Slot"].includes(tool)
   ) {
-    finish(tool !== "Centerline");
+    finish(true);
   } else {
     draw(p);
   }
 };
 
-function finish(closed = tool === "Polygon") {
+function finish() {
   if (points.length < (tool === "Polygon" ? 3 : 2)) return;
   const [a, b] = points;
   if (
     (tool === "Rectangle" || tool === "Center Rectangle") &&
-    (a[0] === b[0] || a[1] === b[1])
+    (Math.abs(a[0] - b[0]) < 0.1 || Math.abs(a[1] - b[1]) < 0.1)
   ) {
+    points = [];
     return notice("Choose an opposite corner with non-zero width and height");
   }
-  const f = {
-    type: "Sketch",
-    name: "Sketch" + (doc.items.length + 1),
-    kind: tool,
-    plane,
-    planeOffset,
-    closed,
-    points:
-      tool === "Rectangle"
-        ? rectPts(a, b)
-        : tool === "Center Rectangle"
-          ? centerRectPts(a, b)
-          : points,
-  };
-  if (tool === "Circle") {
-    f.radius = dist(a, b);
-    f.points = [a];
-  } else if (tool === "Straight Slot") {
-    f.radius = 8;
-    f.closed = true;
-  }
-  endSketch();
-  add(f);
-  fit(plane);
+
+  const curTool = tool;
+  const curPts = points.slice();
+  points = [];
+
+  commitSketchMutation((sk) => {
+    let ent;
+    if (curTool === "Rectangle") {
+      ent = {
+        id: nextEntId(sk),
+        kind: "rect",
+        centered: false,
+        x1: Math.min(a[0], b[0]),
+        y1: Math.min(a[1], b[1]),
+        x2: Math.max(a[0], b[0]),
+        y2: Math.max(a[1], b[1]),
+        fillets: [0, 0, 0, 0],
+      };
+      if (Math.hypot(a[0], a[1]) < 0.05) {
+        sk.relations.push({ type: "Coincident", a: ent.id, toOrigin: true });
+      }
+    } else if (curTool === "Center Rectangle") {
+      const dx = Math.abs(b[0] - a[0]),
+        dy = Math.abs(b[1] - a[1]);
+      ent = {
+        id: nextEntId(sk),
+        kind: "rect",
+        centered: true,
+        x1: a[0] - dx,
+        y1: a[1] - dy,
+        x2: a[0] + dx,
+        y2: a[1] + dy,
+        fillets: [0, 0, 0, 0],
+      };
+      if (Math.hypot(a[0], a[1]) < 0.05) {
+        sk.relations.push({ type: "Coincident", a: ent.id, toOrigin: true });
+      }
+    } else if (curTool === "Circle") {
+      ent = {
+        id: nextEntId(sk),
+        kind: "circle",
+        cx: a[0],
+        cy: a[1],
+        r: Math.max(0.5, dist(a, b)),
+      };
+      if (Math.hypot(a[0], a[1]) < 0.05) {
+        sk.relations.push({ type: "Coincident", a: ent.id, toOrigin: true });
+      }
+    } else if (curTool === "Straight Slot") {
+      ent = {
+        id: nextEntId(sk),
+        kind: "slot",
+        x1: a[0],
+        y1: a[1],
+        x2: b[0],
+        y2: b[1],
+        r: 8,
+      };
+    } else if (curTool === "Polygon") {
+      ent = {
+        id: nextEntId(sk),
+        kind: "polygon",
+        points: curPts,
+      };
+    }
+    if (ent) {
+      sk.entities.push(ent);
+      sketchSel = [ent.id];
+    }
+  });
+  // STAY IN EDIT SKETCH MODE (just like authentic SolidWorks 2014!)
+  // User can immediately add holes, centerlines, Smart Dimensions, or click Extruded Boss/Base!
 }
 
 // ============================================================================
@@ -3206,7 +3722,15 @@ function act(n) {
       return;
     }
     if (points.length >= 2) finish();
-    else endSketch();
+    endSketch();
+    return;
+  }
+  if (n === "Select" && inSketchMode) {
+    tool = "";
+    points = [];
+    dimPick = null;
+    draw(lastSketchCursor);
+    ui();
     return;
   }
   if (n === "Cancel Sketch" || n === "Select") {
@@ -3285,13 +3809,20 @@ function act(n) {
 
   // Switch tabs within the active document's CommandManager
   const rSet = activeRibbons();
-  if (!isDrawingDoc() && n === "Sketch" && tab === "Sketch" && !tool) {
-    act("Rectangle");
+  if (!isDrawingDoc() && n === "Sketch" && tab === "Sketch") {
+    if (inSketchMode) {
+      endSketch();
+      return;
+    }
+    enterSketchMode(-1, "");
     return;
   }
   if (n in rSet) {
     if (propOpen) closePropertyManager();
-    if (!isDrawingDoc()) endSketch();
+    // Switching between Sketch & Features tabs while sketching keeps the active sketch open (just like SW 2014!)
+    if (!isDrawingDoc() && n !== "Sketch" && n !== "Features" && inSketchMode) {
+      endSketch();
+    }
     tab = n;
     ui();
     return;
@@ -3301,6 +3832,7 @@ function act(n) {
     if (isDrawingDoc()) ensureDrawing().showGrid = snap;
     ui();
     if (isDrawingDoc()) renderSheet2d();
+    else if (inSketchMode) draw(lastSketchCursor);
     else render();
     return;
   }
@@ -3440,36 +3972,159 @@ function act(n) {
     }
   }
 
-  if (
-    [
-      "Line",
-      "Centerline",
-      "Circle",
-      "Rectangle",
-      "Center Rectangle",
-      "Straight Slot",
-      "Polygon",
-    ].includes(n)
-  ) {
+  // Edit Sketch on any selected Sketch / Extrude / Revolve feature!
+  if (n === "Edit Sketch") {
+    if (sel >= 0 && doc.items[sel]?.type === "Sketch") {
+      enterSketchMode(sel, "");
+      return;
+    }
+    return notice("Select a Sketch, Boss-Extrude, or Revolve feature to Edit Sketch");
+  }
+
+  // Sketching & Parametric Detailing tools (stay inside persistent Edit Sketch Mode!)
+  const SKETCH_TOOLS = [
+    "Line",
+    "Centerline",
+    "Circle",
+    "Rectangle",
+    "Center Rectangle",
+    "Straight Slot",
+    "3 Point Arc",
+    "Polygon",
+    "Trim Entities",
+    "Sketch Fillet",
+  ];
+  if (SKETCH_TOOLS.includes(n) || (n === "Smart Dimension" && inSketchMode)) {
     if (propOpen) closePropertyManager();
-    tab = "Sketch";
-    tool = n;
-    points = [];
-    orbit.enabled = false;
-    fit(plane);
-    camera.position.sub(orbit.target);
-    orbit.target.set(0, 0, 0);
-    orbit.update();
-    canvas.style.opacity = ".32";
-    draft.style.display = "block";
-    draw();
-    ui();
-    render();
+    closeModifyDim();
+    if (!inSketchMode) {
+      const existing = sel >= 0 && line(doc.items[sel]) ? sel : -1;
+      enterSketchMode(existing, n);
+    } else {
+      tool = tool === n ? "" : n;
+      points = [];
+      dimPick = null;
+      draw(lastSketchCursor);
+      ui();
+    }
     return;
   }
 
-  if (tool) {
-    if (points.length >= 2) finish();
+  // Offset Entities inside active sketch
+  if (n === "Offset Entities") {
+    if (!inSketchMode || !activeSketch()?.entities?.length) {
+      return notice("Enter Sketch mode and draw a sketch contour first");
+    }
+    return openPropertyManager(
+      "Offset Entities",
+      [
+        {
+          title: "Parameters",
+          fields: {
+            distance: { label: "Offset Distance", value: 8, min: 0.5, max: 200, step: 1 },
+            reverse: { label: "Reverse (Inward)", type: "checkbox", value: false },
+            bi: { label: "Bi-directional", type: "checkbox", value: false },
+          },
+        },
+      ],
+      (v) =>
+        commitSketchMutation((sk) =>
+          offsetSketchEntity(
+            sk,
+            sketchSel[0] || sk.entities[0]?.id,
+            v.reverse ? -v.distance : v.distance,
+            v.bi,
+          ),
+        ),
+      { icon: "Offset Entities", info: "Offsets selected sketch contour inward or outward." },
+    );
+  }
+
+  // Mirror Entities inside active sketch (uses Centerline automatically if present!)
+  if (n === "Mirror Entities") {
+    if (!inSketchMode || !activeSketch()?.entities?.length) {
+      return notice("Enter Sketch mode and draw entities to mirror first");
+    }
+    const hasCl = activeSketch().entities.some((e) => e.kind === "centerline");
+    return openPropertyManager(
+      "Mirror",
+      [
+        {
+          title: "Mirror About",
+          fields: {
+            axis: {
+              label: "Mirror Axis",
+              options: hasCl
+                ? ["Sketch Centerline (Auto)", "Y Axis (Vertical)", "X Axis (Horizontal)"]
+                : ["Y Axis (Vertical)", "X Axis (Horizontal)"],
+              value: 0,
+            },
+          },
+        },
+      ],
+      (v) =>
+        commitSketchMutation((sk) => {
+          const ax = hasCl
+            ? [null, "Y", "X"][v.axis]
+            : ["Y", "X"][v.axis];
+          mirrorSketchEntities(sk, sketchSel, ax || "Y");
+        }),
+      {
+        icon: "Mirror Entities",
+        info: hasCl
+          ? "Centerline detected! Entities will mirror cleanly across your Centerline."
+          : "Mirrors selected sketch entities across the chosen axis.",
+      },
+    );
+  }
+
+  // Add Geometric Relations inside active sketch!
+  if (n === "Add Relation") {
+    if (!inSketchMode || !activeSketch()?.entities?.length) {
+      return notice("Enter Sketch mode and select 1 or 2 sketch entities (Shift+click)");
+    }
+    const sk = activeSketch();
+    const targetIds = sketchSel.length
+      ? sketchSel
+      : sk.entities.slice(-2).map((e) => e.id);
+    const relOptions =
+      targetIds.length >= 2
+        ? ["Equal", "Concentric", "Parallel", "Perpendicular", "Tangent", "Coincident"]
+        : ["Horizontal", "Vertical", "Coincident to Origin", "Fix"];
+    return openPropertyManager(
+      "Add Relations",
+      [
+        {
+          title: "Add Geometric Relation",
+          fields: {
+            rel: { label: "Relation Type", options: relOptions, value: 0 },
+          },
+        },
+      ],
+      (v) => {
+        const chosen = relOptions[v.rel];
+        commitSketchMutation((s) => {
+          if (chosen === "Coincident to Origin") {
+            s.relations.push({ type: "Coincident", a: targetIds[0], toOrigin: true });
+          } else {
+            s.relations.push({
+              type: chosen,
+              a: targetIds[0],
+              b: targetIds[1] || null,
+            });
+          }
+        });
+      },
+      {
+        icon: "Add Relation",
+        info: `Applying relation to ${targetIds.length} sketch ${targetIds.length > 1 ? "entities" : "entity"}. Shift+click in Select mode to pick 2 entities.`,
+      },
+    );
+  }
+
+  // Exiting sketch cleanly when invoking a 3D Feature command (Extrude / Revolve / Exit Sketch)
+  if (inSketchMode) {
+    if (points.length >= 2 && tool && tool !== "Smart Dimension") finish();
     endSketch();
   }
 
@@ -3861,16 +4516,106 @@ function act(n) {
       return;
     }
 
+    case "Swept Boss/Base":
+      return openPropertyManager(
+        "Sweep",
+        [
+          {
+            title: "Profile and Path (Circular Profile)",
+            fields: {
+              radius: { label: "Profile Radius", value: 9, min: 1, max: 60 },
+              span: { label: "Path Span (X)", value: 75, min: 10, max: 300 },
+              height: { label: "Path Rise (Y)", value: 55, min: 10, max: 300 },
+            },
+          },
+        ],
+        (v) =>
+          add({
+            type: "Sweep",
+            name: "Sweep" + (doc.items.length + 1),
+            radius: v.radius,
+            span: v.span,
+            height: v.height,
+          }),
+        {
+          icon: "Swept Boss/Base",
+          info: "Sweeps a circular profile smoothly along a 3D spline path.",
+        },
+      );
+
+    case "Lofted Boss/Base":
+      return openPropertyManager(
+        "Loft",
+        [
+          {
+            title: "Profiles",
+            fields: {
+              bottomKind: {
+                label: "Bottom Profile",
+                options: ["Square", "Circle"],
+                value: 0,
+              },
+              bottomSize: { label: "Bottom Size", value: 60, min: 5, max: 250 },
+              topKind: {
+                label: "Top Profile",
+                options: ["Circle", "Square"],
+                value: 0,
+              },
+              topSize: { label: "Top Size", value: 34, min: 5, max: 250 },
+              height: { label: "Loft Height", value: 55, min: 5, max: 300 },
+            },
+          },
+        ],
+        (v) =>
+          add({
+            type: "Loft",
+            name: "Loft" + (doc.items.length + 1),
+            bottomKind: ["Square", "Circle"][v.bottomKind],
+            bottomSize: v.bottomSize,
+            topKind: ["Circle", "Square"][v.topKind],
+            topSize: v.topSize,
+            height: v.height,
+          }),
+        {
+          icon: "Lofted Boss/Base",
+          info: "Creates a smooth transitional solid lofted between two cross-section profiles.",
+        },
+      );
+
     case "Hole Wizard": {
       if (!f || line(f)) return notice("Select a solid body for Hole Wizard");
       const box = bounds(f);
       const c = box.getCenter(new T.Vector3());
       const sz = size(f);
+      const ISO_SIZES = [
+        ["Custom", null, null, null],
+        ["M4 (Ø4.5 / CB Ø8)", 4.5, 8, 4.4],
+        ["M5 (Ø5.5 / CB Ø10)", 5.5, 10, 5.4],
+        ["M6 (Ø6.6 / CB Ø11)", 6.6, 11, 6.4],
+        ["M8 (Ø9.0 / CB Ø15)", 9.0, 15, 8.6],
+        ["M10 (Ø11.0 / CB Ø18)", 11.0, 18, 10.6],
+        ["M12 (Ø13.5 / CB Ø20)", 13.5, 20, 12.6],
+        ["M16 (Ø17.5 / CB Ø26)", 17.5, 26, 16.6],
+      ];
+      const previewMat = new T.MeshPhongMaterial({
+        color: 0xffc824,
+        transparent: true,
+        opacity: 0.6,
+        side: T.DoubleSide,
+      });
+      const resolveHoleDims = (v) => {
+        const preset = ISO_SIZES[v.isoSize] || ISO_SIZES[0];
+        return {
+          dia: preset[1] ?? v.diameter,
+          cbDia: preset[2] ?? v.cboreDia,
+          cbDepth: preset[3] ?? v.cboreDepth,
+        };
+      };
       return openPropertyManager(
         "Hole Specification",
         [
           {
-            title: "Hole Type",
+            title: "Hole Type & Standard (ANSI Metric)",
             fields: {
               holeType: {
                 label: "Type",
@@ -3882,13 +4627,18 @@ function act(n) {
                 ],
                 value: 0,
               },
+              isoSize: {
+                label: "Standard Size",
+                options: ISO_SIZES.map((s) => s[0]),
+                value: 0,
+              },
               diameter: { label: "Diameter", value: 10, min: 0.5 },
               cboreDia: { label: "Head Dia (CB/CS)", value: 16, min: 1 },
               cboreDepth: { label: "Head / Blind Depth", value: 6, min: 0.5 },
             },
           },
           {
-            title: "Position (Top Plane)",
+            title: "Positions",
             fields: {
               x: { label: "X Position", value: +c.x.toFixed(2) },
               z: { label: "Z Position", value: +c.z.toFixed(2) },
@@ -3897,9 +4647,10 @@ function act(n) {
         ],
         (v) =>
           change(() => {
+            const { dia, cbDia, cbDepth } = resolveHoleDims(v);
             f.ops ??= [];
             const isBlind = v.holeType === 3;
-            const h = isBlind ? Math.min(v.cboreDepth, sz.y) : sz.y + 4;
+            const h = isBlind ? Math.min(cbDepth, sz.y) : sz.y + 4;
             const yPos = isBlind ? box.max.y - h / 2 + 0.5 : c.y;
             f.ops.push({
               cut: true,
@@ -3908,7 +4659,7 @@ function act(n) {
                 name: ["Through Hole", "CBore Hole", "CSink Hole", "Blind Hole"][
                   v.holeType
                 ],
-                radius: v.diameter / 2,
+                radius: dia / 2,
                 height: h,
                 x: v.x,
                 y: yPos,
@@ -3916,32 +4667,30 @@ function act(n) {
               },
             });
             if (v.holeType === 1) {
-              // Counterbore head
               f.ops.push({
                 cut: true,
                 item: {
                   type: "Cylinder",
                   name: "Counterbore Head",
-                  radius: Math.max(v.cboreDia, v.diameter + 2) / 2,
-                  height: v.cboreDepth + 1,
+                  radius: Math.max(cbDia, dia + 2) / 2,
+                  height: cbDepth + 1,
                   x: v.x,
-                  y: box.max.y - v.cboreDepth / 2 + 0.5,
+                  y: box.max.y - cbDepth / 2 + 0.5,
                   z: v.z,
                 },
               });
             } else if (v.holeType === 2) {
-              // Countersink cone
               f.ops.push({
                 cut: true,
                 item: {
                   type: "Cylinder",
                   name: "Countersink Cone",
-                  radius: v.diameter / 2,
-                  radiusTop: Math.max(v.cboreDia, v.diameter + 2) / 2,
-                  radiusBottom: v.diameter / 2,
-                  height: v.cboreDepth,
+                  radius: dia / 2,
+                  radiusTop: Math.max(cbDia, dia + 2) / 2,
+                  radiusBottom: dia / 2,
+                  height: cbDepth,
                   x: v.x,
-                  y: box.max.y - v.cboreDepth / 2 + 0.4,
+                  y: box.max.y - cbDepth / 2 + 0.4,
                   z: v.z,
                 },
               });
@@ -3949,57 +4698,116 @@ function act(n) {
           }),
         {
           icon: "Hole Wizard",
-          info: "Creates Simple, Counterbore, Countersink, or Blind holes along Y.",
+          info: "Pick an ANSI Metric bolt size (M4–M16) or Custom dimensions. Live yellow preview shown in 3D.",
+          onPreview: (v) => {
+            previewGroup.traverse((o) => o.geometry?.dispose());
+            previewGroup.clear();
+            const { dia } = resolveHoleDims(v);
+            const cyl = new T.CylinderGeometry(dia / 2, dia / 2, sz.y + 8, 36);
+            cyl.translate(v.x, c.y, v.z);
+            previewGroup.add(new T.Mesh(cyl, previewMat));
+            render();
+          },
+          onCleanup: () => {
+            previewGroup.traverse((o) => o.geometry?.dispose());
+            previewGroup.clear();
+            previewMat.dispose();
+            render();
+          },
         },
       );
     }
 
+    case "Revolved Cut":
     case "Revolved Boss/Base": {
-      if (!f || !line(f) || !f.closed)
+      if (!f || !line(f))
         return notice("Select a closed sketch to revolve");
-      const left = Math.min(...f.points.map((p) => p[0])) - (f.radius || 0);
+      const isCut = n === "Revolved Cut";
+      if (isCut && !names.length) return notice("Revolved Cut requires a target solid body");
+      const bx = getSketchBoundsX(f);
+      const left = bx ? bx.minX : Math.min(...(f.points || [[0, 0]]).map((p) => p[0])) - (f.radius || 0);
+      const clAxis = getSketchCenterlineAxisX(f);
+      const defaultAxisX =
+        clAxis !== null && clAxis <= left ? clAxis : +(left - 10).toFixed(2);
+      const previewMat = new T.MeshPhongMaterial({
+        color: 0xffc824,
+        transparent: true,
+        opacity: 0.56,
+        side: T.DoubleSide,
+      });
+      fit("Isometric");
+
       return openPropertyManager(
-        "Revolve",
+        isCut ? "Cut-Revolve" : "Revolve",
         [
           {
-            title: "Axis & Direction 1",
+            title: "Axis of Revolution & Direction 1",
             fields: {
-              axisX: { label: "Axis of Revolution (X)", value: +(left - 10).toFixed(2) },
+              axisX: { label: "Axis of Revolution (X)", value: +defaultAxisX.toFixed(2) },
               angle: { label: "Revolution Angle (°)", value: 360, min: 10, max: 360 },
+              ...(isCut ? { target: { label: "Target Body", options: names, value: 0 } } : {}),
             },
           },
         ],
         (v) => {
-          if (v.axisX > left)
-            return notice("Choose an axis at or left of the sketch");
-          change(
-            () =>
-              Object.assign(f, {
-                revolve: true,
-                axisX: v.axisX,
-                angle: v.angle,
-                sketchName: f.name,
-                name: "Revolve" + (sel + 1),
-              }),
-            true,
-          );
+          if (v.axisX > left + 0.01)
+            return notice("Choose an axis at or left of the sketch profile");
+          if (isCut) {
+            combine(others[v.target], sel, true, {
+              ...f,
+              revolve: true,
+              axisX: v.axisX,
+              angle: v.angle,
+              name: "Cut-Revolve" + (sel + 1),
+            });
+          } else {
+            change(
+              () =>
+                Object.assign(f, {
+                  revolve: true,
+                  axisX: v.axisX,
+                  angle: v.angle,
+                  sketchName: f.name,
+                  name: "Revolve" + (sel + 1),
+                }),
+              true,
+            );
+          }
           tab = "Features";
           ui();
           fit("Isometric");
         },
         {
-          icon: "Revolved Boss/Base",
-          info: `Revolve closed contour around vertical axis (Max X = ${left.toFixed(1)} mm).`,
+          icon: n,
+          info:
+            clAxis !== null
+              ? `Centerline auto-detected at X = ${clAxis.toFixed(1)} mm. Max axis X = ${left.toFixed(1)} mm.`
+              : `Revolve closed contour around vertical axis (Max X = ${left.toFixed(1)} mm).`,
+          onPreview: (v) => {
+            previewGroup.traverse((o) => o.geometry?.dispose());
+            previewGroup.clear();
+            if (v.axisX <= left + 0.01 && v.angle >= 5) {
+              const g = geometry({ ...f, revolve: true, axisX: v.axisX, angle: v.angle });
+              previewGroup.add(new T.Mesh(g, previewMat));
+            }
+            render();
+          },
+          onCleanup: () => {
+            previewGroup.traverse((o) => o.geometry?.dispose());
+            previewGroup.clear();
+            previewMat.dispose();
+            render();
+          },
         },
       );
     }
 
     case "Extruded Cut":
     case "Extruded Boss/Base": {
-      if (!f || !line(f) || !f.closed) {
+      if (!f || !line(f)) {
         act("Rectangle");
         return notice(
-          "Draw a closed sketch contour, then select Extruded Boss/Base or Extruded Cut",
+          "Draw a sketch contour, then select Extruded Boss/Base or Extruded Cut",
         );
       }
       const cut = n === "Extruded Cut";
@@ -4034,6 +4842,14 @@ function act(n) {
             ...(cut ? { target: { label: "Target Body", options: names, value: 0 } } : {}),
           },
         },
+        {
+          title: "Direction 2 & Thin Feature",
+          fields: {
+            depth2: { label: "Direction 2 Depth (D2)", value: 0, min: 0 },
+            thin: { label: "Thin Feature", type: "checkbox", value: !f.closed },
+            thinWall: { label: "Wall Thickness (T1)", value: 3, min: 0.5, max: 50 },
+          },
+        },
       ];
 
       return openPropertyManager(
@@ -4046,7 +4862,10 @@ function act(n) {
             combine(others[v.target], sel, true, {
               ...f,
               depth: depthVal,
+              depth2: v.depth2,
               draft: v.draft,
+              thin: v.thin,
+              thinWall: v.thinWall,
               endCondition: endCond,
               reverse: v.reverse,
               [axisKey]: v.offset,
@@ -4056,7 +4875,10 @@ function act(n) {
             change(() => {
               f.sketchName = f.name;
               f.depth = depthVal;
+              f.depth2 = v.depth2;
               f.draft = v.draft;
+              f.thin = v.thin;
+              f.thinWall = v.thinWall;
               f.endCondition = endCond;
               f.reverse = v.reverse;
               f[axisKey] = v.offset;
@@ -4078,7 +4900,10 @@ function act(n) {
               const g = geometry({
                 ...f,
                 depth: depthVal,
+                depth2: v.depth2,
                 draft: v.draft,
+                thin: v.thin,
+                thinWall: v.thinWall,
                 endCondition: endCond,
                 reverse: v.reverse,
                 [axisKey]: v.offset,
@@ -4641,6 +5466,7 @@ window.onkeydown = (e) => {
   }
   if (e.key === "Escape") {
     startupPicker.hidden = true;
+    closeModifyDim();
     closePopups();
     viewSelector.hidden = true;
     if (propOpen) closePropertyManager();
@@ -4656,10 +5482,35 @@ window.onkeydown = (e) => {
       }
       return;
     }
-    endSketch();
+    if (inSketchMode) {
+      if (points.length || dimPick || tool) {
+        points = [];
+        dimPick = null;
+        tool = "";
+        draw(lastSketchCursor);
+        ui();
+        return;
+      }
+      endSketch();
+      return;
+    }
     zoomAreaActive = false;
     sel = -1;
     rebuild();
+    return;
+  }
+  if (e.key === "Delete" && inSketchMode && sketchSel.length && activeSketch()) {
+    e.preventDefault();
+    commitSketchMutation((sk) => {
+      sk.entities = sk.entities.filter((x) => !sketchSel.includes(x.id));
+      sk.dimensions = sk.dimensions.filter(
+        (d) => !sketchSel.includes(d.entityId) && !sketchSel.includes(d.entityB),
+      );
+      sk.relations = sk.relations.filter(
+        (r) => !sketchSel.includes(r.a) && !sketchSel.includes(r.b),
+      );
+      sketchSel = [];
+    });
     return;
   }
   if (e.key === "Enter" && isDrawingDoc() && drwTool) {

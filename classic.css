@@ -1571,6 +1571,123 @@ dialog#sheet {
   border-color: #cc9430;
 }
 
+/* --- Iconic SolidWorks 2014 Floating "Modify" Smart Dimension Box --- */
+#modify-dim {
+  position: fixed;
+  z-index: 48;
+  width: 242px;
+  background: linear-gradient(180deg, #f8fafd 0%, #e4ebf4 100%);
+  border: 1px solid #6b819e;
+  border-radius: 3px;
+  box-shadow: 0 6px 22px rgba(16, 32, 56, 0.36);
+  overflow: hidden;
+  user-select: text;
+}
+
+.md-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 7px;
+  background: linear-gradient(180deg, #ffffff 0%, #cad9ec 100%);
+  border-bottom: 1px solid #93aac7;
+  font-size: 11px;
+  font-weight: bold;
+  color: #163257;
+}
+
+.md-head small {
+  font-weight: normal;
+  color: #466080;
+  font-size: 10px;
+}
+
+.md-body {
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.md-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+#md-input {
+  flex: 1;
+  height: 24px;
+  padding: 2px 6px;
+  border: 1px solid #5985bd;
+  background: #ffffff;
+  font: bold 12px Tahoma, Arial, sans-serif;
+  color: #10243d;
+  outline: none;
+}
+
+#md-input:focus {
+  box-shadow: 0 0 0 1px #7bb0f0;
+}
+
+.md-btns {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.md-btns button {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid #96a8c0;
+  background: linear-gradient(180deg, #ffffff, #dce5f2);
+  font-size: 13px;
+  font-weight: bold;
+}
+
+.md-btns button.md-ok {
+  color: #127d29;
+  border-color: #5ea66d;
+  background: linear-gradient(180deg, #f3fcf5, #cdeed4);
+}
+
+.md-btns button.md-cancel {
+  color: #b81d18;
+  border-color: #c97775;
+  background: linear-gradient(180deg, #fff5f5, #f5d3d2);
+}
+
+.md-wheel {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  color: #445870;
+}
+
+.md-wheel input[type="range"] {
+  flex: 1;
+  height: 14px;
+  accent-color: #2c6eb8;
+}
+
+.md-hint {
+  font-size: 10px;
+  color: #536880;
+}
+
+/* Sketch Fully Defined / Under Defined Status Badge */
+#status.fully-defined {
+  color: #116b25;
+  font-weight: bold;
+}
+
+#status.under-defined {
+  color: #165bc2;
+  font-weight: bold;
+}
+
 @media (max-width: 1020px) {
   #search-wrap {
     display: none;

@@ -1,5 +1,11 @@
 import * as T from "three";
 import { Brush, Evaluator, SUBTRACTION, ADDITION } from "three-bvh-csg";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import {
+  ensureSketchEntities,
+  extractSketchShapes,
+  extractThinFeatureShapes,
+} from "./sketcher";
 
 const tau = Math.PI * 2;
 
@@ -412,43 +418,179 @@ function shape(f) {
         .translate(0, 0, -(h || 9) / 2)
         .rotateX(-tau / 4);
     }
+    case "Sweep": {
+      const pathPts =
+        f.pathPoints?.length >= 2
+          ? f.pathPoints.map((p) => new T.Vector3(p[0], p[1], p[2] || 0))
+          : [
+              new T.Vector3(0, 0, 0),
+              new T.Vector3(0, f.height * 0.45 || 25, 0),
+              new T.Vector3(f.span * 0.5 || 35, f.height * 0.85 || 48, 0),
+              new T.Vector3(f.span || 70, f.height || 55, 0),
+            ];
+      const curve = new T.CatmullRomCurve3(pathPts);
+      return new T.TubeGeometry(curve, 64, f.radius || 8, 32, false);
+    }
+    case "Loft": {
+      const hLoft = f.height || 50;
+      const segs = 64;
+      const sampleProfile = (kind, rVal, wVal, yVal) => {
+        const pts = [];
+        for (let i = 0; i <= segs; i++) {
+          const t = i / segs;
+          if (kind === "Square") {
+            const perim = t * 4;
+            const half = wVal / 2;
+            let px = 0,
+              pz = 0;
+            if (perim < 1) {
+              px = -half + perim * wVal;
+              pz = -half;
+            } else if (perim < 2) {
+              px = half;
+              pz = -half + (perim - 1) * wVal;
+            } else if (perim < 3) {
+              px = half - (perim - 2) * wVal;
+              pz = half;
+            } else {
+              px = -half;
+              pz = half - (perim - 3) * wVal;
+            }
+            pts.push([px, yVal, pz]);
+          } else {
+            const ang = t * tau - Math.PI * 0.75;
+            pts.push([Math.cos(ang) * rVal, yVal, Math.sin(ang) * rVal]);
+          }
+        }
+        return pts;
+      };
+      const pBot = sampleProfile(
+        f.bottomKind || "Square",
+        f.bottomSize / 2 || 28,
+        f.bottomSize || 56,
+        0,
+      );
+      const pTop = sampleProfile(
+        f.topKind || "Circle",
+        f.topSize / 2 || 18,
+        f.topSize || 36,
+        hLoft,
+      );
+      const rings = 24;
+      const positions = [];
+      const indices = [];
+      for (let rIdx = 0; rIdx <= rings; rIdx++) {
+        const u = rIdx / rings;
+        // Smoothstep blend for organic SolidWorks Loft curvature
+        const k = u * u * (3 - 2 * u);
+        for (let i = 0; i <= segs; i++) {
+          positions.push(
+            pBot[i][0] * (1 - k) + pTop[i][0] * k,
+            pBot[i][1] * (1 - u) + pTop[i][1] * u,
+            pBot[i][2] * (1 - k) + pTop[i][2] * k,
+          );
+        }
+      }
+      const stride = segs + 1;
+      for (let rIdx = 0; rIdx < rings; rIdx++) {
+        for (let i = 0; i < segs; i++) {
+          const a = rIdx * stride + i;
+          const b = a + 1;
+          const c = (rIdx + 1) * stride + i;
+          const dIdx = c + 1;
+          indices.push(a, c, b, b, c, dIdx);
+        }
+      }
+      // Bottom and Top caps
+      const botCenterIdx = positions.length / 3;
+      positions.push(0, 0, 0);
+      const topCenterIdx = positions.length / 3;
+      positions.push(0, hLoft, 0);
+      for (let i = 0; i < segs; i++) {
+        indices.push(botCenterIdx, i, i + 1);
+        const ti = rings * stride + i;
+        indices.push(topCenterIdx, ti + 1, ti);
+      }
+      const g = new T.BufferGeometry();
+      g.setAttribute("position", new T.Float32BufferAttribute(positions, 3));
+      g.setIndex(indices);
+      g.computeVertexNormals();
+      return g;
+    }
     case "Sketch": {
-      const pts = f.points.map((p) => new T.Vector3(...p, 0));
-      if (f.kind === "Circle") s.absarc(pts[0].x, pts[0].y, r, 0, tau);
-      else if (f.kind === "Straight Slot" && f.points.length >= 2)
-        s = makeSlotShape(f.points[0], f.points[1], r || 8);
-      else s.setFromPoints(pts);
+      ensureSketchEntities(f);
+      const shapes = f.thin
+        ? extractThinFeatureShapes(f, f.thinWall || 3)
+        : extractSketchShapes(f);
 
       if (f.revolve) {
-        const profile = s
+        const mainShape = shapes[0];
+        if (!mainShape) return new T.BufferGeometry();
+        const profile = mainShape
           .getPoints(48)
           .map((p) => new T.Vector2(Math.max(0.01, p.x - f.axisX), p.y));
         if (T.ShapeUtils.isClockWise(profile)) profile.reverse();
         profile.push(profile[0].clone());
-        const angleRad = (T.MathUtils.clamp(f.angle || 360, 5, 360) * tau) / 360;
+        const angleRad =
+          (T.MathUtils.clamp(f.angle || 360, 5, 360) * tau) / 360;
         return new T.LatheGeometry(profile, 72, 0, angleRad).translate(
           f.axisX,
           0,
           0,
         );
       }
+
       if (!d) {
-        if (f.kind === "Circle" || f.kind === "Straight Slot")
-          return new T.BufferGeometry().setFromPoints(s.getPoints(72));
+        // Un-extruded 3D sketch preview wire
+        const allPts = [];
+        for (const sh of shapes) {
+          const loop = sh.getPoints(48);
+          for (let i = 0; i < loop.length; i++) {
+            allPts.push(new T.Vector3(loop[i].x, loop[i].y, 0));
+          }
+          for (const hp of sh.holes) {
+            const hl = hp.getPoints(36);
+            for (const p of hl) allPts.push(new T.Vector3(p.x, p.y, 0));
+          }
+        }
+        if (!allPts.length && f.entities?.length) {
+          for (const e of f.entities) {
+            if (e.kind === "line" || e.kind === "centerline") {
+              allPts.push(
+                new T.Vector3(e.x1, e.y1, 0),
+                new T.Vector3(e.x2, e.y2, 0),
+              );
+            }
+          }
+        }
         return new T.BufferGeometry().setFromPoints(
-          f.closed ? [...pts, pts[0]] : pts,
+          allPts.length ? allPts : [new T.Vector3(0, 0, 0)],
         );
       }
-      let g = extrudeShape(
-        s,
-        d,
-        f.fillet || 0,
-        f.chamfer || 0,
-        f.draft || 0,
+
+      const d2 = f.depth2 > 0 ? f.depth2 : 0;
+      const totalDepth = d + d2;
+      const geoms = shapes.map((sh) => {
+        const g = extrudeShape(
+          sh,
+          totalDepth,
+          f.fillet || 0,
+          f.chamfer || 0,
+          f.draft || 0,
+        );
+        if (f.endCondition === "Mid Plane") g.translate(0, 0, -totalDepth / 2);
+        else if (f.reverse) g.translate(0, 0, -d);
+        else if (d2 > 0) g.translate(0, 0, -d2);
+        return g;
+      });
+      if (!geoms.length) return new T.BoxGeometry(1, 1, 1);
+      if (geoms.length === 1) return geoms[0];
+      const merged = mergeGeometries(
+        geoms.map((g) => (g.index ? g.toNonIndexed() : g)),
+        false,
       );
-      if (f.endCondition === "Mid Plane") g.translate(0, 0, -d / 2);
-      else if (f.reverse) g.translate(0, 0, -d);
-      return g;
+      geoms.forEach((g) => g.dispose());
+      return merged;
     }
   }
 }

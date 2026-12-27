@@ -623,6 +623,41 @@ const ICONS = {
     <circle cx="19" cy="22" r="3" fill="none" stroke="#42546b" stroke-width="1.4"/>
     <path d="M11.5,11.5 L17,20 M16,12 L11,19" stroke="#42546b" stroke-width="1.4"/>
   `,
+  "Sketch Fillet": `
+    <path d="M5,25 V14 Q5,6 13,6 H25" fill="none" stroke="#165bc2" stroke-width="2.2"/>
+    <path d="M5,14 V6 H13" fill="none" stroke="#9ab4d6" stroke-width="1.2" stroke-dasharray="2 1.5"/>
+    <circle cx="13" cy="14" r="2.2" fill="#f58b1f" stroke="#7a3e00" stroke-width=".8"/>
+  `,
+  "Offset Entities": `
+    <rect x="4" y="9" width="16" height="14" fill="none" stroke="#165bc2" stroke-width="1.8"/>
+    <rect x="9" y="5" width="16" height="14" fill="none" stroke="#d97706" stroke-width="1.8"/>
+    <path d="M20,16 L25,11" stroke="#198334" stroke-width="1.8"/>
+  `,
+  "Mirror Entities": `
+    <polygon points="4,24 11,8 11,24" fill="#d8ecff" stroke="#165bc2" stroke-width="1.5"/>
+    <polygon points="26,24 19,8 19,24" fill="#ffe89e" stroke="#b87e1b" stroke-width="1.5"/>
+    <line x1="15" y1="3" x2="15" y2="27" stroke="#165bc2" stroke-width="1.6" stroke-dasharray="4 2 1.2 2"/>
+  `,
+  "Add Relation": `
+    <rect x="4" y="4" width="13" height="13" rx="2" fill="#2ea84a" stroke="#145c25" stroke-width="1.1"/>
+    <text x="10.5" y="13.5" text-anchor="middle" font-family="Tahoma, Arial" font-weight="bold" font-size="10" fill="#ffffff">⊥</text>
+    <rect x="13" y="13" width="13" height="13" rx="2" fill="#2ea84a" stroke="#145c25" stroke-width="1.1"/>
+    <text x="19.5" y="22.5" text-anchor="middle" font-family="Tahoma, Arial" font-weight="bold" font-size="10" fill="#ffffff">=</text>
+  `,
+  "Swept Boss/Base": `
+    <path d="M5,24 C5,12 15,16 25,6" fill="none" stroke="#165bc2" stroke-width="1.5" stroke-dasharray="2.5 1.5"/>
+    <path d="M3,22 C4,10 15,12 22,4 L27,9 C19,17 9,17 8,26 Z" fill="url(#sw-gold)" stroke="#755217" stroke-width="1"/>
+    <ellipse cx="24.5" cy="6.5" rx="3.8" ry="2.2" transform="rotate(45 24.5 6.5)" fill="url(#sw-gold-top)" stroke="#755217" stroke-width=".9"/>
+  `,
+  "Lofted Boss/Base": `
+    <polygon points="4,24 14,27 26,22 16,19" fill="#d8ecff" stroke="#165bc2" stroke-width="1.2"/>
+    <path d="M4,24 C6,15 9,11 10,7 L22,7 C23,12 25,16 26,22 L14,27 Z" fill="url(#sw-gold)" stroke="#755217" stroke-width="1"/>
+    <ellipse cx="16" cy="7" rx="6" ry="2.8" fill="url(#sw-gold-top)" stroke="#165bc2" stroke-width="1.1"/>
+  `,
+  "Edit Sketch": `
+    <rect x="4" y="8" width="15" height="15" fill="#e6f2ff" stroke="#165bc2" stroke-width="1.6"/>
+    <path d="M14,16 L24,6 L27,9 L17,19 L13,20 Z" fill="url(#sw-gold)" stroke="#755217" stroke-width="1"/>
+  `,
 };
 
 export function swIcon(name, fallback) {
