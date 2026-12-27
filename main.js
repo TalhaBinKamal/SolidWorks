@@ -1,3 +1,11 @@
+import { profileFrame, throughDepth, createHandle } from "./extrusion";
+import {
+  facePatch,
+  supportFromHit,
+  faceOverlay,
+  faceSnaps,
+  profileFromLoop,
+} from "./faces";
 import "./style.css";
 import "./classic.css";
 import * as T from "three";
@@ -28,6 +36,8 @@ import {
   nextEntId,
   parseDimensionExpr,
   ensureSketchEntities,
+  extractSketchShapes,
+  extractThinFeatureShapes,
   solveSketch,
   applySketchFillet,
   offsetSketchEntity,
@@ -83,7 +93,8 @@ const fallbackPic = (n) =>
     .join("") +
   "</svg>";
 
-const ico = (name) => swIcon(name, fallbackPic);
+const ico = (name) =>
+  swIcon(name === "Face Sketch" ? "Sketch" : name, fallbackPic);
 
 const UNITS = {
   MMGS: { label: "MMGS", len: "mm", factor: 1, mass: "g", massFactor: 1 },
@@ -193,7 +204,12 @@ let drwDragging = null;
 
 const isDrawingDoc = () => doc.docType === "Drawing";
 const ensureDrawing = () => (doc.drawing ??= createDefaultDrawing("A3 (ISO)"));
-const activeSketch = () => (activeSketchIdx >= 0 ? doc.items[activeSketchIdx] : null);
+const activeSketch = () => {
+  const parent = doc.items[activeSketchIdx];
+  return sketchStart?.opIndex >= 0
+    ? parent?.ops?.[sketchStart.opIndex]?.item
+    : parent;
+};
 const item = () => doc.items[sel];
 const line = (f) => f && f.type === "Sketch" && !f.depth && !f.revolve;
 const activeUnit = () => UNITS[doc.units] || UNITS.MMGS;
@@ -223,11 +239,12 @@ renderer.localClippingEnabled = true;
 
 const orbit = new OrbitControls(camera, canvas);
 orbit.mouseButtons = {
-  LEFT: T.MOUSE.ROTATE,
+  LEFT: null,
   MIDDLE: T.MOUSE.ROTATE,
-  RIGHT: T.MOUSE.PAN,
+  RIGHT: null,
 };
 orbit.enableDamping = false;
+orbit.zoomToCursor = true;
 
 const model = new T.Group();
 const helpers = new T.Group();
@@ -247,7 +264,8 @@ keyLight.shadow.camera.left = -260;
 keyLight.shadow.camera.right = 260;
 keyLight.shadow.camera.top = 260;
 keyLight.shadow.camera.bottom = -260;
-keyLight.shadow.bias = -0.0005;
+keyLight.shadow.bias = -0.0006;
+keyLight.shadow.normalBias = 0.22;
 
 const fillLight = new T.DirectionalLight(0xeef5ff, 0.95);
 fillLight.position.set(180, 110, -140);
@@ -304,6 +322,7 @@ function pushViewHistory() {
 
 function render() {
   renderer.render(scene, camera);
+  depthHandle?.render();
   renderTriad();
   $("#viewname").textContent = tool
     ? `${plane} Plane  |  ${snap ? "5 mm Snap" : "Free"}`
@@ -354,6 +373,8 @@ $("#axis").addEventListener("click", (e) => {
 orbit.addEventListener("change", render);
 orbit.addEventListener("start", () => {
   pushViewHistory();
+  faceBar.hidden = true;
+  clearHover();
   view = "Custom";
 });
 
@@ -370,6 +391,17 @@ const VIEW_VECTORS = {
 };
 
 function fit(name) {
+  if (inSketchMode) {
+    panX = panY = 0;
+    scale = sketchSupport
+      ? Math.min(
+          (0.68 * area.clientWidth) / sketchSupport.size[0],
+          (0.68 * area.clientHeight) / sketchSupport.size[1],
+        )
+      : 4;
+    draw();
+    return;
+  }
   if (name) pushViewHistory();
   const [w, h] = dims();
   const box = new T.Box3().setFromObject(model);
@@ -420,7 +452,7 @@ function resize() {
   });
   camera.updateProjectionMatrix();
   if (isDrawingDoc()) fitSheet2d();
-  else if (tool) draw();
+  else if (inSketchMode) draw();
   else render();
 }
 
@@ -438,7 +470,7 @@ function rebuildHelpers() {
 
   // Reference Planes (Front, Top, Right + Custom Planes)
   const addPlaneVisual = (name, rotX, rotY, offset, highlight) => {
-    if (!showPlanes && hoverPlane !== name) return;
+    if (!showPlanes && !pickingPlane && hoverPlane !== name) return;
     const g = new T.PlaneGeometry(sizeVal, sizeVal * 0.78);
     const fill = new T.Mesh(
       g,
@@ -457,6 +489,7 @@ function rebuildHelpers() {
       }),
     );
     const grp = new T.Group();
+    fill.userData.plane = name;
     grp.add(fill, edges);
     grp.rotation.set(rotX, rotY, 0);
     if (offset) grp.translateZ(offset);
@@ -555,6 +588,7 @@ function updateSectionClipPlane() {
 }
 
 function rebuild() {
+  clearFace();
   model.traverse((o) => {
     o.geometry?.dispose();
     o.material?.dispose();
@@ -599,14 +633,11 @@ function rebuild() {
       if (zebraMode) {
         mat = createZebraMaterial(clipPlanes);
       } else {
-        const baseColor = isSel
-          ? "#5ca8f8"
-          : isHLR || isHLV
-            ? "#f8fafd"
-            : f.color || docMat.color;
+        const baseColor = isHLR || isHLV ? "#f8fafd" : f.color || docMat.color;
         mat = new T.MeshPhongMaterial({
-          color: baseColor,
-          specular: isHLR || isHLV ? 0x000000 : realView ? docMat.specular : 0x333a44,
+          color: isSel ? "#5ca8f8" : baseColor,
+          specular:
+            isHLR || isHLV ? 0x000000 : realView ? docMat.specular : 0x333a44,
           shininess: isHLR || isHLV ? 0 : realView ? docMat.shininess : 22,
           side: T.DoubleSide,
           wireframe: isWire,
@@ -648,6 +679,11 @@ function rebuild() {
       solidOffsets.push([c, c.clone().add(shift)]);
     }
 
+    obj.userData.baseColor = line(f)
+      ? 0x165bc2
+      : isHLR || isHLV
+        ? "#f8fafd"
+        : f.color || docMat.color;
     obj.userData.id = i;
     model.add(obj);
   });
@@ -723,7 +759,7 @@ const ribbons = {
   Features:
     "Extruded Boss/Base,Revolved Boss/Base,Swept Boss/Base,Lofted Boss/Base,|,Extruded Cut,Hole Wizard,Revolved Cut,|,Fillet,Chamfer,Shell,|,Linear Pattern,Circular Pattern,Mirror,|,Reference Plane,|,Block,Cylinder,Sphere,|,Combine,Subtract,Move/Copy,Edit Feature,Edit Sketch",
   Sketch:
-    "Sketch,Smart Dimension,|,Line,Centerline,Rectangle,Center Rectangle,Straight Slot,Circle,3 Point Arc,Polygon,|,Sketch Fillet,Trim Entities,Offset Entities,Mirror Entities,|,Add Relation,Grid Snap,|,Extruded Boss/Base,Extruded Cut,Exit Sketch",
+    "Sketch,Smart Dimension,|,Line,Centerline,Rectangle,Center Rectangle,Straight Slot,Circle,3 Point Arc,Polygon,|,Sketch Fillet,Trim Entities,Convert Entities:Copy,Offset Entities,Mirror Entities,|,Add Relation,Grid Snap,|,Extruded Boss/Base,Extruded Cut,Exit Sketch",
   Evaluate:
     "Measure,Mass Properties,|,Zebra Stripes,Section View,|,Zoom to Fit,Wireframe,Edges,|,Export STL",
   DimXpert: "Smart Dimension,Measure,Mass Properties,|,Make Drawing",
@@ -1078,11 +1114,13 @@ function ui() {
   }
   $("#unit-btn").textContent = activeUnit().label + " ▴";
 
-  if (!inSketchMode && !tool && !inDrw) {
+  if (propOpen) {
+    notice("Adjust the parameters · Green check to accept · Esc to cancel");
+  } else if (!inSketchMode && !tool && !inDrw) {
     notice(
       item()
         ? `${item().name} selected · Double-click to edit · Right-click for Edit Sketch · Space for View Selector`
-        : "SOLIDWORKS 2014 Ready · Drag to rotate · Right-drag to pan · Space for View Selector · S for Shortcut Bar",
+        : "Click a face to select · Middle-drag to rotate · Ctrl + middle-drag to pan · Space for views · S for shortcuts",
     );
   } else if (inDrw && !drwTool) {
     notice(
@@ -1232,7 +1270,13 @@ function tree() {
     for (const pName of ["Front", "Top", "Right"]) {
       html += makeRow(pName + " Plane", "Plane", pName, {
         indent: 1,
-        cls: tool && plane === pName && !planeOffset ? "active" : "",
+        cls:
+          (selectedPlane || inSketchMode) &&
+          plane === pName &&
+          !planeOffset &&
+          !sketchSupport
+            ? "active"
+            : "",
         hoverP: pName,
       });
     }
@@ -1267,15 +1311,29 @@ function tree() {
       );
       if (hasKids && kidsOpen) {
         if (f.sketchName) {
-          html += makeRow(f.sketchName, "SketchNode", "id" + i, { indent: 2 });
+          html += makeRow(
+            f.sketchName,
+            "SketchNode",
+            f.type === "Sketch" ? "profile:" + i + ":-1" : "preset:" + i,
+            { indent: 2 },
+          );
         }
         (f.ops || []).forEach((op, oi) => {
+          const editable =
+            op.item.type === "Sketch" && op.item.depth && !op.item.revolve;
           html += makeRow(
             op.item.name || (op.cut ? "Cut-Extrude" : "Combine") + (oi + 1),
             op.cut ? "Extruded Cut" : "Combine",
-            "id" + i,
+            editable ? "operation:" + i + ":" + oi : "id" + i,
             { indent: 2 },
           );
+          if (editable)
+            html += makeRow(
+              op.item.sketchName || "Sketch",
+              "SketchNode",
+              "profile:" + i + ":" + oi,
+              { indent: 3 },
+            );
         });
       }
     });
@@ -1894,10 +1952,27 @@ function showContextMenu(e, itemIdx = -1) {
   const el = document.createElement("div");
   el.id = "ctx-menu";
   const quickRow = item()
-    ? ["Edit Feature", "Edit Sketch", "Hide/Show", "Appearance", "Delete"]
+    ? selectedFace?.support
+      ? [
+          "Face Sketch",
+          "NormalTo",
+          "Extruded Boss/Base",
+          "Extruded Cut",
+          "Edit Feature",
+        ]
+      : ["Edit Feature", "Edit Sketch", "Hide/Show", "Appearance", "Delete"]
     : ["Sketch", "Isometric", "Zoom to Fit", "Section View", "Measure"];
   const listRows = item()
     ? [
+        ...(selectedFace?.support
+          ? [
+              "Face Sketch",
+              "NormalTo",
+              "Extruded Boss/Base",
+              "Extruded Cut",
+              "|",
+            ]
+          : []),
         "Edit Feature",
         "Edit Sketch",
         "Smart Dimension",
@@ -1947,6 +2022,9 @@ $("#tree").addEventListener("contextmenu", (e) => {
 // DOCKED PROPERTYMANAGER (NON-MODAL) & MODAL DIALOGS
 // ============================================================================
 function closePropertyManager() {
+  propForm.oninput = null;
+  propForm.onchange = null;
+  propForm.onsubmit = null;
   if (propCleanup) {
     propCleanup();
     propCleanup = null;
@@ -2016,9 +2094,18 @@ function openPropertyManager(title, groups, cb, opts = {}) {
     return out;
   };
 
+  for (const header of propForm.querySelectorAll(".pm-group-title")) {
+    header.style.cursor = "pointer";
+    header.onclick = () => {
+      const content = header.nextElementSibling;
+      content.hidden = !content.hidden;
+      header.lastElementChild.textContent = content.hidden ? "»" : "«";
+    };
+  }
   propForm.querySelector(".pm-cancel").onclick = () => closePropertyManager();
   propForm.onsubmit = (e) => {
     e.preventDefault();
+    if (propForm.querySelector(".pm-ok").disabled) return;
     const vals = readValues();
     closePropertyManager();
     cb(vals);
@@ -2027,7 +2114,7 @@ function openPropertyManager(title, groups, cb, opts = {}) {
   if (opts.onPreview) {
     const runPreview = () => opts.onPreview(readValues());
     propForm.oninput = runPreview;
-    propForm.onchange = runPreview;
+    propForm.onchange = null;
     runPreview();
   }
   propCleanup = opts.onCleanup || null;
@@ -2070,18 +2157,31 @@ function closeModifyDim() {
   modifyDimEl.innerHTML = "";
 }
 
+function nextFeatureName(prefix) {
+  const names = new Set();
+  function collect(f) {
+    names.add(f.name);
+    names.add(f.sketchName);
+    for (const op of f.ops || []) collect(op.item);
+  }
+  doc.items.forEach(collect);
+  let i = 1;
+  while (names.has(prefix + i)) i++;
+  return prefix + i;
+}
 function getOrCreateActiveSketch() {
   if (activeSketchIdx >= 0 && doc.items[activeSketchIdx]) {
-    const sk = doc.items[activeSketchIdx];
+    const sk = activeSketch();
     ensureSketchEntities(sk);
     return sk;
   }
   const sk = {
     type: "Sketch",
-    name: "Sketch" + (doc.items.length + 1),
+    name: nextFeatureName("Sketch"),
     kind: "Rectangle",
     plane,
     planeOffset,
+    support: sketchSupport || undefined,
     closed: false,
     points: [],
     entities: [],
@@ -2094,85 +2194,168 @@ function getOrCreateActiveSketch() {
   return sk;
 }
 
-function enterSketchMode(existingIdx = -1, initialTool = "") {
+function enterSketchMode(existingIdx = -1, initialTool = "", opIndex = -1) {
+  if (inSketchMode) return;
   if (propOpen) closePropertyManager();
   closeModifyDim();
+  sketchStart = {
+    doc: JSON.stringify(doc),
+    sel,
+    existingIdx,
+    opIndex,
+    undo: [],
+    redo: [],
+    rollbackIdx,
+  };
   tab = "Sketch";
   inSketchMode = true;
   sketchSel = [];
   points = [];
-  dimPick = null;
-  sketchDrag = null;
-
-  if (existingIdx >= 0 && doc.items[existingIdx]?.type === "Sketch") {
-    activeSketchIdx = existingIdx;
+  dimPick = sketchDrag = lastSnap = null;
+  panX = panY = 0;
+  activeSketchIdx = existingIdx;
+  if (existingIdx >= 0) {
     sel = existingIdx;
-    const sk = doc.items[existingIdx];
+    const sk = activeSketch();
     ensureSketchEntities(sk);
     plane = sk.plane || "Front";
     planeOffset = sk.planeOffset || 0;
+    sketchSupport = sk.support || null;
     solveSketch(sk);
   } else {
-    activeSketchIdx = -1;
+    sketchSupport = selectedFace?.support
+      ? { ...selectedFace.support, bodyIndex: sel, bodyName: item().name }
+      : null;
+    if (sketchSupport) {
+      plane = "Face";
+      planeOffset = 0;
+    } else if (plane === "Face") {
+      plane = "Front";
+      planeOffset = 0;
+    }
   }
-
+  selectedPlane = false;
+  supportSnaps = faceSnaps(sketchSupport);
+  clearFace();
   tool = initialTool;
   orbit.enabled = false;
-  fit(plane);
-  camera.position.sub(orbit.target);
-  orbit.target.set(0, 0, 0);
-  orbit.update();
-  canvas.style.opacity = ".28";
+  if (sketchSupport) {
+    normalView(sketchSupport);
+    scale = T.MathUtils.clamp(camera.zoom, 0.05, 150);
+  } else {
+    scale = 4;
+  }
+  // The sketch and its backing CAD model use the same orthographic frame.
+  const sk = activeSketch();
+  const transform = profileFrame(
+    sk || { plane, planeOffset, support: sketchSupport },
+  );
+  sketchStart.frame = transform;
+  model.children.forEach((o) => {
+    if (o.userData.id === existingIdx && line(item())) o.visible = false;
+  });
+  canvas.style.opacity = sketchSupport ? ".76" : ".34";
   draft.style.display = "block";
   draw();
   ui();
-  render();
+  notice(
+    sketchSupport
+      ? "Sketch on " +
+          sketchSupport.bodyName +
+          " · Snap to edges or use Convert Entities"
+      : "Choose a sketch tool · Esc returns to Select",
+  );
 }
-
-function endSketch(discardEmpty = true) {
+function endSketch(discardEmpty = true, cancel = false) {
+  if (!inSketchMode) return true;
+  dismissSize();
   closeModifyDim();
+  const sk = activeSketch();
   if (
-    discardEmpty &&
-    activeSketchIdx >= 0 &&
-    doc.items[activeSketchIdx]?.type === "Sketch" &&
-    !doc.items[activeSketchIdx].depth &&
-    !doc.items[activeSketchIdx].revolve &&
-    (!doc.items[activeSketchIdx].entities ||
-      doc.items[activeSketchIdx].entities.length === 0)
+    !cancel &&
+    sk &&
+    !line(sk) &&
+    !(
+      sk.thin
+        ? extractThinFeatureShapes(sk, sk.thinWall)
+        : extractSketchShapes(sk)
+    ).length
   ) {
-    doc.items.splice(activeSketchIdx, 1);
-    sel = -1;
-  } else if (activeSketchIdx >= 0 && doc.items[activeSketchIdx]) {
-    solveSketch(doc.items[activeSketchIdx]);
-    sel = activeSketchIdx;
-    localStorage.setItem("cad1", JSON.stringify(doc));
+    notice("A solid needs a profile. Draw a contour or cancel your edits.");
+    return false;
   }
+  const { doc: before, sel: original, rollbackIdx: rb } = sketchStart;
+  if (cancel || (discardEmpty && !sk?.entities?.length)) {
+    doc = JSON.parse(before);
+    sel = original;
+    rollbackIdx = rb;
+  } else {
+    solveSketch(sk);
+    sel = activeSketchIdx;
+    if (JSON.stringify(doc) !== before) {
+      undo.push(before);
+      if (undo.length > 60) undo.shift();
+      redo = [];
+    }
+  }
+  localStorage.setItem("cad1", JSON.stringify(doc));
   inSketchMode = false;
   activeSketchIdx = -1;
   tool = "";
   points = [];
-  dimPick = null;
-  sketchDrag = null;
+  sketchStart = null;
+  pendingFeature = "";
+  sketchSupport = null;
+  supportSnaps = [];
+  dimPick = sketchDrag = sketchPan = lastSnap = null;
   sketchSel = [];
+  if (plane === "Face") {
+    plane = "Front";
+    planeOffset = 0;
+  }
   draft.style.display = "none";
   canvas.style.opacity = "";
   orbit.enabled = true;
   rebuild();
+  return true;
 }
-
+function saveSketchStep(prev) {
+  if (!sketchStart || prev === JSON.stringify(doc)) return;
+  sketchStart.undo.push(prev);
+  if (sketchStart.undo.length > 60) sketchStart.undo.shift();
+  sketchStart.redo = [];
+  localStorage.setItem("cad1", JSON.stringify(doc));
+}
+function stepSketch(back) {
+  const a = back ? sketchStart.undo : sketchStart.redo;
+  const b = back ? sketchStart.redo : sketchStart.undo;
+  if (!a.length) return;
+  b.push(JSON.stringify(doc));
+  doc = JSON.parse(a.pop());
+  activeSketchIdx = sketchStart.existingIdx;
+  if (
+    activeSketchIdx < 0 &&
+    doc.items.length > JSON.parse(sketchStart.doc).items.length
+  )
+    activeSketchIdx = doc.items.length - 1;
+  sel = activeSketchIdx;
+  sketchSel = [];
+  points = [];
+  dimPick = sketchDrag = null;
+  closeModifyDim();
+  localStorage.setItem("cad1", JSON.stringify(doc));
+  draw();
+  ui();
+}
 function commitSketchMutation(fn) {
   const prev = JSON.stringify(doc);
   const sk = getOrCreateActiveSketch();
   fn(sk);
   solveSketch(sk);
-  localStorage.setItem("cad1", JSON.stringify(doc));
-  undo.push(prev);
-  if (undo.length > 60) undo.shift();
-  redo = [];
+  saveSketchStep(prev);
   draw(lastSketchCursor);
   ui();
 }
-
 // Iconic SolidWorks 2014 Floating "Modify" Smart Dimension Popup!
 function openModifyDimension(dimIdx, screenX, screenY) {
   const sk = activeSketch();
@@ -2185,6 +2368,7 @@ function openModifyDimension(dimIdx, screenX, screenY) {
     : (Number(d.value) * u.factor).toFixed(2);
   const unitSuffix = isAngle ? "°" : u.len;
   const origVal = d.value;
+  const beforeModify = JSON.stringify(doc);
 
   modifyDimEl.hidden = false;
   modifyDimEl.innerHTML = `
@@ -2224,7 +2408,10 @@ function openModifyDimension(dimIdx, screenX, screenY) {
     localStorage.setItem("cad1", JSON.stringify(doc));
     draw(lastSketchCursor);
     ui();
-    if (closeAfter) closeModifyDim();
+    if (closeAfter) {
+      saveSketchStep(beforeModify);
+      closeModifyDim();
+    }
   };
 
   slider.oninput = () => {
@@ -2247,6 +2434,7 @@ function openModifyDimension(dimIdx, screenX, screenY) {
     solveSketch(sk);
     draw(lastSketchCursor);
     ui();
+    localStorage.setItem("cad1", JSON.stringify(doc));
     closeModifyDim();
   };
   inp.onkeydown = (ev) => {
@@ -2265,36 +2453,50 @@ const dist = ([x, y], [u, v]) => Math.hypot(x - u, y - v);
 
 function sketchCursor(e) {
   const [w, h] = dims();
-  const rawX = (e.offsetX - w / 2) / scale;
-  const rawY = (h / 2 - e.offsetY) / scale;
+  const r = draft.getBoundingClientRect();
+  const rawX = (e.clientX - r.left - w / 2 - panX) / scale,
+    rawY = (h / 2 + panY - (e.clientY - r.top)) / scale;
   const sk = activeSketch();
-  const snaps = collectSketchSnaps(sk);
+  const snaps = collectSketchSnaps(sk).concat(supportSnaps);
   const tol = 8 / scale;
 
   lastSnap = null;
-  for (const s of snaps) {
-    if (Math.hypot(s.pt[0] - rawX, s.pt[1] - rawY) < tol) {
-      lastSnap = s;
-      return [s.pt[0], s.pt[1]];
+  let nearest = tol;
+  if (!e.altKey)
+    for (const s of snaps) {
+      const d = Math.hypot(s.pt[0] - rawX, s.pt[1] - rawY);
+      if (d < nearest) {
+        lastSnap = s;
+        nearest = d;
+      }
     }
-  }
+  if (lastSnap) return [...lastSnap.pt];
 
   let x = rawX,
     y = rawY;
   // Horizontal / Vertical alignment inference to previous sketch point
-  if (points.length && tool && tool !== "Smart Dimension") {
+  if (!e.altKey && points.length && tool && tool !== "Smart Dimension") {
     const last = points[points.length - 1];
     if (Math.abs(y - last[1]) < tol * 0.7) y = last[1];
     if (Math.abs(x - last[0]) < tol * 0.7) x = last[0];
   }
-  const step = snap ? 5 : 0.1;
+  const step = snap && !e.altKey ? 5 : 0.01;
   return [Math.round(x / step) * step, Math.round(y / step) * step];
 }
 
 function draw(cur) {
-  camera.zoom = scale;
-  camera.updateProjectionMatrix();
-  render();
+  if (!inSketchMode) return;
+  const key = [scale, panX, panY, area.clientWidth, area.clientHeight].join();
+  if (sketchStart.viewKey !== key) {
+    sketchStart.viewKey = key;
+    const frame = sketchStart.frame;
+    camera.quaternion.setFromRotationMatrix(frame);
+    orbit.target.set(-panX / scale, panY / scale, 0).applyMatrix4(frame);
+    camera.position.set(-panX / scale, panY / scale, 1200).applyMatrix4(frame);
+    camera.zoom = scale;
+    camera.updateProjectionMatrix();
+    render();
+  }
   const [w, h] = dims();
   const sk = activeSketch();
   const others = doc.items.filter(
@@ -2310,7 +2512,11 @@ function draw(cur) {
     h,
     scale,
     sketch: sk,
-    otherSketches: others,
+    otherSketches: sketchSupport ? [] : others,
+    panX,
+    panY,
+    showGrid: snap,
+    supportLoops: sketchSupport?.loops,
     tool,
     points,
     cursor: cur,
@@ -2326,6 +2532,13 @@ function draw(cur) {
 let powerTrimActive = false;
 
 draft.onpointerdown = (e) => {
+  dismissSize();
+  if (e.button === 1 || e.button === 2) {
+    e.preventDefault();
+    sketchPan = [e.clientX - panX, e.clientY - panY];
+    draft.setPointerCapture(e.pointerId);
+    return;
+  }
   if (e.button !== 0) return;
   const p = sketchCursor(e);
   lastSketchCursor = p;
@@ -2357,7 +2570,7 @@ draft.onpointerdown = (e) => {
     }
     const hit = hitTestSketchEntity(sk, p, 8 / scale);
     if (hit) {
-      if (e.shiftKey) {
+      if (e.shiftKey || e.ctrlKey) {
         if (!sketchSel.includes(hit.entity.id)) sketchSel.push(hit.entity.id);
       } else {
         sketchSel = [hit.entity.id];
@@ -2367,6 +2580,7 @@ draft.onpointerdown = (e) => {
           entity: hit.entity,
           start: p,
           orig: structuredClone(hit.entity),
+          before: JSON.stringify(doc),
         };
       }
       draw(p);
@@ -2380,6 +2594,13 @@ draft.onpointerdown = (e) => {
 };
 
 draft.onpointermove = (e) => {
+  if (!sizeBox.hidden) return;
+  if (sketchPan) {
+    panX = e.clientX - sketchPan[0];
+    panY = e.clientY - sketchPan[1];
+    draw();
+    return;
+  }
   const p = sketchCursor(e);
   lastSketchCursor = p;
   $("#coords").textContent = `X: ${fmtLen(p[0])}  Y: ${fmtLen(p[1])}  Z: ${fmtLen(planeOffset)}`;
@@ -2419,6 +2640,17 @@ draft.onpointermove = (e) => {
   }
 
   draw(p);
+  if (
+    points.length === 1 &&
+    ["Rectangle", "Center Rectangle", "Circle"].includes(tool)
+  ) {
+    notice(
+      tool === "Circle"
+        ? "Click to set radius or type a diameter and press Enter"
+        : "Click the opposite corner or type width, Tab, height, Enter",
+    );
+    return;
+  }
   if (tool === "Smart Dimension") {
     notice(
       dimPick
@@ -2434,16 +2666,29 @@ draft.onpointermove = (e) => {
 
 window.addEventListener("pointerup", () => {
   powerTrimActive = false;
+  sketchPan = null;
   if (sketchDrag && activeSketch()) {
+    saveSketchStep(sketchDrag.before);
     sketchDrag = null;
     localStorage.setItem("cad1", JSON.stringify(doc));
     ui();
   }
 });
 
+draft.oncontextmenu = (e) => e.preventDefault();
 draft.onwheel = (e) => {
   e.preventDefault();
-  scale = T.MathUtils.clamp(scale * (e.deltaY < 0 ? 1.15 : 0.87), 1, 30);
+  const r = draft.getBoundingClientRect(),
+    x = e.clientX - r.left - r.width / 2,
+    y = e.clientY - r.top - r.height / 2;
+  const next = T.MathUtils.clamp(
+    scale * Math.exp(-0.0015 * e.deltaY),
+    0.05,
+    150,
+  );
+  panX = x - ((x - panX) * next) / scale;
+  panY = y - ((y - panY) * next) / scale;
+  scale = next;
   draw(lastSketchCursor);
 };
 
@@ -2585,6 +2830,15 @@ draft.onclick = (e) => {
         previewLabel: `${fmtLen(val)} ${activeUnit().len}`,
       };
     }
+    if (dimPick) {
+      const existing = sk.dimensions.findIndex(
+        (d) => d.entityId === dimPick.entityId && d.kind === dimPick.kind,
+      );
+      if (existing >= 0) {
+        dimPick = null;
+        return openModifyDimension(existing, e.clientX, e.clientY);
+      }
+    }
     draw(p);
     return;
   }
@@ -2616,7 +2870,7 @@ draft.onclick = (e) => {
   // Polygon (multi-click until clicking first point or Enter)
   if (tool === "Polygon") {
     if (points.length >= 3 && dist(points[0], p) < 8 / scale) {
-      finish(true);
+      finish();
       return;
     }
     if (points.length && dist(points.at(-1), p) < 0.001) return;
@@ -2669,13 +2923,103 @@ draft.onclick = (e) => {
     points.length === 2 &&
     ["Circle", "Rectangle", "Center Rectangle", "Straight Slot"].includes(tool)
   ) {
-    finish(true);
+    finish();
   } else {
     draw(p);
   }
 };
 
-function finish() {
+// Numeric input during a two-point command. Keep the live rubber band until
+// the user confirms, then create both the profile and its driving dimensions.
+const sizeBox = $("#size-box");
+function dismissSize() {
+  sizeBox.hidden = true;
+  sizeBox.innerHTML = "";
+}
+function typeSize(key) {
+  const circle = tool === "Circle",
+    centered = tool === "Center Rectangle";
+  const [a, b] = [points[0], lastSketchCursor];
+  const sx = Math.sign(b[0] - a[0]) || 1,
+    sy = Math.sign(b[1] - a[1]) || 1;
+  const factor = centered ? 2 : 1;
+  const height = fmtLen(Math.abs(b[1] - a[1]) * factor);
+  const labels = circle ? ["Diameter"] : ["Width", "Height"];
+  sizeBox.innerHTML =
+    labels
+      .map(
+        (label, i) =>
+          "<label>" +
+          label +
+          '<input autocomplete="off" aria-label="' +
+          label +
+          '" value="' +
+          (i ? height : key) +
+          '"></label>',
+      )
+      .join("") +
+    "<span>" +
+    activeUnit().len +
+    "</span>";
+  sizeBox.hidden = false;
+  const r = area.getBoundingClientRect();
+  sizeBox.style.left =
+    Math.max(
+      4,
+      Math.min(r.width - sizeBox.offsetWidth - 8, lastMouse[0] - r.left + 18),
+    ) + "px";
+  sizeBox.style.top =
+    Math.max(
+      42,
+      Math.min(r.height - sizeBox.offsetHeight - 8, lastMouse[1] - r.top + 18),
+    ) + "px";
+  const inputs = [...sizeBox.querySelectorAll("input")];
+  inputs[0].focus();
+  inputs[0].setSelectionRange(key.length, key.length);
+  function update() {
+    const [w, h] = inputs.map((i) =>
+      parseDimensionExpr(i.value, activeUnit().factor),
+    );
+    if (
+      !Number.isFinite(w) ||
+      w < 0.1 ||
+      w > 100000 ||
+      (!circle && (!Number.isFinite(h) || h < 0.1 || h > 100000))
+    )
+      return;
+    const end = circle
+      ? [a[0] + w / 2, a[1]]
+      : [a[0] + (sx * w) / factor, a[1] + (sy * h) / factor];
+    draw(end);
+    return end;
+  }
+  sizeBox.oninput = update;
+  sizeBox.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      dismissSize();
+      draw(b);
+      return;
+    }
+    if (e.key === "Tab" || e.key === "Enter") {
+      e.preventDefault();
+      if (!circle && e.target === inputs[0]) {
+        inputs[1].focus();
+        inputs[1].select();
+        return;
+      }
+      const end = update();
+      if (!end)
+        return notice("Enter a positive dimension from 0.1 to 100000 mm");
+      dismissSize();
+      points.push(end);
+      finish(true);
+    }
+  };
+  update();
+}
+
+function finish(dimensioned = false) {
   if (points.length < (tool === "Polygon" ? 3 : 2)) return;
   const [a, b] = points;
   if (
@@ -2752,6 +3096,22 @@ function finish() {
     }
     if (ent) {
       sk.entities.push(ent);
+      if (dimensioned) {
+        const dims =
+          curTool === "Circle"
+            ? [["diameter", 2 * ent.r]]
+            : [
+                ["rectWidth", ent.x2 - ent.x1],
+                ["rectHeight", ent.y2 - ent.y1],
+              ];
+        for (const [kind, value] of dims)
+          sk.dimensions.push({
+            entityId: ent.id,
+            kind,
+            value,
+            name: "D" + (sk.dimensions.length + 1) + "@" + sk.name,
+          });
+      }
       sketchSel = [ent.id];
     }
   });
@@ -2789,88 +3149,334 @@ function combine(target, source, cut, profile = doc.items[source]) {
 // ============================================================================
 // POINTER INTERACTION ON 3D CANVAS (SELECTION, ZOOM-TO-AREA, COORDS, CONTEXT)
 // ============================================================================
-let downPos = null;
-
+let positionHole = null,
+  downPos = null,
+  selectedFace = null,
+  hovering = null,
+  faceMark = null,
+  hoverMark = null;
+let pendingFeature = "",
+  pickingPlane = false,
+  selectedPlane = false,
+  sketchSupport = null;
+let sketchStart = null,
+  sketchPan = null,
+  panX = 0,
+  panY = 0,
+  supportSnaps = [],
+  depthHandle = null;
+const faceBar = $("#face-bar"),
+  planeChooser = $("#plane-chooser");
+function removeMark(group) {
+  if (!group) return;
+  scene.remove(group);
+  group.children.forEach((o) => {
+    o.geometry.dispose();
+    o.material.dispose();
+  });
+}
+function clearHover() {
+  removeMark(hoverMark);
+  hoverMark = null;
+  hovering = null;
+}
+function clearFace() {
+  clearHover();
+  removeMark(faceMark);
+  faceMark = null;
+  selectedFace = null;
+  faceBar.hidden = true;
+}
+function pick(e) {
+  const r = canvas.getBoundingClientRect(),
+    ray = new T.Raycaster();
+  ray.params.Line.threshold = 4 / camera.zoom;
+  ray.setFromCamera(
+    {
+      x: ((e.clientX - r.left) / r.width) * 2 - 1,
+      y: 1 - ((e.clientY - r.top) / r.height) * 2,
+    },
+    camera,
+  );
+  const hit = ray
+    .intersectObjects(model.children, false)
+    .find(
+      (h) => !sectionState.active || clipPlane.distanceToPoint(h.point) >= 0,
+    );
+  if (hit) hit.rayDirection = ray.ray.direction;
+  return { hit, ray };
+}
+function hover(e) {
+  const { hit, ray } = pick(e);
+  const p =
+    hit?.point ||
+    ray.ray.intersectPlane(
+      new T.Plane().setFromNormalAndCoplanarPoint(
+        ray.ray.direction,
+        orbit.target,
+      ),
+      new T.Vector3(),
+    );
+  if (p)
+    $("#coords").textContent = ["X", "Y", "Z"]
+      .map((n, i) => n + ": " + fmtLen(p.getComponent(i)))
+      .join("  ");
+  const patch = facePatch(hit);
+  if (patch === hovering || (patch === selectedFace?.patch && !hoverMark))
+    return;
+  clearHover();
+  if (patch && patch !== selectedFace?.patch) {
+    hovering = patch;
+    hoverMark = faceOverlay(
+      hit,
+      patch,
+      false,
+      sectionState.active ? [clipPlane] : [],
+    );
+    scene.add(hoverMark);
+  }
+  render();
+}
+function presentFace(e, hit, patch) {
+  clearFace();
+  selectedPlane = false;
+  sel = hit?.object.userData.id ?? -1;
+  const support = patch && !exploded ? supportFromHit(hit, patch) : null;
+  if (patch) {
+    selectedFace = { patch, support, point: hit.point };
+    faceMark = faceOverlay(
+      hit,
+      patch,
+      true,
+      sectionState.active ? [clipPlane] : [],
+    );
+    scene.add(faceMark);
+  }
+  for (const o of model.children) {
+    const on = !patch && o.userData.id === sel;
+    o.material.color?.set(on ? "#5ca8f8" : o.userData.baseColor);
+    if (o.children[0])
+      o.children[0].material.color.set(on ? 0x004ec4 : 0x1d252e);
+  }
+  ui();
+  render();
+  if (!patch) return;
+  const u = activeUnit();
+  notice(
+    (patch.curved ? "Curved face" : "Planar face") +
+      " · " +
+      item().name +
+      " · " +
+      (patch.area * u.factor ** 2).toFixed(2) +
+      " " +
+      u.len +
+      "²" +
+      (!support ? " · Select a flat face or reference plane for a sketch" : ""),
+  );
+  if (e.button !== 0 || pickingPlane) return;
+  faceBar.innerHTML = renderButtons(
+    support
+      ? "Face Sketch:Sketch,NormalTo,|,Extruded Boss/Base,Extruded Cut,Hole Wizard,|,Edit Feature,Hide/Show"
+      : "Edit Feature,Hide/Show,Appearance",
+    "icon",
+  );
+  for (const b of faceBar.querySelectorAll("button")) {
+    if (b.dataset.act === "Face Sketch") b.title = "Sketch on selected face";
+    if (b.dataset.act === "NormalTo") b.title = "Normal To (Ctrl+8)";
+    b.setAttribute("aria-label", b.title);
+  }
+  faceBar.hidden = false;
+  faceBar.style.left =
+    Math.max(
+      4,
+      Math.min(e.offsetX + 12, area.clientWidth - faceBar.offsetWidth - 36),
+    ) + "px";
+  faceBar.style.top = Math.max(40, e.offsetY - 42) + "px";
+}
+function chooseSupport(feature = "") {
+  if (inSketchMode || propOpen) return;
+  if (selectedFace?.support || selectedPlane) {
+    enterSketchMode();
+    pendingFeature = feature;
+    return;
+  }
+  pickingPlane = true;
+  pendingFeature = feature;
+  planeChooser.hidden = false;
+  planeChooser.innerHTML =
+    "<b>" +
+    escape(feature || "Sketch") +
+    "</b><span>Select a plane or planar face</span>" +
+    renderButtons("Front:Front,Top:Top,Right:Right,Cancel Sketch:X");
+  if (!model.children.length) fit("Isometric");
+  rebuildHelpers();
+  render();
+  notice("Select a reference plane or click a flat face in the graphics area.");
+}
+function stopPicking() {
+  if (!pickingPlane) return;
+  pickingPlane = false;
+  planeChooser.hidden = true;
+  rebuildHelpers();
+  render();
+}
+function normalView(support) {
+  const frame = new T.Matrix4().fromArray(support.matrix);
+  const z = new T.Vector3().setFromMatrixColumn(frame, 2);
+  orbit.target.setFromMatrixPosition(frame);
+  camera.position.copy(orbit.target).addScaledVector(z, 1200);
+  camera.quaternion.setFromRotationMatrix(frame);
+  camera.updateMatrixWorld();
+  camera.zoom = Math.min(
+    (0.68 * area.clientWidth) / Math.max(0.01, support.size[0]),
+    (0.68 * area.clientHeight) / Math.max(0.01, support.size[1]),
+  );
+  camera.updateProjectionMatrix();
+  view = "Normal To";
+  render();
+}
+function normalTo() {
+  if (!selectedFace?.support) return fit(plane);
+  pushViewHistory();
+  normalView(selectedFace.support);
+}
+function pickPlane(name) {
+  if (propOpen || inSketchMode) return;
+  const custom = (doc.planes || []).find((p) => p.name === name);
+  const pending = pendingFeature;
+  presentFace({}, null, null);
+  plane = custom?.base || name;
+  planeOffset = custom?.offset || 0;
+  selectedPlane = true;
+  if (pickingPlane) {
+    stopPicking();
+    enterSketchMode();
+    pendingFeature = pending;
+  } else {
+    fit(plane);
+    tree();
+    notice(name + " Plane selected · Select Sketch to begin");
+  }
+}
+let lastMiddleClick = -Infinity,
+  hoverRequest = 0;
 canvas.onpointerdown = (e) => {
-  if (zoomAreaActive && e.button === 0) {
-    orbit.enabled = false;
+  faceBar.hidden = true;
+  cancelAnimationFrame(hoverRequest);
+  if (hoverMark) {
+    clearHover();
+    render();
+  }
+  if (e.button === 1) {
+    e.preventDefault();
+    if (e.timeStamp - lastMiddleClick < 350) fit();
+    lastMiddleClick = e.timeStamp;
+  }
+  if (e.button !== 0) return;
+  canvas.setPointerCapture(e.pointerId);
+  if (zoomAreaActive) {
     zoomStart = [e.offsetX, e.offsetY];
     zoomBox.hidden = false;
-    zoomBox.style.left = zoomStart[0] + "px";
-    zoomBox.style.top = zoomStart[1] + "px";
-    zoomBox.style.width = "0px";
-    zoomBox.style.height = "0px";
+    Object.assign(zoomBox.style, {
+      left: e.offsetX + "px",
+      top: e.offsetY + "px",
+      width: "0px",
+      height: "0px",
+    });
     return;
   }
   downPos = [e.clientX, e.clientY];
 };
-
 canvas.onpointermove = (e) => {
-  if (zoomAreaActive && zoomStart) {
-    const x = Math.min(zoomStart[0], e.offsetX);
-    const y = Math.min(zoomStart[1], e.offsetY);
-    const w = Math.abs(e.offsetX - zoomStart[0]);
-    const h = Math.abs(e.offsetY - zoomStart[1]);
-    zoomBox.style.left = x + "px";
-    zoomBox.style.top = y + "px";
-    zoomBox.style.width = w + "px";
-    zoomBox.style.height = h + "px";
+  if (zoomStart) {
+    Object.assign(zoomBox.style, {
+      left: Math.min(zoomStart[0], e.offsetX) + "px",
+      top: Math.min(zoomStart[1], e.offsetY) + "px",
+      width: Math.abs(e.offsetX - zoomStart[0]) + "px",
+      height: Math.abs(e.offsetY - zoomStart[1]) + "px",
+    });
     return;
   }
-  // Update live XYZ coordinates in status bar
-  const [w, h] = dims();
-  const ndc = new T.Vector3(
-    (e.offsetX / w) * 2 - 1,
-    1 - (e.offsetY / h) * 2,
-    0,
-  ).unproject(camera);
-  $("#coords").textContent = `X: ${fmtLen(ndc.x)}  Y: ${fmtLen(ndc.y)}  Z: ${fmtLen(ndc.z)}`;
+  if (e.buttons || propOpen || !startupPicker.hidden) return;
+  cancelAnimationFrame(hoverRequest);
+  hoverRequest = requestAnimationFrame(() => {
+    if (!inSketchMode && !propOpen) hover(e);
+  });
 };
-
+canvas.onpointerleave = () => {
+  cancelAnimationFrame(hoverRequest);
+  if (hoverMark) {
+    clearHover();
+    render();
+  }
+};
 canvas.onpointerup = (e) => {
-  if (zoomAreaActive && zoomStart) {
+  if (e.button !== 0) return;
+  if (zoomStart) {
     const [vw, vh] = dims();
-    const bw = Math.abs(e.offsetX - zoomStart[0]);
-    const bh = Math.abs(e.offsetY - zoomStart[1]);
-    zoomBox.hidden = true;
-    zoomAreaActive = false;
-    zoomStart = null;
-    orbit.enabled = true;
+    const bw = Math.abs(e.offsetX - zoomStart[0]),
+      bh = Math.abs(e.offsetY - zoomStart[1]);
     if (bw > 10 && bh > 10) {
       pushViewHistory();
-      const factor = Math.min(vw / bw, vh / bh);
-      camera.zoom = T.MathUtils.clamp(camera.zoom * factor * 0.9, 0.2, 60);
+      const shift = new T.Vector3(
+        (e.offsetX + zoomStart[0] - vw) / 2,
+        (vh - e.offsetY - zoomStart[1]) / 2,
+        0,
+      )
+        .divideScalar(camera.zoom)
+        .applyQuaternion(camera.quaternion);
+      orbit.target.add(shift);
+      camera.position.add(shift);
+      camera.zoom = T.MathUtils.clamp(
+        camera.zoom * Math.min(vw / bw, vh / bh) * 0.9,
+        0.02,
+        1000,
+      );
       camera.updateProjectionMatrix();
       render();
     }
+    zoomBox.hidden = true;
+    zoomAreaActive = false;
+    zoomStart = null;
     ui();
     return;
   }
-
+  if (positionHole && downPos) {
+    downPos = null;
+    return positionHole(e);
+  }
   if (
     !downPos ||
-    e.button !== 0 ||
+    propOpen ||
     Math.hypot(e.clientX - downPos[0], e.clientY - downPos[1]) > 4
-  ) {
+  )
     return;
+  downPos = null;
+  const { hit, ray } = pick(e);
+  const patch = facePatch(hit);
+  if (pickingPlane && !hit) {
+    const planeHit = ray
+      .intersectObjects(helpers.children, true)
+      .find((h) => h.object.userData.plane);
+    if (planeHit) return pickPlane(planeHit.object.userData.plane);
   }
-  const ray = new T.Raycaster();
-  const [w, h] = dims();
-  ray.setFromCamera(
-    { x: (e.offsetX / w) * 2 - 1, y: 1 - (e.offsetY / h) * 2 },
-    camera,
-  );
-  sel =
-    ray.intersectObjects(model.children, false)[0]?.object.userData.id ?? -1;
-  rebuild();
+  presentFace(e, hit, patch);
+  if (pickingPlane && selectedFace?.support) {
+    const pending = pendingFeature;
+    stopPicking();
+    chooseSupport(pending);
+  }
 };
-
 canvas.ondblclick = () => {
-  if (item()) act("Edit Feature");
+  if (item() && !pickingPlane && !propOpen) act("Edit Feature");
 };
-
-canvas.addEventListener("contextmenu", (e) => showContextMenu(e, -1));
-
+canvas.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  if (propOpen) return;
+  const { hit } = pick(e);
+  presentFace(e, hit, facePatch(hit));
+  showContextMenu(e);
+});
 // ============================================================================
 // STANDALONE 2D ENGINEERING DRAWING (.SLDDRW) INTERACTION CONTROLLER
 // ============================================================================
@@ -2899,6 +3505,9 @@ function createNewDocument(docType, name, sheetFormat = "A3 (ISO)") {
   startupPicker.hidden = true;
   closePropertyManager();
   endSketch();
+  selectedPlane = false;
+  plane = "Front";
+  planeOffset = 0;
   drwTool = "";
   drwPts = [];
   drwCur = null;
@@ -3704,14 +4313,294 @@ function showStartupPicker() {
 // ============================================================================
 // MAIN COMMAND DISPATCHER (`act`)
 // ============================================================================
+function editExtrusion(f, cut, editing = false, opIndex = -1) {
+  const sourceIndex = sel;
+  const embedded = opIndex >= 0;
+  const targets = doc.items
+    .map((v, i) => i)
+    .filter(
+      (i) => i !== sourceIndex && !line(doc.items[i]) && !doc.items[i].hidden,
+    );
+  const names = targets.map((i) => doc.items[i].name);
+  if (!editing && cut && !names.length)
+    return notice("Select a visible solid body for the cut.");
+  const owner = targets.findIndex(
+    (i) =>
+      i === f.support?.bodyIndex && doc.items[i].name === f.support.bodyName,
+  );
+  const fallback = names.indexOf(f.support?.bodyName);
+  const match = owner >= 0 ? owner : fallback;
+  const canMerge = !editing && !cut && targets.length > 0;
+  const frame = profileFrame(f);
+  const z = new T.Vector3().setFromMatrixColumn(frame, 2);
+  const base = geometry({ ...f, ops: [], depth: 0, faceOffset: 0 });
+  const center = new T.Box3()
+    .setFromBufferAttribute(base.attributes.position)
+    .getCenter(new T.Vector3());
+  base.dispose();
+  const previewMat = new T.MeshBasicMaterial({
+    color: 0xffc827,
+    transparent: true,
+    opacity: cut ? 0.32 : 0.5,
+    side: T.DoubleSide,
+    depthTest: !cut,
+    depthWrite: false,
+  });
+  const edgeMat = new T.LineBasicMaterial({
+    color: 0x815100,
+    transparent: true,
+    opacity: 0.88,
+    depthTest: !cut,
+  });
+  const clear = () => {
+    previewGroup.traverse((o) => o.geometry?.dispose());
+    previewGroup.clear();
+  };
+  const conditions = cut
+    ? ["Blind", "Mid Plane", "Through All"]
+    : ["Blind", "Mid Plane"];
+  const groups = [
+    {
+      title: "From",
+      fields: { offset: { label: "Offset (mm)", value: f.faceOffset || 0 } },
+    },
+    {
+      title: "Direction 1",
+      fields: {
+        endCondition: {
+          label: "End Condition",
+          options: conditions,
+          value: Math.max(0, conditions.indexOf(f.endCondition)),
+        },
+        depth: { label: "Depth (D1, mm)", value: f.depth || 25, min: 0.1 },
+        reverse: {
+          label: "Reverse Direction",
+          type: "checkbox",
+          value: editing ? !!f.reverse : !!(cut && f.support),
+        },
+        draft: { label: "Draft (°)", value: f.draft || 0, min: -45, max: 45 },
+        ...(canMerge
+          ? {
+              merge: {
+                label: "Merge result",
+                type: "checkbox",
+                value: match >= 0,
+              },
+            }
+          : {}),
+        ...(!editing && (cut || canMerge)
+          ? {
+              target: {
+                label: "Target Body",
+                options: names,
+                value: Math.max(0, match),
+              },
+            }
+          : {}),
+      },
+    },
+    {
+      title: "Direction 2 & Thin Feature",
+      fields: {
+        depth2: { label: "D2 (mm)", value: f.depth2 || 0, min: 0 },
+        thin: {
+          label: "Thin Feature",
+          type: "checkbox",
+          value: f.thin ?? !f.closed,
+        },
+        thinWall: {
+          label: "Thickness (mm)",
+          value: f.thinWall || 3,
+          min: 0.05,
+        },
+      },
+    },
+  ];
+  const parameters = (v) => {
+    const target = editing ? sourceIndex : targets[v.target];
+    const endCondition = conditions[v.endCondition];
+    const mesh = model.children.find((o) => o.userData.id === target);
+    const depth =
+      endCondition === "Through All"
+        ? throughDepth(mesh, frame, v.reverse, v.offset)
+        : v.depth;
+    return {
+      endCondition,
+      depth,
+      depth2: v.depth2,
+      draft: v.draft,
+      thin: v.thin,
+      thinWall: v.thinWall,
+      reverse: v.reverse,
+      faceOffset: v.offset,
+    };
+  };
+  if (!editing) fit("Isometric");
+  const name = cut ? "Cut-Extrude" : "Boss-Extrude";
+  const sourceMesh = model.children.find((o) => o.userData.id === sourceIndex);
+  if (editing && !embedded && sourceMesh) sourceMesh.visible = false;
+  const fields = propForm.elements;
+  openPropertyManager(
+    name,
+    groups,
+    (v) => {
+      const params = parameters(v);
+      if (editing) {
+        change(() => {
+          Object.assign(f, params);
+          sel = -1;
+        });
+      } else {
+        const feature = {
+          ...f,
+          ...params,
+          sketchName: f.name,
+          name: nextFeatureName(name),
+        };
+        if (cut || v.merge) {
+          combine(targets[v.target], sourceIndex, cut, feature);
+          expandedNodes.add("feat-" + sel);
+          presentFace({}, null, null);
+        } else change(() => Object.assign(f, feature), true);
+      }
+      tab = "Features";
+      ui();
+      fit();
+    },
+    {
+      icon: cut ? "Extruded Cut" : "Extruded Boss/Base",
+      info: "Drag the arrow to set depth. Click it to reverse.",
+      onPreview: (v) => {
+        clear();
+        const params = parameters(v);
+        const through = params.endCondition === "Through All";
+        const mid = params.endCondition === "Mid Plane";
+        fields.depth.disabled = through;
+        fields.thinWall.disabled = !v.thin;
+        fields.reverse.disabled = mid;
+        if (canMerge) fields.target.disabled = !v.merge;
+        if (!depthHandle)
+          depthHandle = createHandle(
+            $("#depth-handle"),
+            camera,
+            fields.depth,
+            fields.reverse,
+          );
+        const delta = mid ? (params.depth + params.depth2) / 2 : params.depth;
+        const dir = z.clone().multiplyScalar(!mid && v.reverse ? -1 : 1);
+        depthHandle.update(
+          center.clone().addScaledVector(z, v.offset),
+          dir,
+          delta,
+          through,
+        );
+        const valid =
+          params.depth > 0 &&
+          (v.thin
+            ? extractThinFeatureShapes(f, v.thinWall)
+            : extractSketchShapes(f)
+          ).length > 0;
+        propForm.querySelector(".pm-ok").disabled = !valid;
+        propForm.querySelector(".pm-info").textContent = !valid
+          ? params.depth > 0
+            ? "Select a closed contour or an open line with Thin Feature."
+            : "No depth in this direction. Reverse the arrow or change the offset."
+          : through
+            ? "Through All · Click the arrow to reverse."
+            : "Drag the arrow to set depth. Click it to reverse.";
+        if (valid) {
+          const g = geometry({ ...f, ...params, ops: [] });
+          const mesh = new T.Mesh(g, previewMat);
+          mesh.renderOrder = 3;
+          const lines = new T.LineSegments(new T.EdgesGeometry(g, 20), edgeMat);
+          lines.renderOrder = 4;
+          previewGroup.add(mesh, lines);
+        }
+        render();
+      },
+      onCleanup: () => {
+        clear();
+        edgeMat.dispose();
+        previewMat.dispose();
+        depthHandle?.dispose();
+        depthHandle = null;
+        if (sourceMesh) sourceMesh.visible = true;
+        render();
+      },
+    },
+  );
+  fields.depth.focus();
+  fields.depth.select();
+}
+
 function act(n) {
   if (modal.open) return;
+  dismissSize();
+  faceBar.hidden = true;
+  if (n === "Face Sketch") {
+    closePopups();
+    return chooseSupport();
+  }
+  if (
+    pickingPlane &&
+    !["Front", "Top", "Right"].includes(n) &&
+    !n.startsWith("plane:")
+  ) {
+    stopPicking();
+    pendingFeature = "";
+  }
   startupPicker.hidden = true;
   closePopups();
   viewSelector.hidden = true;
 
+  if (inSketchMode && n === "Zoom to Fit") return fit();
+  if (
+    inSketchMode &&
+    (n === "Front" || n === "Top" || n === "Right" || n.startsWith("plane:"))
+  )
+    return notice("Exit the active sketch before selecting another plane.");
+  if (
+    propOpen &&
+    [
+      "Undo",
+      "Redo",
+      "Delete",
+      "Edit Feature",
+      "Edit Sketch",
+      "Rebuild",
+    ].includes(n)
+  )
+    return notice("Accept or cancel the current command first.");
+  if (inSketchMode && (n === "Undo" || n === "Redo"))
+    return stepSketch(n === "Undo");
+  if (
+    inSketchMode &&
+    !propOpen &&
+    (n === "Finish" || n === "Exit Sketch" || n === "Sketch")
+  ) {
+    if (points.length >= 2) finish();
+    const next = pendingFeature;
+    if (endSketch()) {
+      tab = "Features";
+      ui();
+      if (next && line(item())) act(next);
+    }
+    return;
+  }
+  if (n === "Convert Entities") {
+    if (!inSketchMode && selectedFace?.support) enterSketchMode();
+    if (!sketchSupport?.loops.length)
+      return notice(
+        "Select a flat face and start a sketch to convert its edges.",
+      );
+    return commitSketchMutation((sk) => {
+      for (const loop of sketchSupport.loops)
+        sk.entities.push({ id: nextEntId(sk), ...profileFromLoop(loop) });
+    });
+  }
   if (n === "Finish") {
     if (propOpen) {
+      if (propForm.querySelector(".pm-ok").disabled) return;
       propForm.requestSubmit();
       return;
     }
@@ -3734,7 +4623,8 @@ function act(n) {
     return;
   }
   if (n === "Cancel Sketch" || n === "Select") {
-    if (propOpen) closePropertyManager();
+    if (propOpen) return closePropertyManager();
+    if (inSketchMode) return endSketch(true, true);
     if (isDrawingDoc()) {
       drwTool = "";
       drwPts = [];
@@ -3775,24 +4665,37 @@ function act(n) {
     return;
   }
 
+  if (n.startsWith("preset:") && !propOpen && !inSketchMode) {
+    sel = +n.slice(7);
+    return act("Edit Feature");
+  }
+  if (n.startsWith("profile:") || n.startsWith("operation:")) {
+    if (inSketchMode || propOpen)
+      return notice("Finish or cancel the current command first.");
+    const [kind, idx, k] = n.split(":");
+    sel = +idx;
+    if (kind === "profile") return enterSketchMode(sel, "", +k);
+    const op = item().ops[+k];
+    return editExtrusion(op.item, op.cut, true, +k);
+  }
+  if (n.startsWith("id") && inSketchMode)
+    return notice("Finish or cancel the active sketch first.");
   if (n.startsWith("id")) {
+    if (propOpen) return;
+    selectedPlane = false;
     sel = +n.slice(2);
     rebuild();
     return;
   }
   if (n.startsWith("plane:")) {
     const cp = (doc.planes || []).find((p) => p.name === n.slice(6));
-    if (cp) {
-      plane = cp.base;
-      planeOffset = cp.offset;
-      fit(cp.base);
-      notice(`Selected ${cp.name} (${cp.base} Plane + ${cp.offset} mm)`);
-    }
+    if (cp) return pickPlane(cp.name);
     return;
   }
 
   // Switch cleanly into Standalone 2D Engineering Drawing Mode
   if (n === "2D Drawing" || n === "New 2D Drawing") {
+    if (inSketchMode && !endSketch()) return;
     if (isDrawingDoc() && n === "2D Drawing") return;
     if (n === "New 2D Drawing") {
       createNewDocument("Drawing", "Drawing1", "A3 (ISO)");
@@ -3810,18 +4713,14 @@ function act(n) {
   // Switch tabs within the active document's CommandManager
   const rSet = activeRibbons();
   if (!isDrawingDoc() && n === "Sketch" && tab === "Sketch") {
-    if (inSketchMode) {
-      endSketch();
-      return;
-    }
-    enterSketchMode(-1, "");
+    chooseSupport();
     return;
   }
   if (n in rSet) {
     if (propOpen) closePropertyManager();
     // Switching between Sketch & Features tabs while sketching keeps the active sketch open (just like SW 2014!)
     if (!isDrawingDoc() && n !== "Sketch" && n !== "Features" && inSketchMode) {
-      endSketch();
+      if (!endSketch()) return;
     }
     tab = n;
     ui();
@@ -3973,6 +4872,7 @@ function act(n) {
   }
 
   // Edit Sketch on any selected Sketch / Extrude / Revolve feature!
+  if (n === "Edit Sketch" && inSketchMode) return;
   if (n === "Edit Sketch") {
     if (sel >= 0 && doc.items[sel]?.type === "Sketch") {
       enterSketchMode(sel, "");
@@ -3998,6 +4898,7 @@ function act(n) {
     if (propOpen) closePropertyManager();
     closeModifyDim();
     if (!inSketchMode) {
+      if (selectedFace && !selectedFace.support) return chooseSupport();
       const existing = sel >= 0 && line(doc.items[sel]) ? sel : -1;
       enterSketchMode(existing, n);
     } else {
@@ -4125,7 +5026,7 @@ function act(n) {
   // Exiting sketch cleanly when invoking a 3D Feature command (Extrude / Revolve / Exit Sketch)
   if (inSketchMode) {
     if (points.length >= 2 && tool && tool !== "Smart Dimension") finish();
-    endSketch();
+    if (!endSketch()) return;
   }
 
   let f = item();
@@ -4236,7 +5137,7 @@ function act(n) {
     case "Quick Help":
       return openModal(
         "SOLIDWORKS 2014 Help & Quick Reference",
-        `<p><b>Workflow:</b> Select Front, Top or Right Plane in the FeatureManager design tree → Switch to <b>Sketch</b> → Draw a Rectangle, Circle, Straight Slot, or Polygon → Select <b>Extruded Boss/Base</b> or <b>Revolved Boss/Base</b>.</p>
+        `<p><b>Workflow:</b> Click a planar face and choose Sketch from its toolbar, or select a plane in the FeatureManager design tree → Switch to <b>Sketch</b> → Draw a Rectangle, Circle, Straight Slot, or Polygon → Select <b>Extruded Boss/Base</b> or <b>Revolved Boss/Base</b>.</p>
          <p><b>Classic 2014 Controls:</b> Drag the <b>Blue Rollback Bar</b> or click ▲/▼ to step through feature history. Click <b>&raquo;</b> on the tree header to open the <b>Display Pane</b>. Press <b>Spacebar</b> for the <b>View Selector Cube</b>. Press <b>S</b> for the contextual <b>Shortcut Bar</b>. Right-click anywhere for the <b>Context Toolbar</b>.</p>
          <p><b>Shortcuts:</b> F (Zoom to Fit), F9 (Toggle Tree), Ctrl+1..7 (Standard Views), Ctrl+8 (Normal To), Ctrl+S (Save), Ctrl+Z/Y (Undo/Redo), Esc (Cancel).</p>`,
         null,
@@ -4329,11 +5230,9 @@ function act(n) {
     case "Front":
     case "Top":
     case "Right":
-      plane = n;
-      planeOffset = 0;
-      return fit(n);
+      return pickPlane(n);
     case "NormalTo":
-      return fit(plane);
+      return normalTo();
     case "Isometric":
       return fit("Isometric");
     case "Wireframe":
@@ -4611,6 +5510,70 @@ function act(n) {
           cbDepth: preset[3] ?? v.cboreDepth,
         };
       };
+      const host = selectedFace?.support;
+      const hit = selectedFace?.point;
+      const local = host
+        ? new T.Matrix4().fromArray(host.matrix).invert()
+        : null;
+      const initial = host ? hit.clone().applyMatrix4(local) : null;
+      const extent = host
+        ? throughDepth(
+            model.children.find((o) => o.userData.id === sel),
+            local.clone().invert(),
+            true,
+            0,
+          )
+        : sz.y + 1;
+      function holeTools(v) {
+        const { dia, cbDia, cbDepth } = resolveHoleDims(v);
+        const make = (name, diameter, depth, flared = false) => {
+          // Cylinders run along local Y. Map it onto the picked face normal,
+          // with the top just clear of the surface for a clean subtraction.
+          const lift = 0.01;
+          const height = depth + lift;
+          const y = lift - height / 2;
+          const obj = { type: "Cylinder", name, height, radius: diameter / 2 };
+          if (flared)
+            Object.assign(obj, {
+              radiusTop: Math.max(cbDia, dia + 0.01) / 2,
+              radiusBottom: dia / 2,
+            });
+          if (host) {
+            const m = new T.Matrix4()
+              .fromArray(host.matrix)
+              .multiply(new T.Matrix4().makeTranslation(v.x, v.z, y))
+              .multiply(new T.Matrix4().makeRotationX(Math.PI / 2));
+            obj.support = { matrix: m.toArray() };
+          } else Object.assign(obj, { x: v.x, y: box.max.y + y, z: v.z });
+          return { cut: true, item: obj };
+        };
+        const tools = [
+          make(
+            ["Through Hole", "CBore Hole", "CSink Hole", "Blind Hole"][
+              v.holeType
+            ],
+            dia,
+            v.holeType === 3 ? cbDepth : extent,
+          ),
+        ];
+        if (v.holeType === 1)
+          tools.push(make("Counterbore Head", Math.max(cbDia, dia), cbDepth));
+        if (v.holeType === 2)
+          tools.push(make("Countersink Cone", dia, cbDepth, true));
+        return tools;
+      }
+      if (host)
+        positionHole = (e) => {
+          const next = pick(e).hit;
+          if (!next || facePatch(next) !== selectedFace?.patch)
+            return notice("Click on the original face to position this hole");
+          const p = next.point.clone().applyMatrix4(local);
+          propForm.elements.x.value = p.x.toFixed(2);
+          propForm.elements.z.value = p.y.toFixed(2);
+          propForm.elements.x.dispatchEvent(
+            new Event("input", { bubbles: true }),
+          );
+        };
       return openPropertyManager(
         "Hole Specification",
         [
@@ -4640,75 +5603,41 @@ function act(n) {
           {
             title: "Positions",
             fields: {
-              x: { label: "X Position", value: +c.x.toFixed(2) },
-              z: { label: "Z Position", value: +c.z.toFixed(2) },
+              x: {
+                label: host ? "Face X (mm)" : "X Position",
+                value: +(initial?.x ?? c.x).toFixed(2),
+              },
+              z: {
+                label: host ? "Face Y (mm)" : "Z Position",
+                value: +(initial?.y ?? c.z).toFixed(2),
+              },
             },
           },
         ],
         (v) =>
           change(() => {
-            const { dia, cbDia, cbDepth } = resolveHoleDims(v);
-            f.ops ??= [];
-            const isBlind = v.holeType === 3;
-            const h = isBlind ? Math.min(cbDepth, sz.y) : sz.y + 4;
-            const yPos = isBlind ? box.max.y - h / 2 + 0.5 : c.y;
-            f.ops.push({
-              cut: true,
-              item: {
-                type: "Cylinder",
-                name: ["Through Hole", "CBore Hole", "CSink Hole", "Blind Hole"][
-                  v.holeType
-                ],
-                radius: dia / 2,
-                height: h,
-                x: v.x,
-                y: yPos,
-                z: v.z,
-              },
-            });
-            if (v.holeType === 1) {
-              f.ops.push({
-                cut: true,
-                item: {
-                  type: "Cylinder",
-                  name: "Counterbore Head",
-                  radius: Math.max(cbDia, dia + 2) / 2,
-                  height: cbDepth + 1,
-                  x: v.x,
-                  y: box.max.y - cbDepth / 2 + 0.5,
-                  z: v.z,
-                },
-              });
-            } else if (v.holeType === 2) {
-              f.ops.push({
-                cut: true,
-                item: {
-                  type: "Cylinder",
-                  name: "Countersink Cone",
-                  radius: dia / 2,
-                  radiusTop: Math.max(cbDia, dia + 2) / 2,
-                  radiusBottom: dia / 2,
-                  height: cbDepth,
-                  x: v.x,
-                  y: box.max.y - cbDepth / 2 + 0.4,
-                  z: v.z,
-                },
-              });
-            }
+            (f.ops ??= []).push(...holeTools(v));
           }),
         {
           icon: "Hole Wizard",
-          info: "Pick an ANSI Metric bolt size (M4–M16) or Custom dimensions. Live yellow preview shown in 3D.",
+          info: host
+            ? "Click on the highlighted face to position the hole or enter local coordinates."
+            : "Select a size or enter custom dimensions. The hole starts on the top plane.",
           onPreview: (v) => {
             previewGroup.traverse((o) => o.geometry?.dispose());
             previewGroup.clear();
-            const { dia } = resolveHoleDims(v);
-            const cyl = new T.CylinderGeometry(dia / 2, dia / 2, sz.y + 8, 36);
-            cyl.translate(v.x, c.y, v.z);
-            previewGroup.add(new T.Mesh(cyl, previewMat));
+            previewMat.depthTest = false;
+            previewMat.opacity = 0.48;
+            for (const op of holeTools(v)) {
+              const mesh = new T.Mesh(geometry(op.item), previewMat);
+              mesh.renderOrder = 6;
+              previewGroup.add(mesh);
+            }
             render();
           },
           onCleanup: () => {
+            positionHole = null;
+
             previewGroup.traverse((o) => o.geometry?.dispose());
             previewGroup.clear();
             previewMat.dispose();
@@ -4804,122 +5733,8 @@ function act(n) {
 
     case "Extruded Cut":
     case "Extruded Boss/Base": {
-      if (!f || !line(f)) {
-        act("Rectangle");
-        return notice(
-          "Draw a sketch contour, then select Extruded Boss/Base or Extruded Cut",
-        );
-      }
-      const cut = n === "Extruded Cut";
-      if (cut && !names.length) return notice("Extruded Cut requires an existing solid body");
-      const axisKey = { Front: "z", Top: "y", Right: "x" }[f.plane];
-      const previewMat = new T.MeshPhongMaterial({
-        color: 0xffc824,
-        transparent: true,
-        opacity: 0.56,
-        side: T.DoubleSide,
-      });
-      fit("Isometric");
-
-      const groups = [
-        {
-          title: "From",
-          fields: {
-            offset: { label: "Offset", value: 0 },
-          },
-        },
-        {
-          title: "Direction 1",
-          fields: {
-            endCondition: {
-              label: "End Condition",
-              options: ["Blind", "Mid Plane", "Through All"],
-              value: 0,
-            },
-            depth: { label: "Depth (D1)", value: 25, min: 0.1 },
-            draft: { label: "Draft (°)", value: 0, min: -45, max: 45 },
-            reverse: { label: "Reverse Direction", type: "checkbox", value: false },
-            ...(cut ? { target: { label: "Target Body", options: names, value: 0 } } : {}),
-          },
-        },
-        {
-          title: "Direction 2 & Thin Feature",
-          fields: {
-            depth2: { label: "Direction 2 Depth (D2)", value: 0, min: 0 },
-            thin: { label: "Thin Feature", type: "checkbox", value: !f.closed },
-            thinWall: { label: "Wall Thickness (T1)", value: 3, min: 0.5, max: 50 },
-          },
-        },
-      ];
-
-      return openPropertyManager(
-        cut ? "Cut-Extrude" : "Boss-Extrude",
-        groups,
-        (v) => {
-          const endCond = ["Blind", "Mid Plane", "Through All"][v.endCondition];
-          const depthVal = endCond === "Through All" ? Math.max(v.depth, 160) : v.depth;
-          if (cut) {
-            combine(others[v.target], sel, true, {
-              ...f,
-              depth: depthVal,
-              depth2: v.depth2,
-              draft: v.draft,
-              thin: v.thin,
-              thinWall: v.thinWall,
-              endCondition: endCond,
-              reverse: v.reverse,
-              [axisKey]: v.offset,
-              name: "Cut-Extrude" + (sel + 1),
-            });
-          } else {
-            change(() => {
-              f.sketchName = f.name;
-              f.depth = depthVal;
-              f.depth2 = v.depth2;
-              f.draft = v.draft;
-              f.thin = v.thin;
-              f.thinWall = v.thinWall;
-              f.endCondition = endCond;
-              f.reverse = v.reverse;
-              f[axisKey] = v.offset;
-              f.name = "Boss-Extrude" + (sel + 1);
-            }, true);
-          }
-          tab = "Features";
-          ui();
-          fit("Isometric");
-        },
-        {
-          icon: n,
-          onPreview: (v) => {
-            previewGroup.traverse((o) => o.geometry?.dispose());
-            previewGroup.clear();
-            const endCond = ["Blind", "Mid Plane", "Through All"][v.endCondition];
-            const depthVal = endCond === "Through All" ? Math.max(v.depth, 160) : v.depth;
-            if (depthVal > 0) {
-              const g = geometry({
-                ...f,
-                depth: depthVal,
-                depth2: v.depth2,
-                draft: v.draft,
-                thin: v.thin,
-                thinWall: v.thinWall,
-                endCondition: endCond,
-                reverse: v.reverse,
-                [axisKey]: v.offset,
-              });
-              previewGroup.add(new T.Mesh(g, previewMat));
-            }
-            render();
-          },
-          onCleanup: () => {
-            previewGroup.traverse((o) => o.geometry?.dispose());
-            previewGroup.clear();
-            previewMat.dispose();
-            render();
-          },
-        },
-      );
+      if (!f || !line(f)) return chooseSupport(n);
+      return editExtrusion(f, n === "Extruded Cut");
     }
 
     case "Mass Properties":
@@ -5050,6 +5865,11 @@ function act(n) {
 
     case "Edit Feature":
     case "Smart Dimension": {
+      if (f.type === "Sketch" && f.depth && !f.revolve && n === "Edit Feature")
+        return editExtrusion(f, false, true);
+      if (f.type === "Sketch")
+        return enterSketchMode(sel, n === "Smart Dimension" ? n : "");
+
       const fields = { name: { value: f.name } };
       for (const k of [
         "width",
@@ -5390,6 +6210,18 @@ document.addEventListener("click", (e) => {
   }
 
   const actEl = e.target.closest("[data-act]");
+  if (actEl?.dataset.act === "Sketch" && !isDrawingDoc()) {
+    if (actEl.closest("#tabs")) {
+      tab = "Sketch";
+      ui();
+      return;
+    }
+    if (!inSketchMode) {
+      tab = "Sketch";
+      ui();
+      return chooseSupport();
+    }
+  }
   if (actEl) act(actEl.dataset.act);
 });
 
@@ -5398,7 +6230,7 @@ $("#tree").ondblclick = () => {
     if (drwSel >= 0) editDrawingEntity(drwSel);
     return;
   }
-  if (item()) act("Edit Feature");
+  if (item() && !inSketchMode && !propOpen) act("Edit Feature");
 };
 
 function download(data, ext) {
@@ -5432,7 +6264,27 @@ $("#file").onchange = async (e) => {
 };
 
 window.onkeydown = (e) => {
+  if (propOpen && e.key === "Escape") {
+    e.preventDefault();
+    closePropertyManager();
+    return;
+  }
   if (modal.open || e.target.matches("input, select, textarea")) return;
+  if (
+    !inSketchMode &&
+    selectedFace?.support &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !propOpen
+  ) {
+    const shortcut = { l: "Line", r: "Rectangle", c: "Circle" }[
+      e.key.toLowerCase()
+    ];
+    if (shortcut) {
+      e.preventDefault();
+      return act(shortcut);
+    }
+  }
   if (e.key === "F9") {
     e.preventDefault();
     $("#pane-collapse").click();
@@ -5461,10 +6313,17 @@ window.onkeydown = (e) => {
       7: "Isometric",
       8: plane,
     };
-    fit(map[e.key]);
+    if (inSketchMode) return;
+    if (e.key === "8") normalTo();
+    else fit(map[e.key]);
     return;
   }
   if (e.key === "Escape") {
+    stopPicking();
+    if (!inSketchMode) pendingFeature = "";
+    selectedPlane = false;
+    zoomBox.hidden = true;
+    zoomStart = null;
     startupPicker.hidden = true;
     closeModifyDim();
     closePopups();
@@ -5491,6 +6350,7 @@ window.onkeydown = (e) => {
         ui();
         return;
       }
+      if (pendingFeature) return act("Exit Sketch");
       endSketch();
       return;
     }
@@ -5499,7 +6359,35 @@ window.onkeydown = (e) => {
     rebuild();
     return;
   }
-  if (e.key === "Delete" && inSketchMode && sketchSel.length && activeSketch()) {
+  if (inSketchMode && !e.ctrlKey && !e.metaKey) {
+    if (
+      points.length === 1 &&
+      ["Circle", "Rectangle", "Center Rectangle"].includes(tool) &&
+      /^[0-9.]$/.test(e.key)
+    ) {
+      e.preventDefault();
+      typeSize(e.key);
+      return;
+    }
+    const shortcut = {
+      l: "Line",
+      c: "Circle",
+      r: "Rectangle",
+      d: "Smart Dimension",
+    }[e.key.toLowerCase()];
+    if (shortcut) {
+      e.preventDefault();
+      if (tool !== shortcut) act(shortcut);
+      return;
+    }
+  }
+  if (e.key === "Delete" && inSketchMode && !sketchSel.length) return;
+  if (
+    e.key === "Delete" &&
+    inSketchMode &&
+    sketchSel.length &&
+    activeSketch()
+  ) {
     e.preventDefault();
     commitSketchMutation((sk) => {
       sk.entities = sk.entities.filter((x) => !sketchSel.includes(x.id));
@@ -5517,6 +6405,7 @@ window.onkeydown = (e) => {
     finishDrwChain();
     return;
   }
+  if (e.key === "Enter" && propOpen) return propForm.requestSubmit();
   if (e.key === "Enter" && tool) return finish();
   const action =
     e.ctrlKey || e.metaKey

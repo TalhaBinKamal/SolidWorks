@@ -897,9 +897,13 @@ export function renderSketchSvg({
   unitFactor = 1,
   unitLen = "mm",
   dimPreview = null,
+  panX = 0,
+  panY = 0,
+  showGrid = true,
+  supportLoops = [],
 }) {
-  const cx = w / 2,
-    cy = h / 2;
+  const cx = w / 2 + panX,
+    cy = h / 2 + panY;
   const step = scale * 5;
   const pt = ([x, y]) => [cx + x * scale, cy - y * scale];
   const fmt = (v) => (v * unitFactor).toFixed(2);
@@ -918,6 +922,13 @@ export function renderSketchSvg({
     `<circle cx="${cx}" cy="${cy}" r="2.8" fill="#ffffff" stroke="#d12922" stroke-width="1.6"/>` +
     `</g>`;
 
+  if (!showGrid)
+    str = str.replace('fill="url(#sw-grid)"', 'fill="transparent"');
+  for (const loop of supportLoops)
+    str +=
+      '<polygon points="' +
+      loop.map(pt).join(" ") +
+      '" stroke="#1c4265" stroke-width="1.3" fill="none" pointer-events="none"/>';
   const renderEntity = (e, isOther = false) => {
     const isSel = !isOther && selectedIds.includes(e.id);
     const color = isOther

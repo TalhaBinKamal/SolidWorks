@@ -1704,3 +1704,80 @@ dialog#sheet {
     width: 196px;
   }
 }
+
+/* Context toolbar and in-canvas reference selection */
+#face-bar,
+#plane-chooser {
+  position: absolute;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: linear-gradient(#fff, #dde7f3);
+  border: 1px solid #7c94ae;
+  box-shadow: 1px 2px 5px #1d334633;
+  border-radius: 3px;
+  color: #163455;
+}
+#plane-chooser {
+  top: 50px;
+  left: 50%;
+  transform: translateX(-50%);
+  gap: 7px;
+  padding: 4px 9px;
+  white-space: nowrap;
+}
+#face-bar button,
+#plane-chooser button {
+  height: 26px;
+  padding: 3px 5px;
+}
+#face-bar .sw-ico,
+#plane-chooser .sw-ico {
+  width: 20px;
+  height: 20px;
+}
+#face-bar button:hover,
+#plane-chooser button:hover {
+  background: #ffe5a0;
+  border-color: #dda347;
+}
+#depth-handle {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 7;
+  overflow: visible;
+}
+#depth-handle g {
+  pointer-events: all;
+  cursor: grab;
+  touch-action: none;
+}
+#depth-handle g:active {
+  cursor: grabbing;
+}
+#size-box {
+  position: absolute;
+  z-index: 13;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid #5d809d;
+  background: #fffee7;
+  box-shadow: 0 2px 4px #152d4933;
+  padding: 4px 6px;
+}
+#size-box input {
+  margin-left: 4px;
+  width: 76px;
+  background: white;
+  border: 1px solid #6299ce;
+  padding: 3px;
+}
+.tree-row.indent-3 {
+  padding-left: 44px;
+}

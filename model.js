@@ -597,7 +597,10 @@ function shape(f) {
 
 export function geometry(f) {
   let g = shape(f);
-  if (f.planeOffset) g.translate(0, 0, f.planeOffset);
+  if (f.faceOffset) g.translate(0, 0, f.faceOffset);
+  if (f.support) {
+    g.applyMatrix4(new T.Matrix4().fromArray(f.support.matrix));
+  } else if (f.planeOffset) g.translate(0, 0, f.planeOffset);
   if (f.plane === "Top") g.rotateX(-tau / 4);
   if (f.plane === "Right") g.rotateY(tau / 4);
   g.rotateX(((f.rx || 0) * tau) / 360)
@@ -606,6 +609,7 @@ export function geometry(f) {
     .translate(f.x || 0, f.y || 0, f.z || 0);
 
   const ev = new Evaluator();
+  ev.useCDTClipping = true;
   ev.useGroups = false;
 
   if (f.shell && f.shell > 0 && g.index !== undefined) {

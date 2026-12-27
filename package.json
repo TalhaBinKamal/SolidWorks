@@ -5,7 +5,7 @@
   "scripts": {
     "build": "vite build --base=./",
     "dev": "vite",
-    "test": "node check.js"
+    "test": "node geometry-check.js && node check.js"
   },
   "repository": {
     "type": "git",

@@ -1,0 +1,232 @@
+import * as T from "three";
+
+// WebGL reports one triangle per hit. Join triangles by their actual shared
+// edges (extrusions duplicate vertices on seams), never by normal alone.
+const topology = new WeakMap();
+const V = T.Vector3;
+function buildTopology(g) {
+  const positions = g.attributes.position;
+  const corners = [],
+    weld = new Map(),
+    edges = new Map(),
+    triangles = [];
+  const count = g.index?.count ?? positions.count;
+  const ids = Array.from({ length: positions.count }, (_, i) => {
+    const v = new V().fromBufferAttribute(positions, i);
+    const key = [v.x, v.y, v.z].map((x) => Math.round(x * 1e5)).join(",");
+    if (!weld.has(key)) {
+      weld.set(key, corners.length);
+      corners.push(v);
+    }
+    return weld.get(key);
+  });
+  for (let i = 0; i < count; i += 3) {
+    const tri = [0, 1, 2].map(
+      (k) => ids[g.index ? g.index.getX(i + k) : i + k],
+    );
+    const verts = tri.map((j) => corners[j]);
+    const normal = T.Triangle.getNormal(...verts, new V());
+    const face = { verts, normal, edges: [], patch: null };
+    triangles.push(face);
+    if (!normal.lengthSq()) continue;
+    for (let j = 0; j < 3; j++) {
+      const a = tri[j],
+        b = tri[(j + 1) % 3];
+      const key = a < b ? a + ":" + b : b + ":" + a;
+      if (!edges.has(key))
+        edges.set(key, { a: corners[a], b: corners[b], faces: [] });
+      const edge = edges.get(key);
+      edge.faces.push(face);
+      face.edges.push(edge);
+    }
+  }
+  return triangles;
+}
+
+export function facePatch(hit) {
+  if (!hit?.object.isMesh) return null;
+  const g = hit.object.geometry;
+  if (!topology.has(g)) topology.set(g, buildTopology(g));
+  const seed = topology.get(g)[hit.faceIndex];
+  if (seed.patch) return seed.patch;
+  const flat = new Set([seed]);
+  for (const t of flat)
+    for (const edge of t.edges)
+      for (const n of edge.faces) {
+        if (n.normal.dot(seed.normal) > 0.9999999) flat.add(n);
+      }
+  // A cylindrical wall is made of narrow strips. Highlight the continuous
+  // surface but don't offer its individual facets as planar sketch supports.
+  const smooth = new Set(flat);
+  for (const t of smooth)
+    for (const edge of t.edges)
+      for (const n of edge.faces) {
+        if (n.normal.dot(t.normal) > 0.975) smooth.add(n);
+      }
+  const curved =
+    smooth.size > flat.size * 3 &&
+    [...smooth].some((t) => t.normal.dot(seed.normal) < 0.94);
+  const region = curved ? smooth : flat;
+  const boundary = [],
+    vertices = [];
+  let area = 0;
+  for (const t of region) {
+    vertices.push(...t.verts);
+    area += new T.Triangle(...t.verts).getArea();
+    for (const e of t.edges)
+      if (e.faces.filter((f) => region.has(f)).length === 1) boundary.push(e);
+  }
+  const patch = { vertices, boundary, area, curved, normal: seed.normal };
+  for (const t of region) t.patch = patch;
+  return patch;
+}
+
+function outlines(edges, local) {
+  const adjacent = new Map(),
+    left = new Set(edges),
+    loops = [];
+  for (const e of edges)
+    for (const v of [e.a, e.b]) {
+      if (!adjacent.has(v)) adjacent.set(v, []);
+      adjacent.get(v).push(e);
+    }
+  for (const first of left) {
+    const pts = [];
+    let a = first.a,
+      edge = first;
+    while (edge) {
+      pts.push(local(a));
+      left.delete(edge);
+      a = edge.a === a ? edge.b : edge.a;
+      if (a === first.a) break;
+      edge = adjacent.get(a).find((e) => left.has(e));
+    }
+    if (a === first.a && pts.length >= 3) loops.push(pts);
+  }
+  return loops;
+}
+
+export function supportFromHit(hit, patch) {
+  if (!patch || patch.curved) return null;
+  const z = patch.normal.clone().transformDirection(hit.object.matrixWorld);
+  if (z.dot(hit.rayDirection) > 0) z.negate();
+  const up =
+    Math.abs(z.y) > 0.99999 ? new V(0, 0, -Math.sign(z.y)) : new V(0, 1, 0);
+  const x = up.cross(z).normalize(),
+    y = z.clone().cross(x);
+  const frame = new T.Matrix4().makeBasis(x, y, z);
+  const local = frame.clone().invert().multiply(hit.object.matrixWorld);
+  const box = new T.Box3();
+  for (const vertex of patch.vertices)
+    box.expandByPoint(vertex.clone().applyMatrix4(local));
+  const midpoint = box.getCenter(new V());
+  const origin = midpoint.clone().applyMatrix4(frame);
+  frame.setPosition(origin);
+  const loops = outlines(patch.boundary, (v) => {
+    const p = v.clone().applyMatrix4(local).sub(midpoint);
+    return [+p.x.toFixed(6), +p.y.toFixed(6)];
+  });
+  return {
+    matrix: frame.toArray(),
+    size: box.getSize(new V()).toArray(),
+    loops,
+  };
+}
+
+export function faceOverlay(hit, patch, selected, clippingPlanes) {
+  const group = new T.Group();
+  const color = selected ? 0x2684ff : 0xff8c16;
+  const fill = new T.Mesh(
+    new T.BufferGeometry().setFromPoints(patch.vertices),
+    new T.MeshBasicMaterial({
+      color,
+      side: T.DoubleSide,
+      transparent: true,
+      opacity: selected ? 0.49 : 0.17,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
+      clippingPlanes,
+    }),
+  );
+  const outline = new T.LineSegments(
+    new T.BufferGeometry().setFromPoints(
+      patch.boundary.flatMap((e) => [e.a, e.b]),
+    ),
+    new T.LineBasicMaterial({
+      color: selected ? 0x004acf : 0xff6800,
+      clippingPlanes,
+      transparent: true,
+      depthWrite: false,
+    }),
+  );
+  fill.renderOrder = 4;
+  outline.renderOrder = 5;
+  group.add(fill, outline);
+  group.applyMatrix4(hit.object.matrixWorld);
+  return group;
+}
+
+export function sketchFrame(f) {
+  if (f.support) return new T.Matrix4().fromArray(f.support.matrix);
+  const m = new T.Matrix4();
+  if (f.plane === "Top") m.makeRotationX(-Math.PI / 2);
+  if (f.plane === "Right") m.makeRotationY(Math.PI / 2);
+  return m.multiply(new T.Matrix4().makeTranslation(0, 0, f.planeOffset || 0));
+}
+
+export function profileFromLoop(loop) {
+  const box = new T.Box2().setFromPoints(loop.map((p) => new T.Vector2(...p)));
+  const { x: cx, y: cy } = box.getCenter(new T.Vector2());
+  const { x: w, y: h } = box.getSize(new T.Vector2());
+  if (
+    loop.length >= 12 &&
+    loop.every(
+      ([x, y]) => Math.abs(Math.hypot(x - cx, y - cy) - w / 2) < w * 0.0001,
+    )
+  )
+    return { kind: "circle", cx, cy, r: w / 2 };
+  if (
+    loop.length === 4 &&
+    loop.every(
+      ([x, y]) => Math.abs(x - cx) === w / 2 && Math.abs(y - cy) === h / 2,
+    )
+  )
+    return {
+      kind: "rect",
+      x1: cx - w / 2,
+      y1: cy - h / 2,
+      x2: cx + w / 2,
+      y2: cy + h / 2,
+      fillets: [0, 0, 0, 0],
+    };
+  return { kind: "polygon", points: structuredClone(loop) };
+}
+
+export function faceSnaps(face) {
+  const snaps = [];
+  for (const loop of face?.loops || []) {
+    const profile = profileFromLoop(loop);
+    if (profile.kind === "circle") {
+      const { cx, cy, r } = profile;
+      snaps.push({ kind: "center", pt: [cx, cy] });
+      for (const [dx, dy] of [
+        [r, 0],
+        [-r, 0],
+        [0, r],
+        [0, -r],
+      ])
+        snaps.push({ kind: "quadrant", pt: [cx + dx, cy + dy] });
+      continue;
+    }
+    loop.forEach((pt, i) => {
+      const next = loop[(i + 1) % loop.length];
+      snaps.push(
+        { kind: "endpoint", pt },
+        { kind: "midpoint", pt: pt.map((v, k) => (v + next[k]) / 2) },
+      );
+    });
+  }
+  return snaps;
+}
