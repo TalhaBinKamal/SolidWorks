@@ -5,7 +5,7 @@
   "scripts": {
     "build": "vite build --base=./",
     "dev": "vite",
-    "test": "node geometry-check.js && node check.js && node workflow-check.js && node measure-check.js && node iges-check.js"
+    "test": "node geometry-check.js && node check.js && node workflow-check.js && node measure-check.js && node iges-check.js && node xt-check.js"
   },
   "repository": {
     "type": "git",
@@ -19,6 +19,7 @@
   },
   "homepage": "https://github.com/TalhaBinKamal/SolidWorks#readme",
   "dependencies": {
+    "@margoengine/brep": "^1.0.1",
     "lucide": "^1.96.0",
     "occt-import-js": "^0.0.23",
     "three": "^0.188.0",

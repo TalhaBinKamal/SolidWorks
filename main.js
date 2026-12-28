@@ -1541,7 +1541,7 @@ function openTaskPane(id) {
         <h5>Active Document</h5>
         <div style="font-size:11px;margin-bottom:6px"><b>${escape(doc.name + docExt())}</b></div>
         <button type="button" class="td-list-btn" data-act="Save">${ico("Save")} Save Web Project (.scadweb)</button>
-        <button type="button" class="td-list-btn" data-act="Save As">${ico("Save As")} Save As (STEP / IGES / STL / DXF...)</button>
+        <button type="button" class="td-list-btn" data-act="Save As">${ico("Save As")} Save As (STEP / X_T / IGES / STL...)</button>
         <button type="button" class="td-list-btn" data-act="Open">${ico("Open")} Open / Import CAD File...</button>
         <button type="button" class="td-list-btn" data-act="Insert Part">${ico("Insert Part")} Insert Part / CAD into Assembly</button>
         <button type="button" class="td-list-btn" data-act="Export STL">${ico("Export STL")} Quick Export Binary STL</button>
@@ -5366,7 +5366,7 @@ function act(n) {
       return openModal(
         "SOLIDWORKS 2014 Help & Quick Reference",
         `<p><b>Workflow:</b> Click a planar face and choose Sketch from its toolbar, or select a plane in the FeatureManager design tree → Switch to <b>Sketch</b> → Draw a Rectangle, Circle, Straight Slot, or Polygon → Select <b>Extruded Boss/Base</b> or <b>Revolved Boss/Base</b>.</p>
-         <p><b>File Formats (Read &amp; Write):</b> Use <b>File → Save As</b> (Ctrl+Shift+S) to export standards-compliant files that open directly in Windows SOLIDWORKS: <b>STEP AP214/AP203 (.step)</b>, <b>IGES 5.3 (.igs)</b>, <b>ACIS (.sat)</b>, <b>STL</b>, <b>3MF</b>, <b>AMF</b>, <b>VRML</b>, <b>OBJ</b>, <b>PLY</b>, <b>glTF/GLB</b>, <b>COLLADA</b>, <b>USDZ</b>, <b>DXF</b>, <b>SVG</b>, <b>PDF</b>, <b>PNG/JPG/TIF/BMP</b>, and <b>eDrawings HTML</b>. Use <b>Ctrl+S</b> (<code>.scadweb</code>) to save full parametric sketches &amp; features for reopening here.</p>
+         <p><b>File Formats (Read &amp; Write):</b> Use <b>File → Save As</b> (Ctrl+Shift+S) to export standards-compliant files that open directly in Windows SOLIDWORKS: <b>STEP AP214/AP203 (.step)</b>, <b>Parasolid Text (.x_t)</b>, <b>IGES 5.3 (.igs)</b>, <b>ACIS (.sat)</b>, <b>STL</b>, <b>3MF</b>, <b>AMF</b>, <b>VRML</b>, <b>OBJ</b>, <b>PLY</b>, <b>glTF/GLB</b>, <b>COLLADA</b>, <b>USDZ</b>, <b>DXF</b>, <b>SVG</b>, <b>PDF</b>, <b>PNG/JPG/TIF/BMP</b>, and <b>eDrawings HTML</b>. Use <b>Ctrl+S</b> (<code>.scadweb</code>) to save full parametric sketches &amp; features for reopening here.</p>
          <p><b>Classic 2014 Controls:</b> Drag the <b>Blue Rollback Bar</b> or click ▲/▼ to step through feature history. Click <b>&raquo;</b> on the tree header to open the <b>Display Pane</b>. Press <b>Spacebar</b> for the <b>View Selector Cube</b>. Press <b>S</b> for the contextual <b>Shortcut Bar</b>. Right-click anywhere for the <b>Context Toolbar</b>.</p>
          <p>Press <b>M</b> for <b>Measure</b>. Pick a face, edge or vertex and then a second reference. Choose <b>Point-to-Point</b> to measure between arbitrary locations. Click empty space to clear or press Esc to close.</p>
          <p><b>Shortcuts:</b> F (Zoom to Fit), F9 (Toggle Tree), Ctrl+1..7 (Standard Views), Ctrl+8 (Normal To), Ctrl+O (Open), Ctrl+S (Save), Ctrl+Shift+S (Save As), Ctrl+Z/Y (Undo/Redo), Esc (Cancel).</p>`,
@@ -6533,6 +6533,7 @@ function openSaveAsDialog(initialFormatId) {
     : [
         "step",
         "step203",
+        "x_t",
         "iges",
         "sat",
         "stl",
@@ -6636,6 +6637,7 @@ function openSaveAsDialog(initialFormatId) {
           notice(`Saved ${outName} (${fmtMeta?.label || formatId})`);
         })
         .catch((err) => {
+          if (err.name === "AbortError") return notice("Export cancelled.");
           notice(`Save As failed: ${err.message || err}`);
           openModal(
             "SOLIDWORKS Save As",
@@ -6676,7 +6678,10 @@ function openSaveAsDialog(initialFormatId) {
   };
 
   typeEl.onchange = syncSaveAsUi;
-  nameEl.oninput = syncSaveAsUi;
+  nameEl.oninput = () => {
+    if (!isDrawingDoc() && /\.x_t$/i.test(nameEl.value.trim())) typeEl.value = "x_t";
+    syncSaveAsUi();
+  };
   modalForm.querySelectorAll("[data-sa-fmt]").forEach((btn) => {
     btn.onclick = () => {
       typeEl.value = btn.dataset.saFmt;
@@ -6744,7 +6749,9 @@ async function handleImportFile(file, mode = "Open") {
         }
       }, true);
       if (isDrawingDoc()) fitSheet2d();
+      else if (res.format === "Parasolid") fit("Isometric");
       notice(res.summary);
+      if (res.warning) openModal("Parasolid Import", `<p>${escape(res.warning)}</p>`, null, { cancelText: "" });
       return;
     }
 
@@ -6844,6 +6851,7 @@ async function handleImportFile(file, mode = "Open") {
       }
     }
   } catch (err) {
+    if (err.name === "AbortError") return notice("Open cancelled.");
     const msg = err?.message || "Unable to read the selected CAD file.";
     notice(msg);
     openModal(

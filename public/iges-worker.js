@@ -37,7 +37,14 @@ self.onmessage = async ({ data: file }) => {
             .join("");
       items.push(item);
     }
-    self.postMessage({ items });
+    const coveredFaces = (result.meshes || []).reduce(
+      (sum, mesh) =>
+        sum +
+        (mesh.brep_faces || []).filter((face) => face.last >= face.first)
+          .length,
+      0,
+    );
+    self.postMessage({ items, coveredFaces });
   } catch {
     self.postMessage({
       error:

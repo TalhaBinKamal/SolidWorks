@@ -6,6 +6,7 @@
 // - Documents & Images: PDF 1.4, PNG, JPEG, TIFF, BMP, eDrawings HTML, plus .scadweb parametric workspace project.
 
 import * as T from "three";
+import { convertXT, rememberXT, originalXT } from "./parasolid";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { STLExporter } from "three/addons/exporters/STLExporter.js";
 import { OBJExporter } from "three/addons/exporters/OBJExporter.js";
@@ -54,6 +55,15 @@ export const SAVE_FORMATS = [
     modes: ["Part", "Assembly"],
     desc: "ISO 10303-21 AP203 Configuration Controlled 3D B-Rep solid/surface model. Opens directly in Windows SOLIDWORKS and all ISO-compliant CAD systems.",
     options: ["units"],
+  },
+  {
+    id: "x_t",
+    ext: "x_t",
+    label: "Parasolid Text (*.x_t)",
+    category: "3D CAD Exchange (Opens in Desktop SOLIDWORKS)",
+    modes: ["Part", "Assembly"],
+    desc: "Keeps original Parasolid data for unchanged X_T imports in this session. New or edited closed solids use planar faces, so curved surfaces are faceted. Feature history and mates are omitted.",
+    options: [],
   },
   {
     id: "iges",
@@ -2049,7 +2059,12 @@ export async function exportDocument({
   }
 
   // 4. All 3D CAD & Mesh Formats require at least one visible solid mesh
-  const data = collectMeshData(meshes, unitKey);
+  if (formatId === "x_t") {
+    const original = originalXT(doc, meshes);
+    if (original) return { fileName: fullFileName, blob: original };
+  }
+  // The XT writer always expects internal millimetres, regardless of display units.
+  const data = collectMeshData(meshes, formatId === "x_t" ? "mm" : unitKey);
   if (!data.triangles.length) {
     disposeGroup(data.group);
     throw new Error(
@@ -2058,6 +2073,12 @@ export async function exportDocument({
   }
 
   try {
+    if (formatId === "x_t") {
+      if (data.bodies.length !== meshes.length)
+        throw new Error("A body has no usable faces. Repair or hide it before exporting.");
+      const text = await convertXT({ bodies: data.bodies });
+      return { fileName: fullFileName, blob: new Blob([text], { type: "application/octet-stream" }) };
+    }
     if (formatId === "step" || formatId === "step203") {
       const text = exportSTEP(
         data,
@@ -2674,7 +2695,7 @@ function importIGES(text) {
   throw new Error("No supported IGES geometry entities (128/106/110) found");
 }
 
-function importParasolidXT(text) {
+function legacyFacets(text) {
   let unitScale = 1;
   if (/UNITS=IN\b/i.test(text)) unitScale = 25.4;
   else if (/UNITS=M\b/i.test(text)) unitScale = 1000;
@@ -2717,7 +2738,7 @@ function importParasolidXT(text) {
   }
   if (positions.length) return positions;
   throw new Error(
-    "This Parasolid file contains NURBS B-Rep topology requiring the licensed Siemens Parasolid kernel. Export as STEP (.step), IGES (.igs), or STL (.stl) for full import.",
+    "Invalid POINT/FACET data.",
   );
 }
 
@@ -3270,7 +3291,7 @@ export async function importFile(file) {
     const psIdx = latin.indexOf("**ABCDEFGHIJKLMNOPQRSTUVWXYZ");
     if (psIdx >= 0) {
       try {
-        const positions = importParasolidXT(latin.slice(psIdx));
+        const positions = legacyFacets(latin.slice(psIdx));
         return {
           kind: "mesh",
           name: baseName,
@@ -3301,7 +3322,7 @@ export async function importFile(file) {
       .trimStart();
     if (head.startsWith("{")) ext = "scadweb";
     else if (head.startsWith("ISO-10303-21")) ext = "step";
-    else if (head.startsWith("**ABCDEFGHIJKLMNOPQRSTUVWXYZ")) ext = "x_t";
+    else if (head.startsWith("**ABCDEFGHIJKLMNOPQRSTUVWXYZ") || /^T\d+ : TRANSMIT FILE/.test(head)) ext = "x_t";
     else if (head.startsWith("#VRML")) ext = "wrl";
     else if (head.startsWith("ply")) ext = "ply";
     else if (head.startsWith("OFF")) ext = "off";
@@ -3389,21 +3410,30 @@ export async function importFile(file) {
       summary: `Imported IGES surfaces "${baseName}" (${Math.round(res.positions.length / 9).toLocaleString()} faces)`,
     };
   }
-  if (ext === "x_t" || ext === "xmt_txt") {
-    const text = new TextDecoder("utf-8").decode(bytes);
-    const positions = importParasolidXT(text);
+  if (["x_t", "xmt_txt", "x_b", "xmt_bin"].includes(ext)) {
+    const head = new TextDecoder().decode(bytes.subarray(0, 1024));
+    // Older project fixtures stored a line-oriented triangle list.
+    if (!head.startsWith("**") && !/^T\d+ /.test(head) && /^ *POINT +\d+ /m.test(head)) {
+      const positions = legacyFacets(new TextDecoder().decode(bytes));
+      return { kind: "mesh", name: baseName, format: "Facets", positions,
+        summary: `Imported ${positions.length / 9} legacy facets` };
+    }
+    // The worker accepts neutral binary as well. Only reuse a text source
+    // for Save As, even when a file has been given the wrong extension.
+    const header = new TextDecoder().decode(bytes.subarray(0, 65536));
+    const textStream = /^(?:\*\*END_OF_HEADER[^\r\n]*[\r\n]+)?T\d+ /m.test(header);
+    const { items, warnings } = await convertXT({ bytes });
+    if (textStream) rememberXT(items, file);
     return {
-      kind: "mesh",
-      name: baseName,
+      kind: "document",
       format: "Parasolid",
-      positions,
-      summary: `Imported Parasolid "${baseName}" (${Math.round(positions.length / 9).toLocaleString()} faces)`,
+      doc: {
+        name: baseName, docType: "Part", items,
+        customProps: { Description: "Imported Parasolid", PartNo: baseName },
+      },
+      warning: warnings.length ? `The preview may be incomplete. ${warnings[0]} Check the geometry before measuring or exporting changes.` : "",
+      summary: `Opened ${name} · Parasolid · ${items.length} ${items.length === 1 ? "body" : "bodies"}`,
     };
-  }
-  if (ext === "x_b" || ext === "xmt_bin") {
-    throw new Error(
-      `Binary Parasolid (${name}) requires the licensed Siemens Parasolid kernel. In Windows SOLIDWORKS, export as STEP (.step), IGES (.igs), ACIS (.sat), or STL (.stl).`,
-    );
   }
   if (ext === "sat") {
     const text = new TextDecoder("utf-8").decode(bytes);

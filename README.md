@@ -73,6 +73,12 @@ In Safari, tap **Open → Choose File** and browse Files for an .igs or .iges fi
 
 The reader uses [occt-import-js 0.0.23](https://github.com/kovacsv/occt-import-js) and Open CASCADE. The build distributes the unmodified runtime and its licenses in the iges directory.
 
+## Parasolid Text (.x_t)
+
+Use **File → Open** or drop a `.x_t` or `.xmt_txt` model on the workspace. **Insert Part** adds the bodies to the current model. The app reads supported Parasolid records locally using [Margo B-Rep](https://www.npmjs.com/package/@margoengine/brep) and retries failed surface meshing with OpenCascade. Some schema revisions and specialty surfaces are unsupported. If you see an incomplete preview warning, check the source before using measurements or editing the model.
+
+Choose **File → Save As → Parasolid Text (`*.x_t`)** for a part or assembly. An unchanged text model opened in this session is copied byte for byte, including original analytic surfaces. This shortcut expires when you reload the page or reopen a saved web project. New or modified models export visible closed solids in Parasolid V13 text with planar faces, shared edges and vertices. Curves become facets. Open sheets, non-manifold meshes and nested cavities cannot be rebuilt by this exporter. Use **Save** for a separate `.scadweb` project with editable history.
+
 ## Save As & Multi-Format File I/O
 
 Use **File → Save As** (`Ctrl+Shift+S`) or the **Save As** toolbar button to choose a file name, target format, and export options (Binary/ASCII encoding, coordinate units, and 3D Viewport vs. 4-View Drawing Sheet capture). Every export format is standards-compliant and opens directly in desktop Windows SOLIDWORKS or standard CAD/graphics tools:
@@ -80,4 +86,4 @@ Use **File → Save As** (`Ctrl+Shift+S`) or the **Save As** toolbar button to c
 - **3D CAD Exchange (Opens directly in Windows SOLIDWORKS 2014–2026)**: **STEP AP214 & AP203** (`.step`/`.stp` — full ISO-10303-21 `ADVANCED_BREP_SHAPE_REPRESENTATION` with planes, edges, colors & units), **IGES 5.3** (`.igs`/`.iges` — strict 80-column Manifold Solid B-Rep Type 186/514/510/508/504/502), **ACIS SAT v7.0** (`.sat` — full B-Rep `body → lump → shell → face → loop → coedge → edge → vertex → point` topology), and **BREP** (`.brep`, OpenCascade import). STEP/IGES/BREP import uses OpenCascade WASM (`occt-import-js`) with an automatic pure-JS fallback.
 - **3D Printing, Mesh & Visualization**: **STL** (Binary & ASCII), **3MF**, **AMF**, **VRML 2.0** (`.wrl`), **Wavefront OBJ**, **PLY** (Binary & ASCII), **glTF / GLB**, **COLLADA** (`.dae`), **USDZ**, **FBX** (import), **OFF**, and **ScanTo3D XYZ**.
 - **2D CAD, Documents & Images**: **AutoCAD R12 DXF** (`LTYPE` + `LAYER` tables + extents, read & write), **SVG** (read & write), **Adobe PDF 1.4**, **PNG**, **JPEG**, **TIFF**, **Windows BMP**, and **eDrawings Web HTML**.
-- **Web Workspace Project**: `.scadweb` (`Ctrl+S`) preserves the full parametric feature tree, sketches, dimensions, and 2D drawings to reopen in this web app. (Proprietary binary Windows `.SLDPRT`/`.SLDASM`/`.SLDDRW` and Siemens Parasolid `.x_t`/`.x_b` files require licensed desktop kernels; export STEP/IGES/ACIS/STL/3MF/OBJ/DXF to exchange between this app and Windows SOLIDWORKS.)
+- **Web Workspace Project**: `.scadweb` (`Ctrl+S`) preserves the full parametric feature tree, sketches, dimensions, and 2D drawings to reopen in this web app. (Proprietary binary Windows `.SLDPRT`/`.SLDASM`/`.SLDDRW` files require licensed desktop kernels; export STEP/IGES/ACIS/STL/3MF/OBJ/DXF to exchange between this app and Windows SOLIDWORKS.)
