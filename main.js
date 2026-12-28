@@ -1,3 +1,4 @@
+import { legacyXT } from "./parasolid";
 import { openIges } from "./iges";
 import { sensorStatus, sensorDialog } from "./measureSensors";
 import { openMeasure } from "./measure";
@@ -6581,6 +6582,9 @@ function openSaveAsDialog(initialFormatId) {
       </div>
       <div class="saveas-opts" id="sa-opts">
         <div class="saveas-opts-title">Export Options</div>
+        <div class="saveas-opt-row" id="sa-opt-round">
+          <label><input name="restore" type="checkbox" checked /> Restore circular faces from older web exports</label>
+        </div>
         <div class="saveas-opt-row" id="sa-opt-binary">
           <span>File encoding</span>
           <select name="binary">
@@ -6628,7 +6632,7 @@ function openSaveAsDialog(initialFormatId) {
         fileName,
         doc,
         meshes,
-        options: { unit, binary, capture },
+        options: { unit, binary, capture, restore: frm.elements.restore.checked },
         captureCanvas: captureExportCanvas,
         massInfo,
       })
@@ -6671,7 +6675,10 @@ function openSaveAsDialog(initialFormatId) {
     optBin.style.display = hasBin ? "flex" : "none";
     optUnit.style.display = hasUnit ? "flex" : "none";
     optCap.style.display = hasCap ? "flex" : "none";
-    optsBox.style.display = hasBin || hasUnit || hasCap ? "flex" : "none";
+    const canRepair = legacyXT(doc) && ["x_t", "step", "step203"].includes(fmt.id);
+    $("#sa-opt-round").style.display = canRepair ? "flex" : "none";
+    if (canRepair) descEl.textContent = "This older web export stores curves as facets. The repair estimates circular dimensions from the rim points. Check the dimensions before manufacturing. Clear the box to keep the facets.";
+    optsBox.style.display = canRepair || hasBin || hasUnit || hasCap ? "flex" : "none";
     modalForm.querySelectorAll("[data-sa-fmt]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.saFmt === fmt.id);
     });

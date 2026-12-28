@@ -6,7 +6,9 @@
 // - Documents & Images: PDF 1.4, PNG, JPEG, TIFF, BMP, eDrawings HTML, plus .scadweb parametric workspace project.
 
 import * as T from "three";
-import { convertXT, rememberXT, originalXT } from "./parasolid";
+import { roundIntent } from "./roundFaces";
+import { stepBodies } from "./stepBodies";
+import { convertXT, rememberXT, originalXT, legacyXT } from "./parasolid";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { STLExporter } from "three/addons/exporters/STLExporter.js";
 import { OBJExporter } from "three/addons/exporters/OBJExporter.js";
@@ -44,7 +46,7 @@ export const SAVE_FORMATS = [
     label: "STEP AP214 (*.step;*.stp) — Recommended for Windows SOLIDWORKS",
     category: "3D CAD Exchange (Opens in Desktop SOLIDWORKS)",
     modes: ["Part", "Assembly"],
-    desc: "ISO 10303-21 AP214 B-Rep solid/surface model (ADVANCED_BREP with planes, edges, colors & units). Opens directly in Windows SOLIDWORKS, Fusion 360, Inventor, FreeCAD & NX.",
+    desc: "ISO 10303-21 AP214 B-Rep solid/surface model (ADVANCED_BREP with analytic round faces, colors & units). Opens directly in Windows SOLIDWORKS, Fusion 360, Inventor, FreeCAD & NX.",
     options: ["units"],
   },
   {
@@ -62,7 +64,7 @@ export const SAVE_FORMATS = [
     label: "Parasolid Text (*.x_t)",
     category: "3D CAD Exchange (Opens in Desktop SOLIDWORKS)",
     modes: ["Part", "Assembly"],
-    desc: "Keeps original Parasolid data for unchanged X_T imports in this session. New or edited closed solids use planar faces, so curved surfaces are faceted. Feature history and mates are omitted.",
+    desc: "Exports closed solids with analytic circles and round walls where supported. Other curves may be faceted. Unchanged X_T imports keep their original geometry unless repair is selected.",
     options: [],
   },
   {
@@ -334,7 +336,7 @@ const r6 = (n) => {
 function stepReal(n) {
   const v = Math.abs(n) < 1e-10 ? 0 : n;
   if (v === 0) return "0.";
-  const s = Number(v.toFixed(7)).toString();
+  const s = Number(v.toFixed(12)).toString();
   if (s.includes("e") || s.includes("E")) {
     const [m, e] = s.toUpperCase().split("E");
     return (m.includes(".") ? m : m + ".") + "E" + e;
@@ -499,6 +501,7 @@ function collectMeshData(meshes, unitKey = "mm") {
       bodySeq++;
       bodies.push({
         name: m.name || `SolidBody${bodySeq}`,
+        featureIndex: m.userData.id ?? bodySeq - 1,
         vertices: bVerts,
         triangles: bTris,
         color: bodyColor,
@@ -619,104 +622,12 @@ function exportSTEP(data, docName, ap = "AP214", unitKey = "mm") {
   const openSurfaceIds = [];
   const styledItems = [];
 
-  for (const body of data.bodies) {
-    const verts = body.vertices;
-    const tris = body.triangles;
-    if (!tris.length) continue;
-
-    // Emit CARTESIAN_POINT and VERTEX_POINT per vertex
-    const ptIds = new Array(verts.length);
-    const vpIds = new Array(verts.length);
-    for (let i = 0; i < verts.length; i++) {
-      const [x, y, z] = verts[i];
-      ptIds[i] = add(
-        `CARTESIAN_POINT('',(${stepReal(x)},${stepReal(y)},${stepReal(z)}))`,
-      );
-      vpIds[i] = add(`VERTEX_POINT('',#${ptIds[i]})`);
-    }
-
-    // Deduplicate canonical undirected edges u < v -> EDGE_CURVE
-    const edgeCache = new Map();
-    const getEdgeCurve = (u, v) => {
-      const forward = u < v;
-      const a = forward ? u : v;
-      const b = forward ? v : u;
-      const key = `${a}|${b}`;
-      let ecId = edgeCache.get(key);
-      if (ecId === undefined) {
-        const pa = verts[a];
-        const pb = verts[b];
-        const dx = pb[0] - pa[0];
-        const dy = pb[1] - pa[1];
-        const dz = pb[2] - pa[2];
-        const len = Math.hypot(dx, dy, dz) || 1;
-        const dId = add(
-          `DIRECTION('',(${stepReal(dx / len)},${stepReal(dy / len)},${stepReal(dz / len)}))`,
-        );
-        const vId = add(`VECTOR('',#${dId},1.)`);
-        const lId = add(`LINE('',#${ptIds[a]},#${vId})`);
-        ecId = add(`EDGE_CURVE('',#${vpIds[a]},#${vpIds[b]},#${lId},.T.)`);
-        edgeCache.set(key, ecId);
-      }
-      return { ecId, forward };
-    };
-
-    const faceIds = [];
-    for (let t = 0; t < tris.length; t++) {
-      const [a, b, c] = tris[t];
-      const pa = verts[a];
-      const pb = verts[b];
-      const pc = verts[c];
-      const abx = pb[0] - pa[0],
-        aby = pb[1] - pa[1],
-        abz = pb[2] - pa[2];
-      const acx = pc[0] - pa[0],
-        acy = pc[1] - pa[1],
-        acz = pc[2] - pa[2];
-      let nx = aby * acz - abz * acy;
-      let ny = abz * acx - abx * acz;
-      let nz = abx * acy - aby * acx;
-      const nLen = Math.hypot(nx, ny, nz);
-      const abLen = Math.hypot(abx, aby, abz);
-      if (nLen < 1e-10 || abLen < 1e-10) continue;
-      nx /= nLen;
-      ny /= nLen;
-      nz /= nLen;
-      const ux = abx / abLen,
-        uy = aby / abLen,
-        uz = abz / abLen;
-
-      const nDir = add(
-        `DIRECTION('',(${stepReal(nx)},${stepReal(ny)},${stepReal(nz)}))`,
-      );
-      const xDir = add(
-        `DIRECTION('',(${stepReal(ux)},${stepReal(uy)},${stepReal(uz)}))`,
-      );
-      const axId = add(`AXIS2_PLACEMENT_3D('',#${ptIds[a]},#${nDir},#${xDir})`);
-      const planeId = add(`PLANE('',#${axId})`);
-
-      const e0 = getEdgeCurve(a, b);
-      const e1 = getEdgeCurve(b, c);
-      const e2 = getEdgeCurve(c, a);
-      const oe0 = add(
-        `ORIENTED_EDGE('',*,*,#${e0.ecId},${e0.forward ? ".T." : ".F."})`,
-      );
-      const oe1 = add(
-        `ORIENTED_EDGE('',*,*,#${e1.ecId},${e1.forward ? ".T." : ".F."})`,
-      );
-      const oe2 = add(
-        `ORIENTED_EDGE('',*,*,#${e2.ecId},${e2.forward ? ".T." : ".F."})`,
-      );
-      const loopId = add(`EDGE_LOOP('',(#${oe0},#${oe1},#${oe2}))`);
-      const boundId = add(`FACE_OUTER_BOUND('',#${loopId},.T.)`);
-      const faceId = add(`ADVANCED_FACE('',(#${boundId}),#${planeId},.T.)`);
-      faceIds.push(faceId);
-    }
-
+  const scale = (UNIT_SCALES[unitKey] || UNIT_SCALES.mm).factor;
+  for (const { body, faceIds, closed } of stepBodies(data.bodies, scale, add, stepReal)) {
     if (!faceIds.length) continue;
     const bName = String(body.name || "Body").replace(/[^A-Za-z0-9_\-. ]/g, "_");
     let itemId;
-    if (body.isClosed) {
+    if (closed) {
       const shellId = add(
         `CLOSED_SHELL('',(${faceIds.map((f) => `#${f}`).join(",")}))`,
       );
@@ -2059,12 +1970,20 @@ export async function exportDocument({
   }
 
   // 4. All 3D CAD & Mesh Formats require at least one visible solid mesh
-  if (formatId === "x_t") {
+  const repair = legacyXT(doc) && options.restore === true;
+  if (formatId === "x_t" && !repair) {
     const original = originalXT(doc, meshes);
     if (original) return { fileName: fullFileName, blob: original };
   }
-  // The XT writer always expects internal millimetres, regardless of display units.
-  const data = collectMeshData(meshes, formatId === "x_t" ? "mm" : unitKey);
+  // Recover curves in model mm. STEP converts lengths only when writing them.
+  const brep = ["x_t", "step", "step203"].includes(formatId);
+  const data = collectMeshData(meshes, brep ? "mm" : unitKey);
+  if (brep) {
+    for (const body of data.bodies) {
+      const item = doc.items[body.featureIndex];
+      body.intent = roundIntent(item, repair && item?.format === "Parasolid");
+    }
+  }
   if (!data.triangles.length) {
     disposeGroup(data.group);
     throw new Error(
@@ -3423,7 +3342,7 @@ export async function importFile(file) {
     const header = new TextDecoder().decode(bytes.subarray(0, 65536));
     const textStream = /^(?:\*\*END_OF_HEADER[^\r\n]*[\r\n]+)?T\d+ /m.test(header);
     const { items, warnings } = await convertXT({ bytes });
-    if (textStream) rememberXT(items, file);
+    if (textStream) rememberXT(items, file, /^APPL=SolidWorks Web;\r?$/m.test(header) && !warnings.length);
     return {
       kind: "document",
       format: "Parasolid",

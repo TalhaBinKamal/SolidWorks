@@ -326,6 +326,74 @@ try {
   console.log(
     "Verified cylindrical faces, drilled faces, arc distances, disconnected edges, finite surfaces, planes, body separation and square-inch conversion.",
   );
+
+  // Test the exported topology, independent of how smooth the viewport looks.
+  const { exportDocument } = await server.ssrLoadModule("/fileio.js");
+  const stock = { type: "Block", height: 30, width: 60, depth: 42 };
+  const shaft = { type: "Cylinder", height: 50, radius: 6 };
+  const sketch = {
+    type: "Sketch",
+    plane: "Top",
+    depth: 35,
+    entities: [{ kind: "circle", r: 8, cx: 0, cy: 0 }],
+  };
+  const cut = (...items) => ({
+    ...stock,
+    ops: items.map((item) => ({ cut: true, item })),
+  });
+  const tilt = { rx: 30, ry: 12, rz: 10, x: 10, z: 5 };
+  const slot = {
+    ...sketch,
+    depth: 55,
+    y: -25,
+    entities: [{ kind: "slot", x1: -12, x2: 12, y1: 0, y2: 0, r: 7 }],
+  };
+  const tube = {
+    ...sketch,
+    entities: [...sketch.entities, { kind: "circle", cx: 0, cy: 0, r: 3 }],
+  };
+  const counterbore = cut(shaft, { ...shaft, radius: 10, height: 10, y: 12 });
+  const countersink = cut(shaft, {
+    ...shaft,
+    radiusBottom: 6,
+    radiusTop: 10,
+    height: 5.01,
+    y: 12.505,
+  });
+  for (const [feature, faces, cylinders, cones = 0] of [
+    [cut(sketch), 8, 1],
+    [{ ...stock, ops: [{ item: sketch }] }, 8, 1],
+    [{ ...cut({ ...shaft, ...tilt }), ...tilt }, 7, 1],
+    [cut(slot), 10, 2],
+    [tube, 4, 2],
+    [counterbore, 9, 2],
+    [countersink, 8, 1, 1],
+    [{ ...shaft, radiusBottom: 6, radiusTop: 10 }, 3, 0, 1],
+    [{ type: "Sphere", radius: 6 }, 1, 0],
+  ]) {
+    const { blob } = await exportDocument({
+      doc: { name: "test", items: [feature] },
+      meshes: [make(feature)],
+      formatId: "step",
+    });
+    const step = await blob.text();
+    const count = (type) => step.split("=" + type + "(").length - 1;
+    assert.equal(count("MANIFOLD_SOLID_BREP"), 1);
+    assert.equal(count("ADVANCED_FACE"), faces);
+    assert.equal(count("CYLINDRICAL_SURFACE"), cylinders);
+    assert.equal(count("CONICAL_SURFACE"), cones);
+    if (feature.type === "Sphere") assert.equal(count("SPHERICAL_SURFACE"), 1);
+  }
+  const { blob } = await exportDocument({
+    doc: { name: "test", items: [shaft] },
+    meshes: [make(shaft)],
+    formatId: "step203",
+    options: { unit: "m" },
+  });
+  assert.match(await blob.text(), /CYLINDRICAL_SURFACE\('',#\d+,0\.006\)/);
+  console.log(
+    "Verified STEP holes, bosses, rotated parts, slots, tubes, counterbores, countersinks, tapers, spheres and metre conversion.",
+  );
 } finally {
   await server.close();
 }

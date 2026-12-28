@@ -76,8 +76,16 @@ export async function convertXT(request) {
 // A project loaded from JSON cannot supply this cache or spoof a source file.
 // Imported position/index/normal arrays are immutable in the feature model.
 const sources = new WeakMap();
-export function rememberXT(items, file) {
-  sources.set(items, { file, snapshot: items.map((item) => ({ ...item })) });
+export function legacyXT(doc) {
+  return sources.get(doc.items)?.legacy === true;
+}
+
+export function rememberXT(items, file, legacy) {
+  sources.set(items, {
+    legacy,
+    file,
+    snapshot: items.map((item) => ({ ...item })),
+  });
 }
 
 export function originalXT(doc, meshes) {
