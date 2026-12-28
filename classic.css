@@ -2144,3 +2144,20 @@ dialog#modal.wide-modal {
   line-height: 1.5;
   color: #3a5270;
 }
+
+/* Specialty CommandManager tabs and PropertyManager feedback */
+#tabs { overflow-x: auto; scrollbar-width: thin; }
+#tabs button, #ribbon button, .pm-body > * { flex-shrink: 0; }
+#tabs button { white-space: nowrap; padding-inline: clamp(6px, .8vw, 12px); }
+#ribbon button { white-space: nowrap; }
+.work-status {
+  padding: 6px 7px; background: #fff9de; color: #514723; font-size: 11px;
+  border: 1px solid #cfbc77; line-height: 1.5;
+}
+.work-status.invalid { background: #fff0eb; color: #922805; border-color: #de9578; }
+.pm-ok:disabled { opacity: .55; cursor: default; }
+.pm-row input:invalid { border-color: #bf401e; }
+.cut-list td, .cut-list th { text-align: right; }
+.cut-list td:nth-child(2), .cut-list th:nth-child(2) { text-align: left; }
+
+.pm-row[hidden], .pm-group-content[hidden] { display: none; }

@@ -159,7 +159,7 @@ export function sliceMesh(mesh, frame) {
     for (const face of faces)
       for (const i of face) triangles.push(pts[i].x, pts[i].y, 0);
   }
-  return { triangles, outlines };
+  return { triangles, outlines, loops };
 }
 
 // Where two cut faces meet, sort their boundary crossings along the

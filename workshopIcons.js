@@ -1,0 +1,116 @@
+// 30-unit CommandManager glyphs, shaded with the shared 2014 palette.
+const plate =
+  '<path d="M2 17 14 11 28 16 16 23Z" fill="url(#sw-gold-top)"/><path d="M2 17v3l14 6v-3Z" fill="url(#sw-gold)"/><path d="M16 23v3l12-7v-3Z" fill="url(#sw-gold-side)"/>';
+const flange =
+  '<path d="M14 11V3l14 5v8Z" fill="url(#sw-gold)"/><path d="M12 12V4l2-1v8Z" fill="#ffe798"/>';
+const flat =
+  '<path d="M2 13 9 10V6l7-3 6 4v2l6 3v5l-6 3v4l-7 3-6-4v-2l-7-3Z" fill="url(#sw-gold-top)"/><path d="M9 10l13 5M9 15l13 5" stroke="#4269ac" stroke-dasharray="2 1"/>';
+const arrow =
+  '<path d="M4 12Q4 4 14 5V2l6 5-7 4V8q-6-1-9 4Z" fill="url(#sw-green)" stroke="#126336"/>';
+const blue =
+  '<path d="M2 16Q9 5 16 11T28 7v11q-5 9-12 4T2 27Z" fill="url(#sw-plane)" stroke="#245889"/>';
+const surface =
+  '<path d="M2 13Q7 5 15 10T28 5L23 19Q18 27 11 22T2 27Z" fill="url(#sw-gold-top)"/><path d="M15 10l-4 12M2 20q4-8 11-4t12-4" fill="none" stroke="#b08727"/>';
+const up =
+  '<path d="M16 18V5m-4 4 4-5 4 5" fill="none" stroke="#2066bc" stroke-width="2"/>';
+const cut = '<path d="M10 27 20 3" stroke="#cf301a" stroke-width="2"/>';
+const block =
+  '<path d="M2 13 14 7 28 13 16 20Z" fill="url(#sw-steel)"/><path d="M2 13v8l14 7v-8Z" fill="url(#sw-blue)"/><path d="M16 20v8l12-7v-8Z" fill="#5589bf"/>';
+const hole =
+  '<ellipse cx="15" cy="13" rx="6" ry="3" fill="#8b6215"/><path d="M10 14q5-4 10 0-5 4-10 0Z" fill="#f3c545"/>';
+const bar =
+  '<path d="M2 14 18 4 28 8 12 19Z" fill="url(#sw-gold-top)"/><path d="M12 19 28 8v8L12 27Z" fill="url(#sw-gold)"/><path d="M2 14v8l10 5v-8Z" fill="#eab83b"/><path d="M4 17v4l6 3v-4Z" fill="#72501b"/>';
+const frame =
+  '<g fill="none" stroke-linejoin="round"><path d="M3 8 15 3 27 8 15 14Z M3 8V22L15 28 27 22V8M15 14V28M15 3V16L3 22M15 16L27 22" stroke="#365678" stroke-width="3"/><path d="M3 8 15 3 27 8 15 14Z M3 8V22L15 28 27 22V8M15 14V28M15 3V16L3 22M15 16L27 22" stroke="#b0cfed" stroke-width="1.3"/></g>';
+const icons = {
+  "Base Flange/Tab": plate + flange,
+  Hem:
+    plate +
+    '<path d="M3 17Q0 12 4 10l13-6q4-1 6 3l-13 6-6-2 3 6Z" fill="url(#sw-gold)"/>',
+  "Edge Flange": plate + flange + arrow,
+  "Convert to Sheet Metal": block + arrow,
+  Unfold: flat + arrow,
+  Fold:
+    plate +
+    flange +
+    '<g transform="translate(0 17) scale(1 -1)">' +
+    arrow +
+    "</g>",
+  Flatten:
+    flat +
+    '<path d="M13 14H2l4-4m-4 4 4 4m11-4h11l-4-4m4 4-4 4" fill="none" stroke-width="1.8" stroke="#188042"/>',
+  "Export Flat DXF":
+    flat +
+    '<path d="M12 17h17v11H12Z" fill="#fff" stroke="#214476"/><text x="13" y="25" font-family="Arial" font-weight="bold" font-size="7" fill="#183c7c" stroke="none">DXF</text>',
+  "Extruded Surface": blue + up,
+  "Revolved Surface":
+    '<path d="M8 6q7-5 14 0l5 17q-12 7-24 0Z" fill="url(#sw-gold)"/><ellipse cx="15" cy="6" rx="7" ry="3" fill="#fff5c6"/><path d="M15 1v28" stroke="#245889" stroke-dasharray="3 2"/>' +
+    arrow,
+  "Swept Surface":
+    '<path d="M2 24C3 2 20 15 21 3l7 3C26 23 13 10 11 27Z" fill="url(#sw-gold)"/><path d="M2 24q5-5 9 3" stroke="#245889" fill="none"/>',
+  "Lofted Surface":
+    '<path d="M10 6Q11 16 3 21l11 6 13-6Q20 15 22 6Z" fill="url(#sw-gold)"/><path d="M14 27 16 8" stroke="#ac7116"/><ellipse cx="16" cy="6" rx="6" ry="3" fill="#d2e8ff" stroke="#215f9c"/>',
+  "Planar Surface":
+    plate +
+    '<path d="M3 12 15 6 27 11 15 17Z" stroke="#22539a" fill="url(#sw-plane)"/>',
+  "Offset Surface":
+    blue + '<g transform="translate(0 -5)">' + surface + "</g>" + up,
+  "Trim Surface": surface + cut,
+  "Knit Surface":
+    surface +
+    '<path d="M15 10 11 22m1-10 6 2m-7 1 6 2m-7 1 6 2" stroke="#187948" stroke-width="1.5"/>',
+  Thicken: blue + surface,
+  "Draft Analysis":
+    '<path d="M9 6 2 21l13 6V11Z" fill="#58bf68"/><path d="M15 11v16l13-6-6-15Z" fill="#ec5448"/><path d="M9 6 15 3l7 3-7 5Z" fill="#ffda3d"/>' +
+    up,
+  "Parting Lines":
+    block +
+    '<path d="M2 17 16 24 28 17" fill="none" stroke="#f24517" stroke-width="2"/>' +
+    up,
+  "Clear Analysis":
+    block +
+    '<path d="M15 4 27 16M15 16 27 4" stroke="#c73525" stroke-width="3"/>',
+  Scale:
+    block +
+    '<path d="M9 17 26 2m-8 0h8v8M2 20v8h8" stroke-width="2" stroke="#218442" fill="none"/>',
+  "Shut-off Surfaces": block + hole,
+  "Parting Surfaces":
+    block +
+    '<path d="M1 16 13 10 29 16 16 24Z" fill="url(#sw-gold-top)" fill-opacity=".85"/>' +
+    hole,
+  "Tooling Split":
+    block +
+    hole +
+    '<g transform="translate(4 -3) scale(.7 .6)">' +
+    block +
+    "</g>",
+  Cavity:
+    block +
+    hole +
+    '<path d="M11 4v6q4 4 8 0V4Z" fill="url(#sw-gold)"/><ellipse cx="15" cy="4" rx="4" ry="2" fill="#fff2be"/>',
+  "Structural Member": bar,
+  "Primary Member": bar,
+  "Secondary Member":
+    frame +
+    '<path d="M3 15 15 21 27 15" stroke="#da8310" stroke-width="3" fill="none"/>',
+  Frame: frame,
+  "Corner Management":
+    frame +
+    '<path d="M3 8 15 14 27 8M15 14V28" stroke-width="3" fill="none" stroke="#c37a16"/>',
+  "Trim/Extend": bar + cut,
+  "End Cap":
+    bar +
+    '<path d="M1 14 12 19v9L1 23Z" fill="url(#sw-blue)" stroke="#224874"/>',
+  Gusset:
+    '<path d="M3 3h5v18h19v5H3Z" fill="url(#sw-steel)" stroke="#425875"/><path d="M9 5 26 21H9Z" fill="url(#sw-gold)"/>',
+  "Cut List":
+    '<path d="M4 4h22v23H4Z" fill="white" stroke="#284971"/><path d="M4 4H26V10H4Z" fill="url(#sw-gold)"/><path d="M4 15H26M4 21H26M11 10V27M21 10V27" stroke="#4273aa"/>',
+};
+export const workshopIcons = Object.fromEntries(
+  Object.entries(icons).map(([key, value]) => [
+    key,
+    '<g stroke="#6d541f" stroke-width="1" stroke-linejoin="round">' +
+      value +
+      "</g>",
+  ]),
+);

@@ -1,3 +1,4 @@
+import { workshopIcons } from "./workshopIcons";
 // Authentic SolidWorks 2014-style full-color shaded SVG pictograms.
 // Uses classic pre-2016 SolidWorks palette: golden-amber bosses, steel-blue cuts/planes,
 // emerald action arrows, red/yellow/green rebuild traffic light, and colorful display beachball.
@@ -91,6 +92,7 @@ const BEACHBALL = `
 `;
 
 const ICONS = {
+  ...workshopIcons,
   // Brand logo
   SWLogo: `
     <rect x="2" y="2" width="26" height="26" rx="2.5" fill="url(#sw-red)" stroke="#80110c" stroke-width="1.2"/>

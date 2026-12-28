@@ -1,3 +1,5 @@
+import { specialtyTabs, specialtyCommands, isSurface } from "./workshop";
+import { openWorkshop, decorations } from "./workshopUI";
 import { modelEdges, updateSilhouette } from "./modelEdges";
 import { legacyXT } from "./parasolid";
 import { openIges } from "./iges";
@@ -343,7 +345,7 @@ function pushViewHistory() {
 }
 
 function render() {
-  for (const body of model.children)
+  for (const body of [...model.children, ...previewGroup.children])
     if (body.isMesh && body.children[0]?.isLineSegments)
       updateSilhouette(body.children[0].geometry, camera);
   renderer.render(scene, camera);
@@ -418,7 +420,7 @@ const VIEW_VECTORS = {
   Bottom: [0, -1, 0.0001],
 };
 
-function fit(name) {
+function fit(name, target = model) {
   if (inSketchMode) {
     panX = panY = 0;
     scale = sketchSupport
@@ -432,7 +434,7 @@ function fit(name) {
   }
   if (name) pushViewHistory();
   const [w, h] = dims();
-  const box = new T.Box3().setFromObject(model);
+  const box = new T.Box3().setFromObject(target);
   const mid = box.isEmpty() ? new T.Vector3() : box.getCenter(new T.Vector3());
 
   if (name && VIEW_VECTORS[name]) {
@@ -449,7 +451,7 @@ function fit(name) {
   camera.updateMatrixWorld();
 
   const ext = new T.Box3();
-  model.children.forEach((o) => {
+  target.children.forEach((o) => {
     const p = o.geometry?.attributes?.position;
     if (!p) return;
     for (let i = 0; i < p.count; i++) {
@@ -665,6 +667,7 @@ function rebuild() {
         ? "#f8fafd"
         : f.color || docMat.color;
     obj.userData.id = i;
+    if (obj.isMesh) decorations(obj, f);
     model.add(obj);
   });
 
@@ -754,6 +757,7 @@ const ribbons = {
     "Sketch,Smart Dimension,|,Line,Centerline,Rectangle,Center Rectangle,Straight Slot,Circle,3 Point Arc,Polygon,|,Sketch Fillet,Trim Entities,Convert Entities:Copy,Offset Entities,Mirror Entities,|,Add Relation,Grid Snap,|,Extruded Boss/Base,Extruded Cut,Exit Sketch",
   Evaluate:
     "Measure,Mass Properties,|,Zebra Stripes,Section View,|,Zoom to Fit,Wireframe,Edges,|,Export STL",
+  ...specialtyTabs,
   DimXpert: "Smart Dimension,Measure,Mass Properties,|,Make Drawing",
   Assembly:
     "Insert Part,Mate,|,Move Component,Rotate Component,Duplicate,|,Linear Pattern,Circular Pattern,Mirror,|,Exploded View,Hide/Show,Delete",
@@ -779,7 +783,7 @@ const menus = {
   Edit: "Undo,Redo,|,Edit Feature,Duplicate,Delete,|,Rebuild",
   View: "Zoom to Fit,Zoom to Area,Previous View,|,Isometric,Front,Top,Right,NormalTo,|,Section View,Wireframe,Edges,|,Hide/Show",
   Insert:
-    "Sketch,|,Extruded Boss/Base,Revolved Boss/Base,Extruded Cut,Hole Wizard,|,Fillet,Chamfer,Shell,|,Reference Plane,|,Block,Cylinder,Sphere,Insert Part",
+    "Sketch,|,Extruded Boss/Base,Revolved Boss/Base,Extruded Cut,Hole Wizard,|,Fillet,Chamfer,Shell,|,Sheet Metal:Base Flange/Tab,Surfaces:Planar Surface,Mold Tools:Tooling Split,Structure System:Frame,Weldments:Structural Member,|,Reference Plane,|,Block,Cylinder,Sphere,Insert Part",
   Tools:
     "Measure,Mass Properties,Zebra Stripes,|,Appearance,Edit Material,Options",
   Window: "Tile View:Isometric,Feature Tree,Collapse Tree",
@@ -800,6 +804,8 @@ function renderButtons(list, mode = "") {
         (isDrawingDoc() && actName === drwTool) ||
         (actName === "Grid Snap" && snap) ||
         (actName === "Wireframe" && displayStyle === "Wireframe") ||
+        (actName === "Flatten" && item()?.flat) ||
+        (actName === item()?.analysis?.command) ||
         (actName === "Measure" && !!measuring) ||
         (actName === "Section View" && sectionState.active) ||
         (actName === "Zebra Stripes" && zebraMode) ||
@@ -1051,6 +1057,9 @@ function ui() {
     )
     .join("");
 
+  const currentTab = $("#tabs .active");
+  if (currentTab && $("#tabs").scrollWidth > $("#tabs").clientWidth)
+    currentTab.scrollIntoView({ block: "nearest", inline: "nearest" });
   // Toggle 3D canvas vs Standalone 2D Engineering Drawing viewport
   const inDrw = isDrawingDoc();
   sheet2dWrap.hidden = !inDrw;
@@ -1144,6 +1153,7 @@ function ui() {
 }
 
 function featureIconName(f) {
+  if (specialtyCommands.has(f.command)) return f.command;
   if (line(f)) return "SketchNode";
   if (f.type === "Imported") return "Imported";
   if (f.revolve) return "Revolved Boss/Base";
@@ -1229,7 +1239,8 @@ function tree() {
     </div>`;
   };
 
-  const solids = doc.items.filter((f, i) => i < limit && !line(f));
+  const solids = doc.items.filter((f, i) => i < limit && !line(f) && !isSurface(f));
+  const surfaces = doc.items.filter((f, i) => i < limit && isSurface(f));
   const rootOpen = expandedNodes.has("root");
   let html = makeRow(
     `${doc.name} (${activeConfig})`,
@@ -1257,6 +1268,28 @@ function tree() {
     });
     html += makeRow("Annotations", "Folder", "FileProperties", { indent: 1 });
 
+    if (surfaces.length) {
+      const open = expandedNodes.has("surfaces");
+      html += makeRow(
+        `Surface Bodies(${surfaces.length})`,
+        "Folder",
+        "Zoom to Fit",
+        { indent: 1, twisty: open ? "▾" : "▸", twistyId: "surfaces" },
+      );
+      if (open)
+        doc.items.forEach((f, i) => {
+          if (i < limit && isSurface(f))
+            html += makeRow(f.name, featureIconName(f), "id" + i, {
+              indent: 2,
+              cls: sel === i ? "active" : "",
+            });
+        });
+    }
+    const members = solids.filter((f) => f.type === "Member");
+    if (members.length)
+      html += makeRow(`Cut List(${members.length})`, "Cut List", "Cut List", {
+        indent: 1,
+      });
     const solidsOpen = expandedNodes.has("solids");
     html += makeRow(
       `Solid Bodies(${solids.length})`,
@@ -1270,7 +1303,7 @@ function tree() {
     );
     if (solidsOpen) {
       doc.items.forEach((f, i) => {
-        if (i >= limit || line(f)) return;
+        if (i >= limit || line(f) || isSurface(f)) return;
         html += makeRow(f.name, "PartDoc", "id" + i, {
           indent: 2,
           cls: sel === i ? "active" : "",
@@ -1309,7 +1342,7 @@ function tree() {
     doc.items.forEach((f, i) => {
       if (q && !f.name.toLowerCase().includes(q)) return;
       const suppressed = i >= limit;
-      const hasKids = !line(f) && (f.sketchName || f.ops?.length);
+      const hasKids = !line(f) && (f.sketchName || f.ops?.length || f.type==="SheetMetal" || f.analysis);
       const kidKey = "feat-" + i;
       const kidsOpen = expandedNodes.has(kidKey);
       html += makeRow(
@@ -1325,6 +1358,32 @@ function tree() {
         },
       );
       if (hasKids && kidsOpen) {
+        if (f.analysis)
+          html += makeRow(f.analysis.command, f.analysis.command, "id" + i, {
+            indent: 2,
+          });
+        if (f.type === "SheetMetal") {
+          f.bends.forEach((bend, k) => {
+            if (bend)
+              html += makeRow(
+                (bend.angle === 180 ? "Hem" : "Edge-Flange") +
+                  (k + 1) +
+                  " (" +
+                  bend.angle +
+                  "°)" +
+                  (bend.unfolded ? " · Unfolded" : ""),
+                bend.angle === 180 ? "Hem" : "Edge Flange",
+                "flange:" + i + ":" + k,
+                { indent: 2 },
+              );
+          });
+          html += makeRow(
+            "Flat-Pattern" + (f.flat ? "" : " (Suppressed)"),
+            "Flatten",
+            "flat:" + i,
+            { indent: 2 },
+          );
+        }
         if (f.sketchName) {
           html += makeRow(
             f.sketchName,
@@ -1633,9 +1692,19 @@ function openTaskPane(id) {
 
   taskDrawer.querySelectorAll("[data-preset]").forEach((b) => {
     b.onclick = () => {
+      if (propOpen || inSketchMode)
+        return notice("Finish or cancel the active command first.");
       change(() => {
         doc = presets[b.dataset.preset]();
-        sel = -1;
+        const sampleTab = {
+          "Sheet Metal Tray": "Sheet Metal",
+          "Lofted Surface": "Surfaces",
+          "Split Mold": "Mold Tools",
+          "Welded Frame": "Structure System",
+        }[b.dataset.preset];
+        tab = sampleTab || "Features";
+        sel = sampleTab && doc.items.length === 1 ? 0 : -1;
+        if (tab === "Sheet Metal") expandedNodes.add("feat-0");
         rollbackIdx = null;
       });
       fit("Isometric");
@@ -2103,6 +2172,7 @@ function openPropertyManager(title, groups, cb, opts = {}) {
     </div>
     <div class="pm-body">
       ${opts.info ? `<p class="pm-info">${opts.info}</p>` : ""}
+      ${opts.status ? '<div class="work-status" role="status"></div>' : ""}
       ${groupsHtml}
     </div>
     <div class="pm-foot">Units: ${activeUnit().label} (${activeUnit().len} / deg)</div>`;
@@ -2110,7 +2180,7 @@ function openPropertyManager(title, groups, cb, opts = {}) {
   const readValues = () => {
     const out = {};
     for (const k of fieldKeys) {
-      const node = propForm.elements[k];
+      const node = propForm.elements.namedItem(k);
       if (!node) continue;
       if (node.type === "checkbox") out[k] = node.checked;
       else if (node.type === "number" || node.tagName === "SELECT")
@@ -3196,6 +3266,7 @@ function combine(target, source, cut, profile = doc.items[source]) {
 // ============================================================================
 // POINTER INTERACTION ON 3D CANVAS (SELECTION, ZOOM-TO-AREA, COORDS, CONTEXT)
 // ============================================================================
+let pickSheetEdge = null;
 let positionHole = null,
   downPos = null,
   selectedFace = null,
@@ -3358,7 +3429,7 @@ function presentFace(e, hit, patch) {
   for (const o of model.children) {
     const on = !patch && o.userData.id === sel;
     o.material.color?.set(on ? "#5ca8f8" : o.userData.baseColor);
-    if (o.children[0])
+    if (o.children[0]?.isLineSegments && !o.children[0].material.isLineDashedMaterial)
       o.children[0].material.color.set(on ? 0x004ec4 : 0x1d252e);
   }
   ui();
@@ -3588,6 +3659,15 @@ canvas.onpointerup = (e) => {
     const face = supportFromHit(hit, facePatch(hit));
     if (face) sectionEditor.setFace(face.matrix);
     else notice("Select a flat face or choose a plane in the Section View panel.");
+    return;
+  }
+  if (pickSheetEdge && downPos) {
+    const [x, y] = downPos;
+    downPos = null;
+    if (Math.hypot(e.clientX - x, e.clientY - y) > 4) return;
+    const { ray } = pick(e);
+    const [hit] = ray.intersectObjects(previewGroup.children, false);
+    if (hit) pickSheetEdge(hit.point);
     return;
   }
   if (positionHole && downPos) {
@@ -4446,7 +4526,7 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
   const targets = doc.items
     .map((v, i) => i)
     .filter(
-      (i) => i !== sourceIndex && !line(doc.items[i]) && !doc.items[i].hidden,
+      (i) => i !== sourceIndex && !line(doc.items[i]) && !isSurface(doc.items[i]) && !doc.items[i].hidden,
     );
   const names = targets.map((i) => doc.items[i].name);
   if (!editing && cut && !names.length)
@@ -4879,6 +4959,19 @@ function act(n) {
     return;
   }
 
+  if (/^(flange|flat):/.test(n) && !propOpen && !inSketchMode) {
+    const [kind, i, k] = n.split(":");
+    sel = +i;
+    clearFace();
+    if (kind === "flat") return act("Flatten");
+    act(item()?.bends?.[+k]?.angle === 180 ? "Hem" : "Edge Flange");
+    const edge = propForm.elements.edge;
+    if (edge) {
+      edge.value = k;
+      edge.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    return;
+  }
   if (n.startsWith("preset:") && !propOpen && !inSketchMode) {
     sel = +n.slice(7);
     return act("Edit Feature");
@@ -5249,9 +5342,102 @@ function act(n) {
   }
 
   let f = item();
+  if (
+    isSurface(f) &&
+    [
+      "Combine",
+      "Subtract",
+      "Hole Wizard",
+      "Fillet",
+      "Chamfer",
+      "Shell",
+    ].includes(n)
+  )
+    return notice("Thicken the surface before applying a solid feature.");
+  if (
+    specialtyCommands.has(n) ||
+    (n === "Edit Feature" && specialtyCommands.has(f?.command))
+  ) {
+    if (propOpen) return notice("Accept or cancel the current command first.");
+    if (exploded) return notice("Collapse the exploded view first.");
+    const edit = n === "Edit Feature";
+    const command = edit ? f.command : n;
+    const limit = rollbackIdx ?? doc.items.length;
+    const index = sel;
+    try {
+      return openWorkshop(command, {
+        item: f,
+        items: doc.items.slice(0, limit),
+        doc,
+        limit,
+        edit,
+        face: selectedFace,
+        orientation: selectedPlane
+          ? Math.max(0, ["Top", "Front", "Right"].indexOf(plane))
+          : 0,
+        unit: activeUnit(),
+        camera,
+        orbit,
+        model,
+        previewGroup,
+        render,
+        form: propForm,
+        setEdgePicker: (fn) => {
+          pickSheetEdge = fn;
+        },
+        fitPreview: () => fit(undefined, previewGroup),
+        openPropertyManager,
+        openModal,
+        download,
+        notice,
+        clearFace,
+        change,
+        commit(result) {
+          change(() => {
+            rollbackIdx = null;
+            if (result.inspect) {
+              f.analysis = result.inspect;
+              sel = index;
+              expandedNodes.add("feat-" + sel);
+            } else if (edit || result.replace) {
+              doc.items[index] = result.items[0];
+              sel = index;
+              if (f.type === "SheetMetal") expandedNodes.add("feat-" + sel);
+            } else {
+              const added = structuredClone(result.items);
+              for (const source of result.hide || []) source.hidden = true;
+              for (const part of added) {
+                const prefix =
+                  part.command === "Tooling Split"
+                    ? part.upper
+                      ? "Cavity"
+                      : "Core"
+                    : part.command === "Base Flange/Tab"
+                      ? "Base-Flange"
+                      : part.command.replaceAll(" ", "-");
+                part.name = nextFeatureName(prefix);
+                if (isSurface(part)) part.color = "#87c5dc";
+                if (part.upper) part.color = "#96bbce";
+                sel = doc.items.push(part) - 1;
+                if (part.type === "SheetMetal")
+                  expandedNodes.add("feat-" + sel);
+              }
+            }
+          }, !result.inspect);
+          if (result.inspect)
+            notice(
+              command +
+                " active · Choose Clear Analysis to return to normal shading.",
+            );
+        },
+      });
+    } catch (error) {
+      return notice(error.message);
+    }
+  }
   const others = doc.items
     .map((_, i) => i)
-    .filter((i) => i !== sel && !line(doc.items[i]));
+    .filter((i) => i !== sel && !line(doc.items[i]) && !isSurface(doc.items[i]) && !doc.items[i].hidden);
   const names = others.map((i) => doc.items[i].name);
 
   switch (n) {

@@ -8,6 +8,12 @@ export function roundIntent(item, repair = false) {
   let turned = false;
   function visit(f) {
     if (!f) return;
+    if (f.type === "Member" && (f.section === 1 || f.section === 6)) {
+      radii.push(f.width / 2);
+      if (f.section === 1) radii.push(f.width / 2 - f.wall);
+    }
+    if (f.type === "EndCap" && f.round) radii.push(f.width / 2);
+    if (f.type === "SheetMetal" && f.profile) visit(f.profile);
     if (f.type === "Sketch") {
       for (const e of f.entities || []) {
         if (e.kind === "circle") radii.push(e.r);

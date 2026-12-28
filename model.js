@@ -1,3 +1,7 @@
+import { sheetGeometry } from "./sheetMetal";
+import { memberGeometry, boxFrame } from "./members";
+import { surfaceGeometry } from "./surfaces";
+import { moldGeometry } from "./molds";
 import * as T from "three";
 import { Brush, Evaluator, SUBTRACTION, ADDITION } from "three-bvh-csg";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
@@ -154,7 +158,99 @@ export const example = () => ({
   ],
 });
 
+function sample(name, items) {
+  return {
+    name,
+    items,
+    docType: "Part",
+    planes: [],
+    material: "Plain Carbon Steel",
+    units: "MMGS",
+    customProps: { Description: name },
+  };
+}
+
 export const presets = {
+  "Sheet Metal Tray": () =>
+    sample("Sheet Metal Tray", [
+      {
+        type: "SheetMetal",
+        command: "Base Flange/Tab",
+        name: "Base-Flange1",
+        thickness: 1.5,
+        radius: 2,
+        kFactor: 0.42,
+        flat: false,
+        orientation: 0,
+        profile: {
+          type: "Sketch",
+          plane: "Top",
+          entities: [
+            { kind: "rect", x1: -65, x2: 65, y1: -40, y2: 40 },
+            ...[-48, 48].flatMap((cx) =>
+              [-25, 25].map((cy) => ({ kind: "circle", cx, cy, r: 4 })),
+            ),
+          ],
+        },
+        bends: [20, 30, 20, 30].map((length) => ({
+          length,
+          angle: 90,
+          reverse: false,
+        })),
+      },
+    ]),
+  "Lofted Surface": () =>
+    sample("Lofted Surface", [
+      {
+        type: "Surface",
+        command: "Lofted Surface",
+        name: "Lofted-Surface1",
+        color: "#87c5dc",
+        radius: 47,
+        endRadius: 19,
+        shift: 30,
+        height: 75,
+        twist: 50,
+      },
+    ]),
+  "Split Mold": () => {
+    const source = {
+      type: "Cylinder",
+      name: "Pattern",
+      radius: 25,
+      height: 45,
+    };
+    return sample("Split Mold", [
+      { ...source, hidden: true },
+      ...[false, true].map((upper) => ({
+        type: "Mold",
+        command: "Tooling Split",
+        name: upper ? "Cavity1" : "Core1",
+        source,
+        upper,
+        gap: 48,
+        axis: 1,
+        offset: 0,
+        shrink: 1,
+        margin: 15,
+        color: upper ? "#96bbce" : "#b9c3d3",
+      })),
+    ]);
+  },
+  "Welded Frame": () =>
+    sample(
+      "Welded Frame",
+      boxFrame({
+        span: 400,
+        rise: 225,
+        run: 240,
+        width: 20,
+        height: 20,
+        wall: 2,
+        section: 0,
+        lower: true,
+      }).map((m, i) => ({ ...m, name: "Primary-Member" + (i + 1) })),
+    ),
   "Bearing Support": example,
   "Flange Coupling": () => ({
     name: "Flange Coupling",
@@ -324,6 +420,44 @@ function shape(f) {
   let s = new T.Shape();
   const { width: w, height: h, radius: r, length: l, depth: d } = f;
   switch (f.type) {
+    case "SheetMetal":
+      return sheetGeometry(f);
+    case "Surface":
+    case "Thicken":
+      return surfaceGeometry(f, geometry);
+    case "Member":
+      return memberGeometry(f);
+    case "EndCap":
+    case "Gusset": {
+      if (f.type === "Gusset") {
+        s.moveTo(0, 0);
+        s.lineTo(f.width, 0);
+        s.lineTo(0, f.height);
+        s.closePath();
+      } else if (f.round) s.absarc(0, 0, f.width / 2, 0, tau);
+      else {
+        const a = f.width / 2,
+          b = f.height / 2;
+        s.moveTo(-a, -b);
+        s.lineTo(a, -b);
+        s.lineTo(a, b);
+        s.lineTo(-a, b);
+        s.closePath();
+      }
+      return new T.ExtrudeGeometry(s, {
+        depth: f.thickness,
+        bevelEnabled: false,
+        curveSegments: 36,
+      })
+        .translate(
+          0,
+          0,
+          f.type === "Gusset" ? -f.thickness / 2 : f.start ? -f.thickness : 0,
+        )
+        .applyMatrix4(new T.Matrix4().fromArray(f.frame));
+    }
+    case "Mold":
+      return moldGeometry(f, geometry);
     case "Imported": {
       const g = new T.BufferGeometry();
       const raw = f.positions?.length >= 9 ? f.positions : [0, 0, 0, 10, 0, 0, 0, 10, 0];
@@ -620,6 +754,7 @@ function shape(f) {
 
 export function geometry(f) {
   let g = shape(f);
+  if (f.type === "Surface" || f.command === "Parting Surfaces") g.userData.surface = true;
   if (f.faceOffset) g.translate(0, 0, f.faceOffset);
   if (f.support) {
     g.applyMatrix4(new T.Matrix4().fromArray(f.support.matrix));
@@ -702,6 +837,7 @@ export function massProperties(meshes, materialName) {
       ac.subVectors(c, a);
       cross.crossVectors(ab, ac);
       totalArea += cross.length() * 0.5;
+      if (geom.userData.surface) continue;
       const v6 = a.dot(cross.crossVectors(b, c));
       meshVol += v6 / 6;
       meshCom.x += (v6 / 24) * (a.x + b.x + c.x);
