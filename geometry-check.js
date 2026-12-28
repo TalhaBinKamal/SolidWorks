@@ -112,6 +112,130 @@ try {
     assert.ok(Math.abs(patch.area - (2400 - 100 * Math.PI)) < 1);
     assert.equal(plane.loops.length, 2);
   }
+  const { sliceMesh, newPlane, planeFrame, newSection, createSectionLayer } =
+    await server.ssrLoadModule("/section.js");
+  const area = ({ triangles }) => {
+    let a = 0;
+    for (let i = 0; i < triangles.length; i += 9) {
+      const [x, y, , u, v, , m, n] = triangles.slice(i, i + 9);
+      a += Math.abs((u - x) * (n - y) - (v - y) * (m - x)) / 2;
+    }
+    return a;
+  };
+  const center = new T.Vector3();
+  const cube = new T.Mesh(
+    new T.BoxGeometry(10, 20, 30),
+    new T.MeshBasicMaterial(),
+  );
+  const sectionArea = (mesh, spec) =>
+    area(sliceMesh(mesh, planeFrame(spec, center).frame));
+  assert.equal(sectionArea(cube, newPlane()), 200);
+  assert.equal(sectionArea(cube, newPlane(1)), 300);
+  assert.equal(sectionArea(cube, newPlane(2)), 600);
+  assert.equal(sectionArea(cube, { ...newPlane(), offset: 16 }), 0);
+  assert.ok(
+    Math.abs(
+      sectionArea(cube, { ...newPlane(), turn: 45 }) - 200 * Math.SQRT2,
+    ) < 0.01,
+  );
+  const bored = make({ ...block, ops: [block.ops[0]] });
+  const a = sectionArea(bored, newPlane());
+  assert.ok(
+    Math.abs(a - (60 * 40 - 100 * Math.PI)) < 1,
+    "Drilled section area " + a,
+  );
+  const scene = new T.Scene(),
+    model = new T.Group();
+  model.add(cube);
+  scene.add(model);
+  const layer = createSectionLayer(scene, model);
+  const view = {
+    ...newSection(),
+    active: true,
+    planes: [newPlane(), newPlane(2)],
+  };
+  const hit = { object: cube, point: new T.Vector3(-1, 0, 1) };
+  layer.update(view);
+  assert.equal(layer.visibleAt(hit), false);
+  layer.update({ ...view, zonal: true });
+  assert.equal(layer.visibleAt(hit), true);
+  layer.update({ ...view, planes: [{ ...newPlane(), flip: true }] });
+  assert.equal(layer.visibleAt(hit), true);
+  layer.update(newSection());
+  assert.equal(cube.material.clippingPlanes.length, 0);
+  console.log(
+    "Verified orthogonal and tilted section areas, bore, planar and zonal clipping, flip and reset.",
+  );
+
+  const { pickReference, proposeDimension, measureDimension, dimensionSvg } =
+    await server.ssrLoadModule("/dimensions.js");
+  const { solveSketch } = await server.ssrLoadModule("/sketcher.js");
+  const pair = (sk, p, q, pos) =>
+    proposeDimension(
+      sk,
+      [pickReference(sk, p, 0.1), pickReference(sk, q, 0.1)],
+      pos,
+    );
+  const set = (sk, d, value) => {
+    sk.dimensions = [{ ...d, value }];
+    solveSketch(sk);
+    assert.ok(Math.abs(measureDimension(sk, d) - value) < 0.0001, d.kind);
+  };
+  const sk = {
+    entities: [
+      { kind: "line", id: "a", x1: 10, y1: 0, x2: 30, y2: 0 },
+      { kind: "line", id: "b", x1: 10, y1: 10, x2: 30, y2: 10 },
+      { kind: "line", id: "c", x1: 10, y1: 0, x2: 30, y2: -20 },
+      { kind: "circle", id: "d", cx: 40, cy: 25, r: 5 },
+      { kind: "arc", id: "e", x1: 60, y1: 0, x2: 80, y2: 0, x3: 70, y3: 10 },
+    ],
+  };
+  const parallels = pair(sk, [20, 0], [20, 10], [40, 4]);
+  assert.equal(parallels.value, 10);
+  set(sk, parallels, 15);
+  const angle = pair(sk, [20, 0], [20, -10], [25, -6]);
+  assert.ok(Math.abs(angle.value - 45) < 0.001);
+  const obtuse = pair(sk, [20, 0], [20, -10], [9, -8]);
+  assert.ok(Math.abs(obtuse.value - 135) < 0.001);
+  set(sk, angle, 30);
+  assert.ok(sk.entities[2].y2 < 0);
+  assert.match(
+    dimensionSvg(sk, sk.dimensions[0], 0, (p) => p, 1, 1),
+    /30.00°/,
+  );
+  const origin = pair(sk, [40, 25], [0, 0], [15, 50]);
+  assert.equal(origin.kind, "originX");
+  set(sk, origin, 52);
+  const normal = pair(sk, [20, 0], [52, 25], [65, 20]);
+  assert.equal(normal.value, 25);
+  set(sk, normal, 33);
+  const radius = proposeDimension(
+    sk,
+    [pickReference(sk, [70, 10], 0.1)],
+    [75, 15],
+  );
+  assert.equal(radius.kind, "radius");
+  set(sk, radius, 15);
+  sk.dimensions = [{ ...normal, driven: true }];
+  sk.entities[3].cy = 28;
+  solveSketch(sk);
+  assert.equal(sk.dimensions[0].value, 28);
+  const sheet = await server.ssrLoadModule("/sheetDimensions.js");
+  const items = [{ type: "Rectangle", x1: 12, y1: 15, x2: 65, y2: 80 }];
+  const ref = sheet.sheetSketch(items, true);
+  const selection = sheet.sheetPick(ref, [], [42, 15], 1);
+  const { entity } = sheet.sheetPick(ref, selection.refs, [42, 8], 1);
+  items.push(entity);
+  items[0].x2 += 5;
+  assert.match(
+    sheet.sheetDimensionSvg(sheet.sheetSketch(items), entity, "MMGS"),
+    /58.00/,
+  );
+  sheet.deleteSheetEntity(items, 0);
+  assert.equal(items.length, 0);
+  console.log(
+    "Verified parallel spacing, angular sectors, center positioning, arc resizing, driven dimensions and linked drawing annotations.",
+  );
 } finally {
   await server.close();
 }

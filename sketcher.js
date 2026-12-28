@@ -1,3 +1,4 @@
+import { arcPath, dimensionSvg, referenceSvg, driveDimension, measureDimension } from "./dimensions";
 import * as T from "three";
 
 // ============================================================================
@@ -258,14 +259,13 @@ export function solveSketch(sketch) {
 
     // 2. Smart Dimensions (Parametrically drive geometry!)
     for (const d of sketch.dimensions) {
-      const val = Math.max(0.1, Number(d.value) || 0.1);
+      if (d.driven) continue;
+      const val = Math.max(1e-7, Number(d.value) || 0.1);
       const ent = byId.get(d.entityId);
       if (!ent) continue;
 
-      if (d.kind === "diameter" && ent.kind === "circle") {
-        ent.r = val / 2;
-      } else if (d.kind === "radius" && (ent.kind === "arc" || ent.kind === "slot")) {
-        ent.r = val;
+      if (["spacing", "angle", "diameter", "radius"].includes(d.kind)) {
+        driveDimension(sketch, d, val);
       } else if (d.kind === "rectWidth" && ent.kind === "rect") {
         if (ent.centered) {
           const cx = (ent.x1 + ent.x2) / 2;
@@ -323,16 +323,13 @@ export function solveSketch(sketch) {
             entB.cy = ent.cy + Math.sin(ang) * val;
           }
         }
-      } else if (d.kind === "angle" && d.entityB) {
-        const entB = byId.get(d.entityB);
-        if (entB && ent.kind === "line" && entB.kind === "line") {
-          const a1 = Math.atan2(ent.y2 - ent.y1, ent.x2 - ent.x1);
-          const lb = Math.hypot(entB.x2 - entB.x1, entB.y2 - entB.y1);
-          const targetRad = a1 + (val * Math.PI) / 180;
-          entB.x2 = entB.x1 + Math.cos(targetRad) * lb;
-          entB.y2 = entB.y1 + Math.sin(targetRad) * lb;
-        }
       }
+    }
+  }
+  for (const d of sketch.dimensions) {
+    if (d.driven) {
+      const measured = measureDimension(sketch, d);
+      if (Number.isFinite(measured)) d.value = measured;
     }
   }
 
@@ -340,7 +337,7 @@ export function solveSketch(sketch) {
   let allDefined = sketch.entities.length > 0;
   for (const e of sketch.entities) {
     const myDims = sketch.dimensions.filter(
-      (d) => d.entityId === e.id || d.entityB === e.id,
+      (d) => !d.driven && (d.entityId === e.id || d.entityB === e.id),
     );
     const myRels = sketch.relations.filter((r) => r.a === e.id || r.b === e.id);
     const isFixed = myRels.some((r) => r.type === "Fix");
@@ -364,7 +361,7 @@ export function solveSketch(sketch) {
         defined = hasW && hasH && hasPos;
       } else if (e.kind === "circle") {
         const hasD =
-          myDims.some((d) => d.kind === "diameter") ||
+          myDims.some((d) => ["diameter", "radius"].includes(d.kind)) ||
           myRels.some((r) => r.type === "Equal");
         const hasPos =
           anchoredOrigin ||
@@ -865,15 +862,6 @@ export function collectSketchSnaps(sketch) {
 // ============================================================================
 // AUTHENTIC SOLIDWORKS 2014 SVG SKETCH RENDERER
 // ============================================================================
-function arrowSvg(x, y, dx, dy) {
-  const m = Math.hypot(dx, dy) || 1;
-  const ux = dx / m,
-    uy = dy / m;
-  const l = 9,
-    w = 3;
-  return `<polygon points="${x},${y} ${x + ux * l - uy * w},${y + uy * l + ux * w} ${x + ux * l + uy * w},${y + uy * l - ux * w}"/>`;
-}
-
 function relationBadge(x, y, glyph, title = "") {
   return `<g class="sw-rel-badge" transform="translate(${x - 7} ${y - 7})">
     <title>${title}</title>
@@ -897,6 +885,7 @@ export function renderSketchSvg({
   unitFactor = 1,
   unitLen = "mm",
   dimPreview = null,
+  dimReferences = [],
   panX = 0,
   panY = 0,
   showGrid = true,
@@ -1004,10 +993,7 @@ export function renderSketchSvg({
       return `<polygon data-sk-ent="${e.id}" fill="${fill}" stroke="${color}" stroke-width="${sw}" points="${pts.join(" ")}"/>`;
     }
     if (e.kind === "arc") {
-      const [x1, y1] = pt([e.x1, e.y1]);
-      const [x2, y2] = pt([e.x2, e.y2]);
-      const [x3, y3] = pt([e.x3, e.y3]);
-      return `<path data-sk-ent="${e.id}" d="M ${x1} ${y1} Q ${x3} ${y3} ${x2} ${y2}" fill="none" stroke="${color}" stroke-width="${sw}"/>`;
+      return `<path data-sk-ent="${e.id}" d="${arcPath(e, pt, scale)}" fill="none" stroke="${color}" stroke-width="${sw}"/>`;
     }
     return "";
   };
@@ -1052,124 +1038,13 @@ export function renderSketchSvg({
       }
     }
 
-    // Rendered Smart Dimensions (clickable / double-clickable to Modify!)
-    const byId = new Map(sketch.entities.map((e) => [e.id, e]));
-    sketch.dimensions.forEach((d, di) => {
-      const ent = byId.get(d.entityId);
-      if (!ent) return;
-      const dColor = "#1a2028";
-      const label =
-        d.kind === "diameter"
-          ? `Ø${fmt(d.value)}`
-          : d.kind === "radius"
-            ? `R${fmt(d.value)}`
-            : d.kind === "angle"
-              ? `${Number(d.value).toFixed(1)}°`
-              : `${fmt(d.value)}`;
-
-      if (d.kind === "diameter" && ent.kind === "circle") {
-        const [scx, scy] = pt([ent.cx, ent.cy]);
-        const [tx, ty] = pt([d.tx ?? ent.cx + ent.r + 18, d.ty ?? ent.cy + ent.r + 12]);
-        const ang = Math.atan2(ty - scy, tx - scx);
-        const ex = scx + Math.cos(ang) * ent.r * scale;
-        const ey = scy + Math.sin(ang) * ent.r * scale;
-        const dir = tx >= scx ? 1 : -1;
-        const sx = tx + dir * 48;
-        str += `<g class="sw-dim" data-dim-idx="${di}" style="cursor:pointer" stroke="${dColor}" fill="${dColor}" stroke-width="1.2">
-          <line x1="${ex}" y1="${ey}" x2="${tx}" y2="${ty}"/>
-          <line x1="${tx}" y1="${ty}" x2="${sx}" y2="${ty}"/>
-          ${arrowSvg(ex, ey, tx - ex, ty - ey)}
-          <rect x="${Math.min(tx, sx) + 2}" y="${ty - 17}" width="46" height="15" rx="2" fill="rgba(255,255,255,0.88)" stroke="none"/>
-          <text x="${(tx + sx) / 2}" y="${ty - 6}" text-anchor="middle" font-family="Tahoma, Arial" font-size="11.5" font-weight="bold" stroke="none">${label}</text>
-        </g>`;
-      } else if ((d.kind === "rectWidth" || d.kind === "rectHeight") && ent.kind === "rect") {
-        const minX = Math.min(ent.x1, ent.x2),
-          maxX = Math.max(ent.x1, ent.x2);
-        const minY = Math.min(ent.y1, ent.y2),
-          maxY = Math.max(ent.y1, ent.y2);
-        if (d.kind === "rectWidth") {
-          const [x1, y1] = pt([minX, maxY]);
-          const [x2, y2] = pt([maxX, maxY]);
-          const oy = d.ty != null ? pt([0, d.ty])[1] : y1 - 28;
-          const mx = (x1 + x2) / 2;
-          str += `<g class="sw-dim" data-dim-idx="${di}" style="cursor:pointer" stroke="${dColor}" fill="${dColor}" stroke-width="1.15">
-            <line x1="${x1}" y1="${y1 - 3}" x2="${x1}" y2="${oy - 6}"/>
-            <line x1="${x2}" y1="${y2 - 3}" x2="${x2}" y2="${oy - 6}"/>
-            <line x1="${x1}" y1="${oy}" x2="${x2}" y2="${oy}"/>
-            ${arrowSvg(x1, oy, 1, 0)}${arrowSvg(x2, oy, -1, 0)}
-            <rect x="${mx - 24}" y="${oy - 8}" width="48" height="16" fill="#ffffff" stroke="none"/>
-            <text x="${mx}" y="${oy + 4}" text-anchor="middle" font-family="Tahoma, Arial" font-size="11.5" font-weight="bold" stroke="none">${label}</text>
-          </g>`;
-        } else {
-          const [x1, y1] = pt([maxX, minY]);
-          const [x2, y2] = pt([maxX, maxY]);
-          const ox = d.tx != null ? pt([d.tx, 0])[0] : x1 + 32;
-          const my = (y1 + y2) / 2;
-          str += `<g class="sw-dim" data-dim-idx="${di}" style="cursor:pointer" stroke="${dColor}" fill="${dColor}" stroke-width="1.15">
-            <line x1="${x1 + 3}" y1="${y1}" x2="${ox + 6}" y2="${y1}"/>
-            <line x1="${x2 + 3}" y1="${y2}" x2="${ox + 6}" y2="${y2}"/>
-            <line x1="${ox}" y1="${y1}" x2="${ox}" y2="${y2}"/>
-            ${arrowSvg(ox, y1, 0, -1)}${arrowSvg(ox, y2, 0, 1)}
-            <rect x="${ox - 24}" y="${my - 8}" width="48" height="16" fill="#ffffff" stroke="none"/>
-            <text x="${ox}" y="${my + 4}" text-anchor="middle" font-family="Tahoma, Arial" font-size="11.5" font-weight="bold" stroke="none">${label}</text>
-          </g>`;
-        }
-      } else if (d.kind === "lineLength" && (ent.kind === "line" || ent.kind === "centerline")) {
-        const [x1, y1] = pt([ent.x1, ent.y1]);
-        const [x2, y2] = pt([ent.x2, ent.y2]);
-        const dx = x2 - x1,
-          dy = y2 - y1;
-        const len = Math.hypot(dx, dy) || 1;
-        const nx = (-dy / len) * 24,
-          ny = (dx / len) * 24;
-        const ax1 = x1 + nx,
-          ay1 = y1 + ny,
-          ax2 = x2 + nx,
-          ay2 = y2 + ny;
-        const mx = (ax1 + ax2) / 2,
-          my = (ay1 + ay2) / 2;
-        str += `<g class="sw-dim" data-dim-idx="${di}" style="cursor:pointer" stroke="${dColor}" fill="${dColor}" stroke-width="1.15">
-          <line x1="${x1}" y1="${y1}" x2="${ax1}" y2="${ay1}"/>
-          <line x1="${x2}" y1="${y2}" x2="${ax2}" y2="${ay2}"/>
-          <line x1="${ax1}" y1="${ay1}" x2="${ax2}" y2="${ay2}"/>
-          ${arrowSvg(ax1, ay1, ax2 - ax1, ay2 - ay1)}
-          ${arrowSvg(ax2, ay2, ax1 - ax2, ay1 - ay2)}
-          <rect x="${mx - 24}" y="${my - 8}" width="48" height="16" fill="#ffffff" stroke="none"/>
-          <text x="${mx}" y="${my + 4}" text-anchor="middle" font-family="Tahoma, Arial" font-size="11.5" font-weight="bold" stroke="none">${label}</text>
-        </g>`;
-      } else if (d.kind === "originX" || d.kind === "originY") {
-        const p2 =
-          ent.kind === "circle"
-            ? [ent.cx, ent.cy]
-            : ent.kind === "rect"
-              ? [ent.x1, ent.y1]
-              : [0, 0];
-        const [x1, y1] = pt([0, 0]);
-        const [x2, y2] = pt(p2);
-        const mx = (x1 + x2) / 2,
-          my = d.kind === "originX" ? Math.min(y1, y2) - 24 : (y1 + y2) / 2;
-        if (d.kind === "originX") {
-          str += `<g class="sw-dim" data-dim-idx="${di}" style="cursor:pointer" stroke="${dColor}" fill="${dColor}" stroke-width="1.1">
-            <line x1="${x1}" y1="${y1}" x2="${x1}" y2="${my - 5}"/>
-            <line x1="${x2}" y1="${y2}" x2="${x2}" y2="${my - 5}"/>
-            <line x1="${x1}" y1="${my}" x2="${x2}" y2="${my}"/>
-            ${arrowSvg(x1, my, x2 - x1, 0)}${arrowSvg(x2, my, x1 - x2, 0)}
-            <rect x="${mx - 22}" y="${my - 8}" width="44" height="16" fill="#fff" stroke="none"/>
-            <text x="${mx}" y="${my + 4}" text-anchor="middle" font-family="Tahoma, Arial" font-size="11" font-weight="bold" stroke="none">${label}</text>
-          </g>`;
-        } else {
-          const ox = Math.max(x1, x2) + 28;
-          str += `<g class="sw-dim" data-dim-idx="${di}" style="cursor:pointer" stroke="${dColor}" fill="${dColor}" stroke-width="1.1">
-            <line x1="${x1}" y1="${y1}" x2="${ox + 5}" y2="${y1}"/>
-            <line x1="${x2}" y1="${y2}" x2="${ox + 5}" y2="${y2}"/>
-            <line x1="${ox}" y1="${y1}" x2="${ox}" y2="${y2}"/>
-            ${arrowSvg(ox, y1, 0, y2 - y1)}${arrowSvg(ox, y2, 0, y1 - y2)}
-            <rect x="${ox - 22}" y="${my - 8}" width="44" height="16" fill="#fff" stroke="none"/>
-            <text x="${ox}" y="${my + 4}" text-anchor="middle" font-family="Tahoma, Arial" font-size="11" font-weight="bold" stroke="none">${label}</text>
-          </g>`;
-        }
-      }
+    sketch.dimensions.forEach((d, i) => {
+      str += dimensionSvg(sketch, d, i, pt, scale, unitFactor);
     });
+    if (dimReferences.length)
+      str += referenceSvg(sketch, dimReferences, pt, scale);
+    if (dimPreview)
+      str += dimensionSvg(sketch, dimPreview, -1, pt, scale, unitFactor);
   }
 
   // Live drawing rubberband + Yellow SolidWorks inference badges + live dimension callout
@@ -1213,6 +1088,9 @@ export function renderSketchSvg({
       ].map(pt);
       str += `<polygon fill="rgba(96,158,230,0.16)" stroke="#1460bb" stroke-width="2" points="${pts.join(" ")}"/>`;
       dimLabel = `${fmt(dx * 2)} × ${fmt(dy * 2)} ${unitLen}`;
+    } else if (tool === "3 Point Arc" && points.length === 2) {
+      const e = {x1:a[0], y1:a[1], x2:last[0], y2:last[1], x3:cursor[0], y3:cursor[1]};
+      str += `<path d="${arcPath(e, pt, scale)}" fill="none" stroke="#1460bb" stroke-width="2"/>`;
     } else if (tool === "Straight Slot") {
       const [x1, y1] = pt(a),
         [x2, y2] = pt(cursor);
@@ -1235,15 +1113,6 @@ export function renderSketchSvg({
         <text x="6" y="12.5" font-family="Tahoma, Arial" font-size="10.5" fill="#162840">${dimLabel}</text>
       </g>`;
     }
-  }
-
-  // Live Smart Dimension placement preview
-  if (dimPreview && cursor) {
-    const [mx, my] = pt(cursor);
-    str += `<g transform="translate(${mx + 12} ${my - 22})">
-      <rect x="0" y="0" width="${dimPreview.length * 6.8 + 14}" height="19" rx="2" fill="#e6f2ff" stroke="#1860c4"/>
-      <text x="7" y="13" font-family="Tahoma, Arial" font-size="11" font-weight="bold" fill="#10386e">${dimPreview}</text>
-    </g>`;
   }
 
   // Live yellow snap badge (Origin, Endpoint, Midpoint, Center)

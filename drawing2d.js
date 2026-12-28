@@ -1,3 +1,4 @@
+import { sheetSketch, sheetDimensionSvg } from "./sheetDimensions";
 // Interactive SolidWorks 2014 Standalone 2D Engineering Drawing (.SLDDRW) Engine
 // Supports ISO/ANSI sheet formats, borders, zone grids, title block, full 2D CAD drafting,
 // annotations (Smart Dimension, Note, Balloon, Center Mark, Datum, Section Line, Detail Circle,
@@ -190,6 +191,7 @@ export function renderSheetSvgContent(doc, opts = {}) {
 
   // Render all 2D entities
   const entities = drw.entities || [];
+  const references = sheetSketch(entities);
   entities.forEach((e, idx) => {
     const isSel = !opts.exportMode && idx === selId;
     const stroke = isSel ? "#1280ff" : e.color || "#11161d";
@@ -286,6 +288,10 @@ export function renderSheetSvgContent(doc, opts = {}) {
         break;
       }
       case "Dimension": {
+        if (e.dimension) {
+          svg += sheetDimensionSvg(references, e, units, isSel);
+          break;
+        }
         const dCol = isSel ? "#1280ff" : "#1c4982";
         if (e.mode === "diameter") {
           const ang = Math.atan2(e.ty - e.cy, e.tx - e.cx);
@@ -650,15 +656,6 @@ export function previewMarkup(tool, pts, cur, unitFactor = 1, unitLen = "mm") {
       <rect x="-8" y="-8" width="${len + 16}" height="16" rx="8" fill="rgba(18,128,255,0.08)" stroke="#1280ff" stroke-width="0.5"/>
     </g>`;
     dimTxt = `Slot ${fmt(len)} ${unitLen}`;
-  } else if (tool === "Smart Dimension") {
-    if (pts.length === 1) {
-      out += `<line x1="${a[0]}" y1="${a[1]}" x2="${cur[0]}" y2="${cur[1]}" stroke="#1280ff" stroke-width="0.35" stroke-dasharray="2 1.5"/>`;
-      dimTxt = `${fmt(dist(a, cur))} ${unitLen}`;
-    } else if (pts.length === 2) {
-      out += `<line x1="${pts[0][0]}" y1="${pts[0][1]}" x2="${cur[0]}" y2="${cur[1]}" stroke="#1280ff" stroke-width="0.3" stroke-dasharray="1.5 1.5"/>`;
-      out += `<line x1="${pts[1][0]}" y1="${pts[1][1]}" x2="${cur[0]}" y2="${cur[1]}" stroke="#1280ff" stroke-width="0.3" stroke-dasharray="1.5 1.5"/>`;
-      dimTxt = `Place Dimension`;
-    }
   } else if (tool === "Balloon") {
     out += `<line x1="${a[0]}" y1="${a[1]}" x2="${cur[0]}" y2="${cur[1]}" stroke="#1280ff" stroke-width="0.4"/>`;
     out += `<circle cx="${cur[0]}" cy="${cur[1]}" r="5.2" fill="#fff8d1" stroke="#1280ff" stroke-width="0.45"/>`;

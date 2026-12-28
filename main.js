@@ -1,3 +1,8 @@
+import { sheetPick, sheetSketch, sheetPreview, deleteSheetEntity } from "./sheetDimensions";
+import { pickReference, proposeDimension, sameDimension } from "./dimensions";
+import { modifyDimension } from "./modifyDimension";
+import { createSectionLayer, initialOffset, newSection } from "./section";
+import { sectionEditorControls } from "./sectionEditor";
 import { profileFrame, throughDepth, createHandle } from "./extrusion";
 import {
   facePatch,
@@ -158,7 +163,8 @@ let inSketchMode = false;
 let activeSketchIdx = -1;
 let sketchSel = [];
 let showRelations = true;
-let dimPick = null;
+let dimMode = "auto", dimReference = false;
+let dimPick = null, dimPreviewSketch = null, dimDrag = null, dimShift = false;
 let sketchDrag = null;
 let lastSnap = null;
 let lastSketchCursor = [0, 0];
@@ -187,7 +193,7 @@ let propCleanup = null;
 let propOpen = false;
 let lastMouse = [480, 320];
 let viewHistory = [];
-let sectionState = { active: false, axis: "Z", offset: 0, flip: false };
+let sectionState = doc.sectionView || newSection(), sectionEditor = null;
 let expandedNodes = new Set(["root", "sheet1"]);
 let configs = ["Default"];
 let activeConfig = "Default";
@@ -197,7 +203,7 @@ let drwTool = "";
 let drwPts = [];
 let drwCur = null;
 let drwSel = -1;
-let drwDimCircle = null;
+let sheetRefs = [], sheetShift = false;
 let drwCam = { x: -20, y: -15, w: 460, h: 327 };
 let drwPanning = null;
 let drwDragging = null;
@@ -281,25 +287,28 @@ shadowFloor.rotation.x = -Math.PI / 2;
 shadowFloor.receiveShadow = true;
 scene.add(shadowFloor);
 
-// Clipping plane for real Section View
-const clipPlane = new T.Plane(new T.Vector3(0, 0, -1), 0);
+const sectionLayer = createSectionLayer(scene, model);
 
 // Zebra Stripes evaluation shader
-function createZebraMaterial(clippingPlanes) {
+function createZebraMaterial() {
   return new T.ShaderMaterial({
-    clipping: clippingPlanes.length > 0,
-    clippingPlanes,
+    clipping: true,
     side: T.DoubleSide,
     vertexShader: `
+      #include <clipping_planes_pars_vertex>
       varying vec3 vNormalView;
       void main() {
         vNormalView = normalize(normalMatrix * normal);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+        #include <clipping_planes_vertex>
       }
     `,
     fragmentShader: `
+      #include <clipping_planes_pars_fragment>
       varying vec3 vNormalView;
       void main() {
+        #include <clipping_planes_fragment>
         float s = sin(vNormalView.y * 28.0 + vNormalView.x * 10.0);
         float c = smoothstep(-0.08, 0.08, s);
         gl_FragColor = vec4(mix(vec3(0.08, 0.1, 0.14), vec3(0.96, 0.98, 1.0), c), 1.0);
@@ -323,6 +332,7 @@ function pushViewHistory() {
 function render() {
   renderer.render(scene, camera);
   depthHandle?.render();
+  sectionEditor?.render();
   renderTriad();
   $("#viewname").textContent = tool
     ? `${plane} Plane  |  ${snap ? "5 mm Snap" : "Free"}`
@@ -539,52 +549,6 @@ function rebuildHelpers() {
     );
   }
 
-  // Section View Plane Visual
-  if (sectionState.active) {
-    const sg = new T.PlaneGeometry(sizeVal * 1.15, sizeVal * 1.15);
-    const sMesh = new T.Mesh(
-      sg,
-      new T.MeshBasicMaterial({
-        color: 0x3b86e8,
-        transparent: true,
-        opacity: 0.14,
-        side: T.DoubleSide,
-        depthWrite: false,
-      }),
-    );
-    const sBorder = new T.LineSegments(
-      new T.EdgesGeometry(sg),
-      new T.LineBasicMaterial({ color: 0xc92420 }),
-    );
-    const sGrp = new T.Group();
-    sGrp.add(sMesh, sBorder);
-    if (sectionState.axis === "X") {
-      sGrp.rotation.y = Math.PI / 2;
-      sGrp.position.x = sectionState.offset;
-    } else if (sectionState.axis === "Y") {
-      sGrp.rotation.x = -Math.PI / 2;
-      sGrp.position.y = sectionState.offset;
-    } else {
-      sGrp.position.z = sectionState.offset;
-    }
-    helpers.add(sGrp);
-  }
-}
-
-function updateSectionClipPlane() {
-  if (!sectionState.active) {
-    renderer.localClippingEnabled = false;
-    return;
-  }
-  renderer.localClippingEnabled = true;
-  const s = sectionState.flip ? 1 : -1;
-  const n =
-    sectionState.axis === "X"
-      ? new T.Vector3(s, 0, 0)
-      : sectionState.axis === "Y"
-        ? new T.Vector3(0, s, 0)
-        : new T.Vector3(0, 0, s);
-  clipPlane.set(n, -s * sectionState.offset);
 }
 
 function rebuild() {
@@ -600,8 +564,7 @@ function rebuild() {
   });
   explodeLines.clear();
 
-  updateSectionClipPlane();
-  const clipPlanes = sectionState.active ? [clipPlane] : [];
+  if (!sectionEditor) sectionState = doc.sectionView || newSection();
   const docMat = getMaterial(doc.material);
   const limit = rollbackIdx === null ? doc.items.length : rollbackIdx;
 
@@ -631,7 +594,7 @@ function rebuild() {
     } else {
       let mat;
       if (zebraMode) {
-        mat = createZebraMaterial(clipPlanes);
+        mat = createZebraMaterial();
       } else {
         const baseColor = isHLR || isHLV ? "#f8fafd" : f.color || docMat.color;
         mat = new T.MeshPhongMaterial({
@@ -646,7 +609,6 @@ function rebuild() {
           polygonOffset: true,
           polygonOffsetFactor: 1,
           polygonOffsetUnits: 1,
-          clippingPlanes: clipPlanes,
         });
       }
       obj = new T.Mesh(g, mat);
@@ -660,7 +622,6 @@ function rebuild() {
             edgeGeom,
             new T.LineBasicMaterial({
               color: isSel ? 0x004ec4 : 0x1d252e,
-              clippingPlanes: clipPlanes,
             }),
           ),
         );
@@ -712,6 +673,8 @@ function rebuild() {
   if (!box.isEmpty()) shadowFloor.position.y = box.min.y - 0.35;
 
   rebuildHelpers();
+  if (sectionEditor) sectionEditor.refresh();
+  else sectionLayer.update(sectionState);
   ui();
   render();
 }
@@ -859,11 +822,13 @@ const managerTabs = [
   ["DisplayManager", "DisplayManager"],
 ];
 
+const dimensionPane = $("#dimension-pane");
 function renderManagersBar() {
+  const activeTab = !dimensionPane.hidden ? "PropertyManager" : mgrTab;
   $("#managers").innerHTML = managerTabs
     .map(
       ([id, tip]) =>
-        `<button type="button" class="${mgrTab === id ? "active" : ""}" data-mgr="${id}" title="${tip}">${ico(id)}</button>`,
+        `<button type="button" class="${activeTab === id ? "active" : ""}" data-mgr="${id}" title="${tip}">${ico(id)}</button>`,
     )
     .join("");
   $("#dp-toggle").classList.toggle("active", displayPaneOpen);
@@ -1059,11 +1024,14 @@ function ui() {
   // Toggle 3D canvas vs Standalone 2D Engineering Drawing viewport
   const inDrw = isDrawingDoc();
   sheet2dWrap.hidden = !inDrw;
+  $("#section-edit").hidden = !sectionState.active || inDrw || propOpen || inSketchMode;
   $("#axis").style.display = inDrw ? "none" : "";
   $("#viewname").hidden = inDrw;
   $("#rollback-bar").hidden = inDrw;
   if (inDrw) renderSheet2d();
 
+  dimensionPane.hidden = propOpen || !inSketchMode || tool !== "Smart Dimension";
+  if (!dimensionPane.hidden) showDimensionPanel();
   renderHeadsUp();
   renderManagersBar();
   renderRail();
@@ -1131,9 +1099,9 @@ function ui() {
   }
 
   // Left pane visibility depending on active manager tab
-  treeView.hidden = propOpen || mgrTab !== "FeatureManager";
+  treeView.hidden = !dimensionPane.hidden || propOpen || mgrTab !== "FeatureManager";
   propPane.hidden = !propOpen;
-  managerAlt.hidden = propOpen || mgrTab === "FeatureManager";
+  managerAlt.hidden = !dimensionPane.hidden || propOpen || mgrTab === "FeatureManager";
   if (!managerAlt.hidden) renderAltManager();
 
   // Flyout FeatureManager in viewport top-left when PropertyManager is open
@@ -2153,6 +2121,8 @@ function openModal(title, bodyHtml, onSubmit, { okText = "OK", cancelText = "Can
 let scale = 4;
 
 function closeModifyDim() {
+  dimPreviewSketch = dimDrag = null;
+  modifyDimEl.onkeydown = null;
   modifyDimEl.hidden = true;
   modifyDimEl.innerHTML = "";
 }
@@ -2356,97 +2326,168 @@ function commitSketchMutation(fn) {
   draw(lastSketchCursor);
   ui();
 }
-// Iconic SolidWorks 2014 Floating "Modify" Smart Dimension Popup!
-function openModifyDimension(dimIdx, screenX, screenY) {
-  const sk = activeSketch();
-  if (!sk || !sk.dimensions?.[dimIdx]) return;
-  const d = sk.dimensions[dimIdx];
-  const u = activeUnit();
-  const isAngle = d.kind === "angle";
-  const displayVal = isAngle
-    ? Number(d.value).toFixed(2)
-    : (Number(d.value) * u.factor).toFixed(2);
-  const unitSuffix = isAngle ? "°" : u.len;
-  const origVal = d.value;
-  const beforeModify = JSON.stringify(doc);
-
-  modifyDimEl.hidden = false;
-  modifyDimEl.innerHTML = `
-    <div class="md-head">
-      <span>Modify</span>
-      <small>${escape(d.name || `D${dimIdx + 1}@${sk.name}`)}</small>
+function showDimensionPanel() {
+  const dimensions = activeSketch()?.dimensions || [];
+  dimensionPane.innerHTML = `
+    <div class="pm-head">${ico("Smart Dimension")} Smart Dimension</div>
+    <div class="pm-actions">
+      <button type="button" class="pm-ok" data-act="Select" title="Finish Smart Dimension">✔ <span>Done</span></button>
+      <button type="button" class="pm-cancel" id="dim-clear" title="Clear selections">✖ <span>Clear</span></button>
     </div>
-    <div class="md-body">
-      <div class="md-row">
-        <input id="md-input" type="text" value="${displayVal}${unitSuffix}" aria-label="Dimension Value"/>
-        <div class="md-btns">
-          <button type="button" class="md-ok" id="md-ok" title="Accept (Enter)">✔</button>
-          <button type="button" class="md-cancel" id="md-cancel" title="Cancel (Esc)">✖</button>
+    <div class="pm-body">
+      <div class="pm-group">
+        <div class="pm-group-title">Selections</div>
+        <div class="pm-group-content">
+          <div id="dim-selection" class="sec-reference"></div>
+          <p class="pm-info">Pick an edge or curve, or select two references. Move the pointer to position the dimension and click to place it.</p>
         </div>
       </div>
-      <div class="md-wheel">
-        <span>Wheel</span>
-        <input id="md-slider" type="range" min="${isAngle ? 5 : 2}" max="${isAngle ? 355 : Math.max(200, Math.round(d.value * 2.5))}" step="${isAngle ? 1 : 0.5}" value="${d.value}"/>
+      <div class="pm-group">
+        <div class="pm-group-title">Dimension Type</div>
+        <div class="pm-group-content">
+          <div class="pm-row"><label for="dim-mode">Direction</label>
+            <select id="dim-mode">
+              <option value="auto">Automatic</option>
+              <option value="H">Horizontal</option>
+              <option value="V">Vertical</option>
+              <option value="A">Aligned</option>
+              <option value="diameter">Diameter</option>
+              <option value="radius">Radius</option>
+            </select>
+          </div>
+          <label class="sec-check"><input id="dim-reference" type="checkbox" ${dimReference ? "checked" : ""}> Driven (reference)</label>
+          <output id="dim-measure"></output>
+        </div>
       </div>
-      <div class="md-hint">Enter value or math (e.g. 60+10, 2in) · Enter to apply</div>
+      ${
+        dimensions.length
+          ? `<div class="pm-group">
+        <div class="pm-group-title">Sketch Dimensions</div>
+        <div class="pm-group-content">
+          ${dimensions.map((d, i) => `<button class="dim-item" type="button" data-dim-edit="${i}">${escape(d.name || "D" + (i + 1))}<b>${d.kind === "angle" ? d.value.toFixed(2) + "°" : fmtLen(d.value) + " " + activeUnit().len}</b></button>`).join("")}
+        </div>
+      </div>`
+          : ""
+      }
+      <p class="pm-info">Drag a label to move it. Click its value to modify the dimension. Shift switches diameter and radius or locks aligned length.</p>
     </div>`;
-
-  const left = Math.min(window.innerWidth - 256, Math.max(12, screenX + 12));
-  const top = Math.min(window.innerHeight - 132, Math.max(46, screenY - 30));
-  modifyDimEl.style.left = left + "px";
-  modifyDimEl.style.top = top + "px";
-
-  const inp = $("#md-input");
-  const slider = $("#md-slider");
-  inp.focus();
-  inp.select();
-
-  const applyVal = (mmVal, closeAfter = false) => {
-    if (!Number.isFinite(mmVal) || mmVal <= 0.05) return;
-    d.value = mmVal;
-    solveSketch(sk);
-    localStorage.setItem("cad1", JSON.stringify(doc));
+  $("#dim-mode").value = dimMode;
+  $("#dim-mode").onchange = (e) => {
+    dimMode = e.target.value;
     draw(lastSketchCursor);
-    ui();
-    if (closeAfter) {
-      saveSketchStep(beforeModify);
-      closeModifyDim();
-    }
   };
-
-  slider.oninput = () => {
-    const v = +slider.value;
-    inp.value = isAngle
-      ? `${v.toFixed(2)}°`
-      : `${(v * u.factor).toFixed(2)}${u.len}`;
-    applyVal(v, false);
-  };
-
-  $("#md-ok").onclick = () => {
-    const parsed = isAngle
-      ? parseDimensionExpr(inp.value, 1)
-      : parseDimensionExpr(inp.value, u.factor);
-    if (Number.isFinite(parsed) && parsed > 0.05) applyVal(parsed, true);
-    else closeModifyDim();
-  };
-  $("#md-cancel").onclick = () => {
-    d.value = origVal;
-    solveSketch(sk);
+  $("#dim-reference").onchange = (e) => {
+    dimReference = e.target.checked;
     draw(lastSketchCursor);
-    ui();
-    localStorage.setItem("cad1", JSON.stringify(doc));
+  };
+  $("#dim-clear").onclick = () => {
     closeModifyDim();
+    dimPick = null;
+    draw(lastSketchCursor);
   };
-  inp.onkeydown = (ev) => {
-    ev.stopPropagation();
-    if (ev.key === "Enter") {
-      ev.preventDefault();
-      $("#md-ok").click();
-    } else if (ev.key === "Escape") {
-      ev.preventDefault();
-      $("#md-cancel").click();
+  dimensionPane.querySelectorAll("[data-dim-edit]").forEach((b) => {
+    b.onclick = (e) =>
+      openModifyDimension(+b.dataset.dimEdit, e.clientX + 90, e.clientY);
+  });
+  updateDimensionPanel();
+}
+
+function updateDimensionPanel(d) {
+  if (dimensionPane.hidden) return;
+  const label = (r) => {
+    if (r.type === "origin") return "Origin";
+    if (!r.id) return r.b ? "Face edge" : "Face vertex";
+    const index = activeSketch()?.entities.findIndex((e) => e.id === r.id);
+    const type = {
+      vertex: "Endpoint",
+      round: "Curve",
+      edge: "Edge",
+      center: "Center",
+    }[r.type];
+    return type + " " + (index + 1) + (r.i != null ? "." + (r.i + 1) : "");
+  };
+  $("#dim-selection").textContent =
+    dimPick?.map(label).join("  /  ") || "Select geometry";
+  const name = { H: "Horizontal", V: "Vertical", A: "Aligned" }[d?.orient];
+  const kind =
+    d &&
+    ({
+      angle: "Angle",
+      radius: "Radius",
+      diameter: "Diameter",
+      rectWidth: "Width",
+      rectHeight: "Height",
+    }[d.kind] ||
+      name ||
+      "Distance");
+  $("#dim-measure").textContent = d
+    ? kind +
+      "   " +
+      (d.kind === "angle"
+        ? d.value.toFixed(2) + "°"
+        : fmtLen(d.value) + " " + activeUnit().len)
+    : "";
+}
+
+function openModifyDimension(index, x, y, proposed) {
+  const sk = activeSketch();
+  if (!sk) return;
+  dimPick = null;
+  modifyDimension({
+    el: modifyDimEl,
+    sk,
+    index,
+    proposed,
+    x,
+    y,
+    unit: activeUnit(),
+    preview(copy) {
+      dimPreviewSketch = copy;
+      draw(lastSketchCursor);
+    },
+    finish(result) {
+      closeModifyDim();
+      if (!result) return draw(lastSketchCursor);
+      commitSketchMutation((s) => {
+        if (result === "delete") s.dimensions.splice(index, 1);
+        else s.dimensions[index] = result;
+      });
+    },
+  });
+}
+
+function dimensionClick(p, e) {
+  const sk = activeSketch();
+  if (!sk) return notice("Draw sketch geometry before adding a dimension.");
+  const ref = pickReference(sk, p, 8 / scale, sketchSupport?.loops);
+  if (!dimPick) {
+    if (!ref) return notice("Select an edge, arc, circle, endpoint or origin.");
+    dimPick = [ref];
+    draw(p);
+    return;
+  }
+  if (
+    ref &&
+    dimPick.length === 1 &&
+    JSON.stringify(ref) !== JSON.stringify(dimPick[0])
+  ) {
+    const pair = [dimPick[0], ref];
+    if (proposeDimension(sk, pair, p, e.shiftKey)) {
+      dimPick = pair;
+      draw(p);
+      return;
     }
-  };
+  }
+  const d = proposeDimension(sk, dimPick, p, e.shiftKey, dimMode);
+  if (!d)
+    return notice("Select a second point or edge to measure the distance.");
+  const index = sk.dimensions.findIndex((q) => sameDimension(q, d));
+  if (index !== -1) return openModifyDimension(index, e.clientX, e.clientY);
+  let id = sk.dimensions.length + 1;
+  while (sk.dimensions.some((q) => q.name === "D" + id + "@" + sk.name)) id++;
+  d.name = "D" + id + "@" + sk.name;
+  if (dimReference) d.driven = true;
+  openModifyDimension(sk.dimensions.length, e.clientX, e.clientY, d);
 }
 
 const dist = ([x, y], [u, v]) => Math.hypot(x - u, y - v);
@@ -2456,6 +2497,11 @@ function sketchCursor(e) {
   const r = draft.getBoundingClientRect();
   const rawX = (e.clientX - r.left - w / 2 - panX) / scale,
     rawY = (h / 2 + panY - (e.clientY - r.top)) / scale;
+  if (tool === "Smart Dimension" || dimDrag) {
+    dimShift = e.shiftKey;
+    lastSnap = null;
+    return [rawX, rawY];
+  }
   const sk = activeSketch();
   const snaps = collectSketchSnaps(sk).concat(supportSnaps);
   const tol = 8 / scale;
@@ -2498,15 +2544,16 @@ function draw(cur) {
     render();
   }
   const [w, h] = dims();
-  const sk = activeSketch();
+  const sk = dimPreviewSketch || activeSketch();
   const others = doc.items.filter(
     (f, idx) => idx !== activeSketchIdx && line(f) && !f.hidden && f.plane === plane,
   );
   const u = activeUnit();
-  let dimPrev = null;
-  if (tool === "Smart Dimension" && dimPick) {
-    dimPrev = `Click to place ${dimPick.previewLabel}`;
-  }
+  const dimensioning = tool === "Smart Dimension" && sk && cur && modifyDimEl.hidden;
+  const hoverRef = dimensioning ? pickReference(sk, cur, 8 / scale, sketchSupport?.loops) : null;
+  const dimPreview = dimensioning ? proposeDimension(sk, dimPick, cur, dimShift, dimMode) : null;
+  if (dimReference && dimPreview) dimPreview.driven = true;
+  updateDimensionPanel(dimPreview);
   draft.innerHTML = renderSketchSvg({
     w,
     h,
@@ -2525,14 +2572,31 @@ function draw(cur) {
     showRelations,
     unitFactor: u.factor,
     unitLen: u.len,
-    dimPreview: dimPrev,
+    dimPreview,
+    dimReferences: dimensioning ? [hoverRef, ...(dimPick || [])] : [],
   });
 }
 
-let powerTrimActive = false;
+let powerTrimActive = false, ignoreDimensionClick = false;
 
 draft.onpointerdown = (e) => {
+  ignoreDimensionClick = false;
   dismissSize();
+  if (!modifyDimEl.hidden && e.button === 0) {
+    ignoreDimensionClick = true;
+    $("#md-cancel").click();
+    return;
+  }
+  const label = e.target.closest?.("[data-dim-idx]");
+  if (e.button === 0 && label && (!tool || tool === "Smart Dimension")) {
+    dimPick = null;
+    ignoreDimensionClick = true;
+    const center = label.querySelector("text").getScreenCTM();
+    dimDrag = { index: +label.dataset.dimIdx, x: e.clientX, y: e.clientY,
+      dx: center.e - e.clientX, dy: center.f - e.clientY };
+    draft.setPointerCapture(e.pointerId);
+    return;
+  }
   if (e.button === 1 || e.button === 2) {
     e.preventDefault();
     sketchPan = [e.clientX - panX, e.clientY - panY];
@@ -2563,11 +2627,6 @@ draft.onpointerdown = (e) => {
 
   // Live entity dragging when in Select mode inside active sketch (under-defined blue entities move smoothly!)
   if (!tool && sk) {
-    const dimEl = e.target.closest?.("[data-dim-idx]");
-    if (dimEl) {
-      openModifyDimension(+dimEl.dataset.dimIdx, e.clientX, e.clientY);
-      return;
-    }
     const hit = hitTestSketchEntity(sk, p, 8 / scale);
     if (hit) {
       if (e.shiftKey || e.ctrlKey) {
@@ -2594,7 +2653,18 @@ draft.onpointerdown = (e) => {
 };
 
 draft.onpointermove = (e) => {
-  if (!sizeBox.hidden) return;
+  if (!sizeBox.hidden || !modifyDimEl.hidden) return;
+  if (dimDrag) {
+    if (Math.hypot(e.clientX - dimDrag.x, e.clientY - dimDrag.y) > 3 || dimDrag.point) {
+      const [tx, ty] = sketchCursor(e);
+      dimDrag.point = { tx: tx + dimDrag.dx / scale, ty: ty - dimDrag.dy / scale };
+      dimPreviewSketch = structuredClone(activeSketch());
+      Object.assign(dimPreviewSketch.dimensions[dimDrag.index], dimDrag.point);
+      draw();
+    }
+    return;
+  }
+  if (!sketchPan && !sketchDrag && !dimPick && (!tool || tool === "Smart Dimension") && e.target.closest?.("[data-dim-idx]")) return;
   if (sketchPan) {
     panX = e.clientX - sketchPan[0];
     panY = e.clientY - sketchPan[1];
@@ -2652,11 +2722,11 @@ draft.onpointermove = (e) => {
     return;
   }
   if (tool === "Smart Dimension") {
-    notice(
-      dimPick
-        ? `Smart Dimension: Click to place ${dimPick.previewLabel} (opens Modify dialog)`
-        : "Smart Dimension: Click any edge, circle, or line (or two lines for angle) · Double-click any dimension to Modify",
-    );
+    notice(!dimPick
+      ? "Smart Dimension · Select a point, edge, arc or circle. Drag a dimension to move it."
+      : dimPick.length === 1
+        ? "Select another reference or click to place. Hold Shift for aligned length or to switch radius and diameter."
+        : "Move to choose the dimension direction. Click to place. Shift locks aligned length.");
   } else if (tool) {
     notice(
       `Editing ${activeSketch()?.name || "Sketch"} (${plane} Plane) · Tool: ${tool} · (${fmtLen(p[0])}, ${fmtLen(p[1])}) ${activeUnit().len} · Esc to Select · Exit Sketch or Extrude when ready`,
@@ -2664,7 +2734,14 @@ draft.onpointermove = (e) => {
   }
 };
 
-window.addEventListener("pointerup", () => {
+window.addEventListener("pointerup", (event) => {
+  if (dimDrag && activeSketch()) {
+    const {index, point} = dimDrag;
+    dimDrag = dimPreviewSketch = null;
+    if (point) commitSketchMutation(s => Object.assign(s.dimensions[index], point));
+    else openModifyDimension(index, event.clientX, event.clientY);
+    return;
+  }
   powerTrimActive = false;
   sketchPan = null;
   if (sketchDrag && activeSketch()) {
@@ -2693,26 +2770,16 @@ draft.onwheel = (e) => {
 };
 
 draft.ondblclick = (e) => {
-  const dimEl = e.target.closest?.("[data-dim-idx]");
-  if (dimEl) {
-    openModifyDimension(+dimEl.dataset.dimIdx, e.clientX, e.clientY);
-    return;
-  }
+  if (!modifyDimEl.hidden) return;
   if (["Line", "Centerline", "Polygon"].includes(tool) && points.length >= 2) {
     finish();
   }
 };
 
 draft.onclick = (e) => {
+  if (ignoreDimensionClick || !modifyDimEl.hidden) return;
   const p = sketchCursor(e);
   lastSketchCursor = p;
-
-  // Clicking an existing dimension label opens the SolidWorks Modify box!
-  const dimEl = e.target.closest?.("[data-dim-idx]");
-  if (dimEl && (!tool || tool === "Smart Dimension")) {
-    openModifyDimension(+dimEl.dataset.dimIdx, e.clientX, e.clientY);
-    return;
-  }
 
   if (!tool || tool === "Trim Entities") return;
 
@@ -2741,107 +2808,7 @@ draft.onclick = (e) => {
     return;
   }
 
-  // Authentic SolidWorks 2014 Smart Dimension Interaction!
-  if (tool === "Smart Dimension") {
-    const sk = activeSketch();
-    if (!sk) return notice("Draw sketch entities first before applying Smart Dimension");
-
-    // Step 2: Placing the picked dimension -> creates dimension & opens Modify dialog!
-    if (dimPick) {
-      const picked = dimPick;
-      // Check if user clicked a second line to create an ANGLE dimension!
-      if (picked.kind === "lineLength") {
-        const hit2 = hitTestSketchEntity(sk, p, 8 / scale);
-        if (hit2 && hit2.entity.id !== picked.entityId && hit2.entity.kind === "line") {
-          const e1 = sk.entities.find((x) => x.id === picked.entityId);
-          const e2 = hit2.entity;
-          const a1 = Math.atan2(e1.y2 - e1.y1, e1.x2 - e1.x1);
-          const a2 = Math.atan2(e2.y2 - e2.y1, e2.x2 - e2.x1);
-          let deg = (((a2 - a1) * 180) / Math.PI + 360) % 360;
-          if (deg > 180) deg = 360 - deg;
-          dimPick = null;
-          let newIdx = -1;
-          commitSketchMutation((s) => {
-            s.dimensions.push({
-              name: `D${s.dimensions.length + 1}@${s.name}`,
-              kind: "angle",
-              entityId: e1.id,
-              entityB: e2.id,
-              value: +deg.toFixed(1),
-            });
-            newIdx = s.dimensions.length - 1;
-          });
-          openModifyDimension(newIdx, e.clientX, e.clientY);
-          return;
-        }
-      }
-
-      dimPick = null;
-      let newIdx = -1;
-      commitSketchMutation((s) => {
-        s.dimensions.push({
-          name: `D${s.dimensions.length + 1}@${s.name}`,
-          kind: picked.kind,
-          entityId: picked.entityId,
-          value: picked.value,
-          tx: p[0],
-          ty: p[1],
-        });
-        newIdx = s.dimensions.length - 1;
-      });
-      openModifyDimension(newIdx, e.clientX, e.clientY);
-      return;
-    }
-
-    // Step 1: Pick entity/edge to dimension
-    const hit = hitTestSketchEntity(sk, p, 10 / scale);
-    if (!hit) return notice("Click directly on a sketch line, rectangle edge, or circle");
-    const ent = hit.entity;
-    if (ent.kind === "circle") {
-      dimPick = {
-        kind: "diameter",
-        entityId: ent.id,
-        value: +(ent.r * 2).toFixed(2),
-        previewLabel: `Ø${fmtLen(ent.r * 2)}`,
-      };
-    } else if (ent.kind === "rect") {
-      const isW = hit.part === "top" || hit.part === "bottom";
-      const val = isW ? Math.abs(ent.x2 - ent.x1) : Math.abs(ent.y2 - ent.y1);
-      dimPick = {
-        kind: isW ? "rectWidth" : "rectHeight",
-        entityId: ent.id,
-        value: +val.toFixed(2),
-        previewLabel: `${fmtLen(val)} ${activeUnit().len}`,
-      };
-    } else if (ent.kind === "line" || ent.kind === "centerline") {
-      const val = Math.hypot(ent.x2 - ent.x1, ent.y2 - ent.y1);
-      dimPick = {
-        kind: "lineLength",
-        entityId: ent.id,
-        value: +val.toFixed(2),
-        previewLabel: `${fmtLen(val)} ${activeUnit().len}`,
-      };
-    } else if (ent.kind === "slot") {
-      const val = Math.hypot(ent.x2 - ent.x1, ent.y2 - ent.y1);
-      dimPick = {
-        kind: "slotLength",
-        entityId: ent.id,
-        value: +val.toFixed(2),
-        previewLabel: `${fmtLen(val)} ${activeUnit().len}`,
-      };
-    }
-    if (dimPick) {
-      const existing = sk.dimensions.findIndex(
-        (d) => d.entityId === dimPick.entityId && d.kind === dimPick.kind,
-      );
-      if (existing >= 0) {
-        dimPick = null;
-        return openModifyDimension(existing, e.clientX, e.clientY);
-      }
-    }
-    draw(p);
-    return;
-  }
+  if (tool === "Smart Dimension") return dimensionClick(p, e);
 
   // 3 Point Arc (3 clicks)
   if (tool === "3 Point Arc") {
@@ -3137,11 +3104,20 @@ function add(f) {
   }, true);
 }
 
+function removeItem(index) {
+  doc.items.splice(index, 1);
+  if (doc.sectionView) {
+    doc.sectionView.excluded = doc.sectionView.excluded
+      .filter(i => i !== index)
+      .map(i => i > index ? i - 1 : i);
+  }
+}
+
 function combine(target, source, cut, profile = doc.items[source]) {
   change(() => {
     const f = doc.items[target];
     (f.ops ??= []).push({ item: profile, cut });
-    doc.items.splice(source, 1);
+    removeItem(source);
     sel = doc.items.indexOf(f);
   }, true);
 }
@@ -3187,6 +3163,61 @@ function clearFace() {
   selectedFace = null;
   faceBar.hidden = true;
 }
+function editSection() {
+  if (inSketchMode)
+    return notice("Exit the sketch before creating a section view.");
+  if (!model.children.some((o) => o.isMesh))
+    return notice("Open a part or assembly to use Section View.");
+  const face = selectedFace?.support;
+  clearFace();
+  const next = structuredClone(doc.sectionView || newSection());
+  next.active = true;
+  const first = next.planes[0];
+  if (face) Object.assign(first, { ref: 3, face: face.matrix, offset: 0 });
+  else if (selectedPlane && !sectionState.active) {
+    const ref = ["Front", "Top", "Right"].indexOf(plane);
+    Object.assign(first, { ref: Math.max(0, ref), offset: planeOffset });
+    selectedPlane = false;
+  } else if (!doc.sectionView) {
+    first.offset = initialOffset(new T.Box3().setFromObject(model), first.ref);
+  }
+  openPropertyManager(
+    "Section View",
+    [],
+    () =>
+      change(() => {
+        doc.sectionView = next;
+      }),
+    {
+      onCleanup() {
+        sectionEditor?.dispose();
+        sectionEditor = null;
+        sectionState = doc.sectionView || newSection();
+        sectionLayer.update(sectionState);
+        render();
+      },
+    },
+  );
+  sectionState = next;
+  sectionEditor = sectionEditorControls({
+    panel: propForm.querySelector(".pm-body"),
+    svg: $("#section-gizmo"),
+    camera,
+    model,
+    state: next,
+    items: doc.items,
+    unit: activeUnit(),
+    ico,
+    escape,
+    preview(index, show) {
+      const info = sectionLayer.update(next, index, show);
+      render();
+      return info;
+    },
+  });
+  ui();
+}
+
 function pick(e) {
   const r = canvas.getBoundingClientRect(),
     ray = new T.Raycaster();
@@ -3200,9 +3231,8 @@ function pick(e) {
   );
   const hit = ray
     .intersectObjects(model.children, false)
-    .find(
-      (h) => !sectionState.active || clipPlane.distanceToPoint(h.point) >= 0,
-    );
+    .find(sectionLayer.visibleAt);
+  if (hit && sectionLayer.capBefore(ray, hit.distance)) return {ray};
   if (hit) hit.rayDirection = ray.ray.direction;
   return { hit, ray };
 }
@@ -3231,8 +3261,9 @@ function hover(e) {
       hit,
       patch,
       false,
-      sectionState.active ? [clipPlane] : [],
+      sectionLayer.planesFor(hit.object),
     );
+    hoverMark.traverse(o => { if (o.material) o.material.clipIntersection = sectionState.zonal; });
     scene.add(hoverMark);
   }
   render();
@@ -3248,8 +3279,9 @@ function presentFace(e, hit, patch) {
       hit,
       patch,
       true,
-      sectionState.active ? [clipPlane] : [],
+      sectionLayer.planesFor(hit.object),
     );
+    faceMark.traverse(o => { if (o.material) o.material.clipIntersection = sectionState.zonal; });
     scene.add(faceMark);
   }
   for (const o of model.children) {
@@ -3441,6 +3473,16 @@ canvas.onpointerup = (e) => {
     ui();
     return;
   }
+  if (sectionEditor && downPos) {
+    const [x, y] = downPos;
+    downPos = null;
+    if (Math.hypot(e.clientX - x, e.clientY - y) > 4) return;
+    const {hit} = pick(e);
+    const face = supportFromHit(hit, facePatch(hit));
+    if (face) sectionEditor.setFace(face.matrix);
+    else notice("Select a flat face or choose a plane in the Section View panel.");
+    return;
+  }
   if (positionHole && downPos) {
     downPos = null;
     return positionHole(e);
@@ -3512,7 +3554,7 @@ function createNewDocument(docType, name, sheetFormat = "A3 (ISO)") {
   drwPts = [];
   drwCur = null;
   drwSel = -1;
-  drwDimCircle = null;
+  sheetRefs = [];
 
   change(() => {
     doc = {
@@ -3580,7 +3622,9 @@ function fitSheet2d() {
 function renderSheet2d() {
   if (!isDrawingDoc()) return;
   const u = activeUnit();
-  const preview = previewMarkup(drwTool, drwPts, drwCur, u.factor, u.len);
+  const preview = drwTool === "Smart Dimension"
+    ? sheetPreview(sheetSketch(ensureDrawing().entities), sheetRefs, drwCur, doc.units, sheetShift, drwCam.w * 0.007)
+    : previewMarkup(drwTool, drwPts, drwCur, u.factor, u.len);
   const { inner } = renderSheetSvgContent(doc, {
     selId: drwSel,
     preview,
@@ -3598,6 +3642,10 @@ function sheetPointFromEvent(e) {
   let x = drwCam.x + ((e.clientX - rect.left) / Math.max(rect.width, 1)) * drwCam.w;
   let y = drwCam.y + ((e.clientY - rect.top) / Math.max(rect.height, 1)) * drwCam.h;
 
+  if (drwTool === "Smart Dimension") {
+    sheetShift = e.shiftKey;
+    return [x, y];
+  }
   // Snap to existing entity vertices/centers first
   const drw = ensureDrawing();
   const snapPts = collectSnapPoints(drw.entities || []);
@@ -3630,6 +3678,7 @@ function sheetPointFromEvent(e) {
 function addDrawingEntity(ent) {
   const drw = ensureDrawing();
   change(() => {
+    if (ent.dimension) sheetSketch(drw.entities, true);
     drw.entities.push(ent);
     drwSel = drw.entities.length - 1;
   });
@@ -3656,7 +3705,7 @@ function finishDrwChain() {
     }
   }
   drwPts = [];
-  drwDimCircle = null;
+  sheetRefs = [];
   renderSheet2d();
 }
 
@@ -3869,7 +3918,7 @@ sheet2d.addEventListener("pointerdown", (e) => {
     const hit = hitTestEntity(drw.entities || [], pt, Math.max(4, drwCam.w * 0.012));
     if (hit >= 0) {
       change(() => {
-        drw.entities.splice(hit, 1);
+        deleteSheetEntity(drw.entities, hit);
         drwSel = -1;
       });
       renderSheet2d();
@@ -3948,50 +3997,19 @@ sheet2d.addEventListener("pointerdown", (e) => {
     return;
   }
 
-  // Smart Dimension (supports clicking a Circle for Ø Diameter OR 2 points + placement for Linear Dimension)
   if (drwTool === "Smart Dimension") {
-    if (!drwPts.length && !drwDimCircle) {
-      const hit = hitTestEntity(drw.entities || [], pt, 5);
-      if (hit >= 0 && drw.entities[hit].type === "Circle") {
-        drwDimCircle = drw.entities[hit];
-        drwPts = [[drwDimCircle.cx, drwDimCircle.cy]];
-        notice("Click where to place the Diameter (Ø) dimension callout");
-        return;
-      }
-    } else if (drwDimCircle) {
-      const c = drwDimCircle;
-      drwDimCircle = null;
+    const sk = sheetSketch(drw.entities);
+    const result = sheetPick(sk, sheetRefs, pt, drwCam.w * 0.007, e.shiftKey);
+    if (result.entity) {
       drwPts = [];
-      addDrawingEntity({
-        type: "Dimension",
-        mode: "diameter",
-        name: `Dim Ø${(c.r * 2).toFixed(1)}`,
-        cx: c.cx,
-        cy: c.cy,
-        r: c.r,
-        tx: pt[0],
-        ty: pt[1],
-        label: `Ø${fmtLen(c.r * 2)}`,
-      });
-      return;
-    }
-    drwPts.push(pt);
-    if (drwPts.length === 3) {
-      const [p1, p2, pos] = drwPts;
-      drwPts = [];
-      addDrawingEntity({
-        type: "Dimension",
-        mode: "linear",
-        name: "Dimension" + (drw.entities.length + 1),
-        p1,
-        p2,
-        ox: pos[0],
-        oy: pos[1],
-      });
-    } else if (drwPts.length === 2) {
-      notice("Click offset location to place the linear dimension");
+      sheetRefs = [];
+      result.entity.name = "Dimension" + (drw.entities.length + 1);
+      addDrawingEntity(result.entity);
+      notice("Select an edge, arc, circle or two points to dimension.");
     } else {
-      notice("Click second point for Smart Dimension");
+      sheetRefs = result.refs;
+      drwPts = [pt];
+      notice(sheetRefs.length === 1 ? "Select a second reference or click to place the dimension." : "Click to place the dimension. Hold Shift for aligned length.");
     }
     renderSheet2d();
     return;
@@ -4170,7 +4188,7 @@ sheet2d.addEventListener("pointermove", (e) => {
     renderSheet2d();
     return;
   }
-  if (drwTool && drwPts.length) renderSheet2d();
+  if (drwTool === "Smart Dimension" || (drwTool && drwPts.length)) renderSheet2d();
 });
 
 window.addEventListener("pointerup", () => {
@@ -4193,7 +4211,7 @@ sheet2d.addEventListener("contextmenu", (e) => {
   e.preventDefault();
   if (drwPts.length) {
     drwPts = [];
-    drwDimCircle = null;
+    sheetRefs = [];
     renderSheet2d();
     return;
   }
@@ -4615,6 +4633,7 @@ function act(n) {
     return;
   }
   if (n === "Select" && inSketchMode) {
+    closeModifyDim();
     tool = "";
     points = [];
     dimPick = null;
@@ -4628,7 +4647,7 @@ function act(n) {
     if (isDrawingDoc()) {
       drwTool = "";
       drwPts = [];
-      drwDimCircle = null;
+      sheetRefs = [];
       drwSel = -1;
       ui();
       return;
@@ -4742,7 +4761,7 @@ function act(n) {
       if (propOpen) closePropertyManager();
       drwTool = drwTool === n ? "" : n;
       drwPts = [];
-      drwDimCircle = null;
+      sheetRefs = [];
       ui();
       if (drwTool) {
         notice(
@@ -4846,7 +4865,7 @@ function act(n) {
     }
     if (n === "Delete" && drwSel >= 0) {
       change(() => {
-        ensureDrawing().entities.splice(drwSel, 1);
+        deleteSheetEntity(ensureDrawing().entities, drwSel);
         drwSel = -1;
       });
       renderSheet2d();
@@ -4903,6 +4922,11 @@ function act(n) {
       enterSketchMode(existing, n);
     } else {
       tool = tool === n ? "" : n;
+      if (tool === "Smart Dimension") {
+        sketchSel = [];
+        dimMode = "auto";
+        dimReference = false;
+      }
       points = [];
       dimPick = null;
       draw(lastSketchCursor);
@@ -5256,62 +5280,13 @@ function act(n) {
       notice(exploded ? "Exploded View active" : "Collapsed to normal view");
       return rebuild();
 
-    case "Section View": {
-      if (sectionState.active && !propOpen) {
-        sectionState.active = false;
-        rebuild();
-        return;
-      }
-      sectionState.active = true;
-      rebuild();
-      return openPropertyManager(
-        "Section View",
-        [
-          {
-            title: "Section 1",
-            fields: {
-              axis: {
-                label: "Reference Plane",
-                options: ["Front Plane (Z)", "Top Plane (Y)", "Right Plane (X)"],
-                value: ["Z", "Y", "X"].indexOf(sectionState.axis),
-              },
-              offset: {
-                label: "Offset Distance",
-                value: sectionState.offset,
-                step: 2,
-              },
-              flip: {
-                label: "Flip Section Direction",
-                type: "checkbox",
-                value: sectionState.flip,
-              },
-            },
-          },
-        ],
-        (v) => {
-          sectionState = {
-            active: true,
-            axis: ["Z", "Y", "X"][v.axis],
-            offset: v.offset,
-            flip: v.flip,
-          };
-          rebuild();
-        },
-        {
-          icon: "Section View",
-          info: "Drag or enter an offset to slice the model live with a section plane.",
-          onPreview: (v) => {
-            sectionState = {
-              active: true,
-              axis: ["Z", "Y", "X"][v.axis],
-              offset: v.offset,
-              flip: v.flip,
-            };
-            rebuild();
-          },
-        },
-      );
-    }
+    case "Section View":
+      if (sectionEditor) return closePropertyManager();
+      if (sectionState.active)
+        return change(() => { doc.sectionView = { ...sectionState, active: false }; });
+      return editSection();
+    case "Edit Section":
+      return editSection();
 
     case "Reference Plane":
       return openPropertyManager(
@@ -5797,13 +5772,18 @@ function act(n) {
       );
   }
 
+  if (!f && n === "Smart Dimension") {
+    const sketches = doc.items.filter(line);
+    if (sketches.length === 1) return enterSketchMode(doc.items.indexOf(sketches[0]), n);
+    return notice("Select a sketch or edit a sketch to add dimensions.");
+  }
   if (!f)
     return notice("Select a body or feature in the FeatureManager design tree first");
 
   switch (n) {
     case "Delete":
       return change(() => {
-        doc.items.splice(sel, 1);
+        removeItem(sel);
         sel = -1;
       });
     case "Hide/Show":
@@ -6123,6 +6103,7 @@ document.addEventListener("click", (e) => {
 
   const mgrBtn = e.target.closest("[data-mgr]");
   if (mgrBtn) {
+    if (!dimensionPane.hidden && mgrBtn.dataset.mgr !== "PropertyManager") act("Select");
     if (propOpen && mgrBtn.dataset.mgr !== "PropertyManager") {
       closePropertyManager();
     }
@@ -6264,6 +6245,11 @@ $("#file").onchange = async (e) => {
 };
 
 window.onkeydown = (e) => {
+  if (!modifyDimEl.hidden && e.key === "Escape") {
+    e.preventDefault();
+    $("#md-cancel").click();
+    return;
+  }
   if (propOpen && e.key === "Escape") {
     e.preventDefault();
     closePropertyManager();
@@ -6332,7 +6318,7 @@ window.onkeydown = (e) => {
     if (isDrawingDoc()) {
       if (drwPts.length) {
         drwPts = [];
-        drwDimCircle = null;
+        sheetRefs = [];
         renderSheet2d();
       } else {
         drwTool = "";
@@ -6342,7 +6328,12 @@ window.onkeydown = (e) => {
       return;
     }
     if (inSketchMode) {
-      if (points.length || dimPick || tool) {
+      if (dimPick) {
+        dimPick = null;
+        draw(lastSketchCursor);
+        return;
+      }
+      if (points.length || tool) {
         points = [];
         dimPick = null;
         tool = "";
