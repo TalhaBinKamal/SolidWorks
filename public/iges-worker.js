@@ -23,6 +23,10 @@ self.onmessage = async ({ data: file }) => {
         positions,
         indices,
       };
+      // OpenCascade supplies inclusive triangle ranges for each CAD face.
+      const faces = (mesh.brep_faces || []).filter((f) => f.last >= f.first);
+      if (faces.every((f, i) => f.first === (i ? faces[i - 1].last + 1 : 0)))
+        item.faceEnds = faces.map((f) => f.last + 1);
       if (mesh.attributes.normal) item.normals = mesh.attributes.normal.array;
       if (mesh.color)
         item.color =

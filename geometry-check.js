@@ -1,6 +1,10 @@
 import { createServer } from "vite";
 import * as T from "three";
 import assert from "node:assert/strict";
+import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
+import { readParasolid } from "./xtReader.js";
+import { writeXT } from "./xtWriter.js";
+import { roundIntent } from "./roundFaces.js";
 const server = await createServer({
   server: { middlewareMode: true, hmr: false },
   appType: "custom",
@@ -348,6 +352,45 @@ try {
     y: -25,
     entities: [{ kind: "slot", x1: -12, x2: 12, y1: 0, y2: 0, r: 7 }],
   };
+  // Import a real Parasolid slot. Both straight walls are tangent to both
+  // rounded ends, so angular flood fill alone would select the whole loop.
+  const slotted = cut(slot);
+  const raw = geometry(slotted);
+  raw.deleteAttribute("normal");
+  raw.deleteAttribute("uv");
+  const welded = mergeVertices(raw, 1e-5);
+  const triples = (array) =>
+    Array.from({ length: array.length / 3 }, (_, i) =>
+      Array.from(array.slice(3 * i, 3 * i + 3)),
+    );
+  const xt = writeXT([
+    {
+      vertices: triples(welded.attributes.position.array),
+      triangles: triples(welded.index.array),
+      intent: roundIntent(slotted),
+    },
+  ]);
+  const imported = readParasolid(Buffer.from(xt)).items[0];
+  assert.equal(imported.faceEnds.length, 10);
+  for (const feature of [imported, { ...imported, faceEnds: undefined }]) {
+    const mesh = make(feature);
+    const side = (z) => picked(mesh, v(0, 0, 0), v(0, 0, z));
+    const left = side(-1);
+    const round = picked(mesh, v(0, 0, 0), v(1, 0, 0));
+    const right = side(1);
+    assert.equal(left.patch.curved, false);
+    assert.equal(round.patch.curved, true);
+    assert.notEqual(left.patch, right.patch);
+    assert.equal(side(-1).patch, left.patch);
+    near(left.area, 24 * 30);
+    near(left.perimeter, 2 * (24 + 30));
+    near(right.area, 24 * 30);
+    near(result([left, right], "Minimum distance"), 14);
+    assert.ok(at(mesh, v(0, 0, 1), 0));
+  }
+  console.log(
+    "Verified separate planar sides, tangent rounds and slot width on Parasolid imports.",
+  );
   const tube = {
     ...sketch,
     entities: [...sketch.entities, { kind: "circle", cx: 0, cy: 0, r: 3 }],

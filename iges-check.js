@@ -32,6 +32,7 @@ try {
     );
     assert.equal(item.type, "Imported");
     assert.equal(item.indices.length, 36);
+    assert.deepEqual(item.faceEnds, [2, 4, 6, 8, 10, 12]);
     for (let i = 0; i < 3; i++) {
       const coords = item.positions.filter((_, j) => j % 3 === i);
       assert.equal(Math.max(...coords) - Math.min(...coords), 10);

@@ -50,6 +50,16 @@ export function readParasolid(bytes) {
       indices,
       normals,
     };
+    // Margo counts index entries. Store exclusive triangle ends so the
+    // original CAD faces survive project saves and viewport transforms.
+    const ranges = mesh.faces.filter((f) => f.count > 0);
+    if (
+      ranges.every(
+        (f, i) =>
+          f.first === (i ? ranges[i - 1].first + ranges[i - 1].count : 0),
+      )
+    )
+      item.faceEnds = ranges.map((f) => (f.first + f.count) / 3);
     if (color)
       item.color =
         "#" +

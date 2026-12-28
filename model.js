@@ -329,6 +329,15 @@ function shape(f) {
       const raw = f.positions?.length >= 9 ? f.positions : [0, 0, 0, 10, 0, 0, 0, 10, 0];
       g.setAttribute("position", new T.Float32BufferAttribute(raw, 3));
       if (f.indices?.length) g.setIndex(f.indices);
+      // Booleans retessellate the body, invalidating import triangle IDs.
+      if (g.index && !f.ops?.length && !f.shell) {
+        const ends = f.faceEnds;
+        if (
+          Array.isArray(ends) && ends.at(-1) === g.index.count / 3 &&
+          ends.every((end, i) => Number.isInteger(end) && end > (ends[i-1] ?? 0))
+        ) g.userData.faceEnds = ends;
+        else if (f.format === "Parasolid") g.userData.legacyParasolid = true;
+      }
       if (f.normals?.length === raw.length)
         g.setAttribute("normal", new T.Float32BufferAttribute(f.normals, 3));
       else g.computeVertexNormals();

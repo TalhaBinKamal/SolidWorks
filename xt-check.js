@@ -161,6 +161,7 @@ try {
   await open("Pair.xmt_txt", data);
   const pair = await saved();
   assert.equal(pair.items[1].format, "Parasolid");
+  assert.deepEqual(pair.items[1].faceEnds, [2, 4, 6, 8, 10, 12]);
   for (const [i, item] of pair.items.entries()) {
     const x = item.positions.filter((_, j) => j % 3 === 0);
     assert.ok(Math.abs(Math.min(...x) - (i * 50 - 14)) < 1e-4);

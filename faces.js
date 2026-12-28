@@ -20,13 +20,29 @@ function buildTopology(g) {
     }
     return weld.get(key);
   });
+  const ends = g.userData.faceEnds;
+  let source,
+    group = 0;
   for (let i = 0; i < count; i += 3) {
+    if (ends && (!source || i / 3 === ends[group - 1])) {
+      source = [];
+      group++;
+    }
     const tri = [0, 1, 2].map(
       (k) => ids[g.index ? g.index.getX(i + k) : i + k],
     );
     const verts = tri.map((j) => corners[j]);
     const normal = T.Triangle.getNormal(...verts, new V());
     const face = { verts, normal, edges: [], patch: null };
+    if (source) {
+      face.source = source;
+      source.push(face);
+    }
+    // Earlier Parasolid imports used distinct vertex indices on each
+    // CAD face. Keep those for traversal, but weld the periodic seam
+    // when computing the boundary of a complete cylinder.
+    if (g.userData.legacyParasolid)
+      face.indices = [0, 1, 2].map((k) => g.index.getX(i + k));
     triangles.push(face);
     if (!normal.lengthSq()) continue;
     for (let j = 0; j < 3; j++) {
@@ -48,12 +64,40 @@ export function facePatch(hit) {
   const g = hit.object.geometry;
   if (!topology.has(g)) topology.set(g, buildTopology(g));
   const seed = topology.get(g)[hit.faceIndex];
+  if (!seed) return null;
   if (seed.patch) return seed.patch;
+  if (!seed.source) return meshPatch(seed);
+
+  // A tangent join can be visually smooth yet separate two distinct faces.
+  // Use the whole source face, including curved strips and trimmed holes.
+  const region = new Set(seed.source);
+  let largest = 0,
+    normal = seed.normal;
+  for (const t of region) {
+    const area = new T.Triangle(...t.verts).getArea();
+    if (area > largest) {
+      largest = area;
+      normal = t.normal;
+    }
+  }
+  const curved = seed.source.some(
+    (t) => t.normal.lengthSq() && t.normal.dot(normal) < 0.9999999,
+  );
+  return cachePatch(region, curved, normal);
+}
+
+function adjacent(t, n) {
+  if (!t.indices) return true;
+  return t.indices.filter((id) => n.indices.includes(id)).length >= 2;
+}
+
+function meshPatch(seed) {
   const flat = new Set([seed]);
   for (const t of flat)
     for (const edge of t.edges)
       for (const n of edge.faces) {
-        if (n.normal.dot(seed.normal) > 0.9999999) flat.add(n);
+        if (n.normal.dot(seed.normal) > 0.9999999 && adjacent(t, n))
+          flat.add(n);
       }
   // A cylindrical wall is made of narrow strips. Highlight the continuous
   // surface but don't offer its individual facets as planar sketch supports.
@@ -61,12 +105,15 @@ export function facePatch(hit) {
   for (const t of smooth)
     for (const edge of t.edges)
       for (const n of edge.faces) {
-        if (n.normal.dot(t.normal) > 0.975) smooth.add(n);
+        if (n.normal.dot(t.normal) > 0.975 && adjacent(t, n)) smooth.add(n);
       }
   const curved =
     smooth.size > flat.size * 3 &&
     [...smooth].some((t) => t.normal.dot(seed.normal) < 0.94);
-  const region = curved ? smooth : flat;
+  return cachePatch(curved ? smooth : flat, curved, seed.normal);
+}
+
+function cachePatch(region, curved, normal) {
   const boundary = [],
     vertices = [];
   let area = 0;
@@ -76,7 +123,7 @@ export function facePatch(hit) {
     for (const e of t.edges)
       if (e.faces.filter((f) => region.has(f)).length === 1) boundary.push(e);
   }
-  const patch = { vertices, boundary, area, curved, normal: seed.normal };
+  const patch = { vertices, boundary, area, curved, normal };
   for (const t of region) t.patch = patch;
   return patch;
 }
