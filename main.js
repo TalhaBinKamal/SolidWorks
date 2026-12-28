@@ -1,3 +1,4 @@
+import { openIges } from "./iges";
 import { sensorStatus, sensorDialog } from "./measureSensors";
 import { openMeasure } from "./measure";
 import { sheetPick, sheetSketch, sheetPreview, deleteSheetEntity } from "./sheetDimensions";
@@ -686,13 +687,22 @@ function rebuild() {
   render();
 }
 
+function autosave() {
+  try {
+    localStorage.setItem("cad1", JSON.stringify(doc));
+  } catch {
+    // A tessellated import can exceed Safari's storage quota.
+    notice("Autosave unavailable. Use File → Save to download this project.");
+  }
+}
+
 function change(fn, zoom = false) {
   const prev = JSON.stringify(doc);
   try {
     fn();
     rebuild();
     if (zoom) fit();
-    localStorage.setItem("cad1", JSON.stringify(doc));
+    autosave();
     undo.push(prev);
     if (undo.length > 60) undo.shift();
     redo = [];
@@ -713,7 +723,7 @@ function historyStep(a, b) {
   doc = JSON.parse(a.pop());
   sel = -1;
   rollbackIdx = null;
-  localStorage.setItem("cad1", JSON.stringify(doc));
+  autosave();
   rebuild();
   fit();
 }
@@ -1523,7 +1533,7 @@ function openTaskPane(id) {
         <h5>Active Document</h5>
         <div style="font-size:11px;margin-bottom:6px"><b>${escape(doc.name + docExt())}</b></div>
         <button type="button" class="td-list-btn" data-act="Save">${ico("Save")} Save (.scadweb)</button>
-        <button type="button" class="td-list-btn" data-act="Open">${ico("Open")} Open (.scadweb)</button>
+        <button type="button" class="td-list-btn" data-act="Open">${ico("Open")} Open (.scadweb, .igs, .iges)</button>
         <button type="button" class="td-list-btn" data-act="Insert Part">${ico("Insert Part")} Insert Part into Assembly</button>
         <button type="button" class="td-list-btn" data-act="Export STL">${ico("Export STL")} Export Binary STL</button>
         <button type="button" class="td-list-btn" data-act="Make Drawing">${ico("Make Drawing")} Make Drawing from Part</button>
@@ -1873,7 +1883,7 @@ $("#unit-btn").onclick = (e) => {
       doc.units = b.dataset.popFn;
       measuring?.setUnit(activeUnit());
       refreshSensors();
-      localStorage.setItem("cad1", JSON.stringify(doc));
+      autosave();
       pop.remove();
       ui();
       notice(`Document unit system set to ${doc.units}`);
@@ -2294,7 +2304,7 @@ function endSketch(discardEmpty = true, cancel = false) {
       redo = [];
     }
   }
-  localStorage.setItem("cad1", JSON.stringify(doc));
+  autosave();
   inSketchMode = false;
   activeSketchIdx = -1;
   tool = "";
@@ -2320,7 +2330,7 @@ function saveSketchStep(prev) {
   sketchStart.undo.push(prev);
   if (sketchStart.undo.length > 60) sketchStart.undo.shift();
   sketchStart.redo = [];
-  localStorage.setItem("cad1", JSON.stringify(doc));
+  autosave();
 }
 function stepSketch(back) {
   const a = back ? sketchStart.undo : sketchStart.redo;
@@ -2339,7 +2349,7 @@ function stepSketch(back) {
   points = [];
   dimPick = sketchDrag = null;
   closeModifyDim();
-  localStorage.setItem("cad1", JSON.stringify(doc));
+  autosave();
   draw();
   ui();
 }
@@ -2773,7 +2783,7 @@ window.addEventListener("pointerup", (event) => {
   if (sketchDrag && activeSketch()) {
     saveSketchStep(sketchDrag.before);
     sketchDrag = null;
-    localStorage.setItem("cad1", JSON.stringify(doc));
+    autosave();
     ui();
   }
 });
@@ -4228,7 +4238,7 @@ window.addEventListener("pointerup", () => {
   drwPanning = null;
   if (drwDragging) {
     drwDragging = null;
-    localStorage.setItem("cad1", JSON.stringify(doc));
+    autosave();
   }
 });
 
@@ -5312,7 +5322,7 @@ function act(n) {
           showPlanes = frm.elements.pl.checked;
           showOrigin = frm.elements.or.checked;
           doc.units = frm.elements.un.value;
-          localStorage.setItem("cad1", JSON.stringify(doc));
+          autosave();
           rebuild();
         },
       );
@@ -6350,12 +6360,17 @@ function download(data, ext) {
 
 $("#file").onchange = async (e) => {
   const input = e.target;
+  const file = input.files[0];
+  if (!file) return;
+  const iges = /\.ige?s$/i.test(file.name);
   try {
-    const v = JSON.parse(await input.files[0].text());
+    const v = iges ? await openIges(file) : JSON.parse(await file.text());
+    if (!v) return;
     if (!Array.isArray(v.items) || typeof v.name !== "string") throw Error();
     change(() => {
       if (input.dataset.mode === "Open") {
         doc = { ...example(), ...v };
+        tab = doc.docType === "Drawing" ? "Sketch" : "Features";
         sel = -1;
         rollbackIdx = null;
       } else {
@@ -6364,8 +6379,11 @@ $("#file").onchange = async (e) => {
       }
     }, true);
     if (isDrawingDoc()) fitSheet2d();
-  } catch {
-    notice("Choose a valid .scadweb project file");
+    else if (iges) fit("Isometric");
+  } catch (error) {
+    const message = iges ? error.message : "Choose a .scadweb, .json, .igs or .iges model.";
+    notice(message);
+    alert(message);
   }
   input.value = "";
 };

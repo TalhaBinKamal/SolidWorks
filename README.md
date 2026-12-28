@@ -66,3 +66,9 @@ Use the middle button to rotate, Ctrl + middle button to pan, and the wheel to z
 The app stores editable projects as .scadweb JSON. The document type labels describe the workspace. Native SOLIDWORKS file formats are unsupported. Face sketches record the selected plane and projected edges at creation. They do not automatically reattach to a different surface after a parent feature changes. Curved surfaces require a separate sketch plane. Check geometry before fabrication.
 
 Run `npm test` against a running dev server or set `URL` to the served build. The geometry checks use known dimensions and volumes, and the browser checks exercise the toolbars and canvas in Chromium.
+
+## Opening IGES on iPad
+
+In Safari, tap **Open → Choose File** and browse Files for an .igs or .iges file. The first import downloads the reader. Conversion runs locally in a worker. Solids and surfaces become triangulated bodies in millimeters, without the source feature tree. Curve-only files are unsupported. Large models may exceed browser storage or device memory. Use **Save** to download a .scadweb copy.
+
+The reader uses [occt-import-js 0.0.23](https://github.com/kovacsv/occt-import-js) and Open CASCADE. The build distributes the unmodified runtime and its licenses in the iges directory.

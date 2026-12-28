@@ -324,6 +324,16 @@ function shape(f) {
   let s = new T.Shape();
   const { width: w, height: h, radius: r, length: l, depth: d } = f;
   switch (f.type) {
+    case "Imported": {
+      const g = new T.BufferGeometry();
+      g.setAttribute("position", new T.Float32BufferAttribute(f.positions, 3));
+      g.setIndex(f.indices);
+      if (f.normals?.length === f.positions.length)
+        g.setAttribute("normal", new T.Float32BufferAttribute(f.normals, 3));
+      else g.computeVertexNormals();
+      g.setAttribute("uv", new T.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+      return g;
+    }
     case "Base": {
       const x = w / 2,
         y = l / 2,
