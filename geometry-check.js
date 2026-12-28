@@ -1,4 +1,5 @@
 import { createServer } from "vite";
+import { modelEdges, updateSilhouette } from "./modelEdges.js";
 import * as T from "three";
 import assert from "node:assert/strict";
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
@@ -374,6 +375,31 @@ try {
   assert.equal(imported.faceEnds.length, 10);
   for (const feature of [imported, { ...imported, faceEnds: undefined }]) {
     const mesh = make(feature);
+    // Four true tangent lines run through the cut. The other vertical
+    // lines on its two semicircular ends are just tessellation seams.
+    const edges = modelEdges(mesh.geometry);
+    const corners = [];
+    for (let i = 0; i < edges.drawRange.count; i += 2) {
+      const a = v().fromBufferAttribute(
+        edges.attributes.position,
+        edges.index.getX(i),
+      );
+      const b = v().fromBufferAttribute(
+        edges.attributes.position,
+        edges.index.getX(i + 1),
+      );
+      if (Math.abs(a.y - b.y) > 29 && Math.abs(a.x) < 20)
+        corners.push([Math.round(a.x), Math.round(a.z)]);
+    }
+    assert.deepEqual(
+      corners.sort(),
+      [
+        [-12, -7],
+        [-12, 7],
+        [12, -7],
+        [12, 7],
+      ].sort(),
+    );
     const side = (z) => picked(mesh, v(0, 0, 0), v(0, 0, z));
     const left = side(-1);
     const round = picked(mesh, v(0, 0, 0), v(1, 0, 0));
@@ -390,6 +416,31 @@ try {
   }
   console.log(
     "Verified separate planar sides, tangent rounds and slot width on Parasolid imports.",
+  );
+  assert.equal(modelEdges(geometry(stock)).drawRange.count, 24);
+  const split = new T.PlaneGeometry(10, 10);
+  assert.equal(modelEdges(split).drawRange.count, 8);
+  split.userData.faceEnds = [1, 2];
+  assert.equal(modelEdges(split).drawRange.count, 10);
+  const shaftEdges = modelEdges(geometry(shaft));
+  const cam = new T.OrthographicCamera();
+  const rings = 2 * 72 * 2;
+  assert.equal(shaftEdges.drawRange.count, rings);
+  updateSilhouette(shaftEdges, cam);
+  assert.equal(shaftEdges.drawRange.count, rings + 4);
+  const frontLines = shaftEdges.index.array.slice(rings);
+  cam.position.set(20, 0, 0);
+  cam.lookAt(0, 0, 0);
+  updateSilhouette(shaftEdges, cam);
+  assert.equal(shaftEdges.drawRange.count, rings + 4);
+  assert.notDeepEqual(shaftEdges.index.array.slice(rings), frontLines);
+  cam.up.set(0, 0, -1);
+  cam.position.set(0, 20, 0);
+  cam.lookAt(0, 0, 0);
+  updateSilhouette(shaftEdges, cam);
+  assert.equal(shaftEdges.drawRange.count, rings);
+  console.log(
+    "Verified CAD boundaries, tangent edges and rotating cylinder silhouettes.",
   );
   const tube = {
     ...sketch,

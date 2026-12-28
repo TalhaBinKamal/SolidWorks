@@ -1,3 +1,4 @@
+import { modelEdges, updateSilhouette } from "./modelEdges";
 import * as T from "three";
 
 // Authentic SolidWorks 2014 A3 Third-Angle Engineering Drawing Sheet generator.
@@ -32,7 +33,7 @@ export function drawing(renderer, model, name, meta = {}) {
 
   for (const o of model.children) {
     if (o.isMesh) {
-      const edge = new T.EdgesGeometry(o.geometry, 24);
+      const edge = modelEdges(o.geometry);
       edgeList.push(edge);
       scene.add(new T.Mesh(o.geometry, white), new T.LineSegments(edge, ink));
     } else if (o.isLine) {
@@ -77,6 +78,7 @@ export function drawing(renderer, model, name, meta = {}) {
           s.length() * 2 + 1,
         );
       cam.lookAt(mid);
+      for (const edges of edgeList) updateSilhouette(edges, cam);
       renderer.render(scene, cam);
 
       const x0 = x - 430,

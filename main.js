@@ -1,3 +1,4 @@
+import { modelEdges, updateSilhouette } from "./modelEdges";
 import { legacyXT } from "./parasolid";
 import { openIges } from "./iges";
 import { sensorStatus, sensorDialog } from "./measureSensors";
@@ -342,6 +343,9 @@ function pushViewHistory() {
 }
 
 function render() {
+  for (const body of model.children)
+    if (body.isMesh && body.children[0]?.isLineSegments)
+      updateSilhouette(body.children[0].geometry, camera);
   renderer.render(scene, camera);
   depthHandle?.render();
   sectionEditor?.render();
@@ -631,7 +635,7 @@ function rebuild() {
       obj.receiveShadow = showShadows && !isWire && !isHLR && !isHLV;
 
       if (showEdges && !isWire) {
-        const edgeGeom = new T.EdgesGeometry(g, 24);
+        const edgeGeom = modelEdges(g);
         obj.add(
           new T.LineSegments(
             edgeGeom,
@@ -3891,7 +3895,7 @@ function capture3DViewDataUrl(axis, isTop = false) {
   const edgesList = [];
   for (const o of model.children) {
     if (o.isMesh) {
-      const eg = new T.EdgesGeometry(o.geometry, 24);
+      const eg = modelEdges(o.geometry);
       edgesList.push(eg);
       tmpScene.add(new T.Mesh(o.geometry, whiteMat), new T.LineSegments(eg, ink));
     }
@@ -3913,6 +3917,7 @@ function capture3DViewDataUrl(axis, isTop = false) {
   try {
     renderer.setPixelRatio(1);
     renderer.setSize(W, H, false);
+    for (const edges of edgesList) updateSilhouette(edges, cam);
     renderer.render(tmpScene, cam);
     ctx.drawImage(renderer.domElement, 0, 0);
     const img = ctx.getImageData(0, 0, W, H);
