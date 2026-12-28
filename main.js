@@ -1540,20 +1540,19 @@ function openTaskPane(id) {
       <div class="td-card">
         <h5>Active Document</h5>
         <div style="font-size:11px;margin-bottom:6px"><b>${escape(doc.name + docExt())}</b></div>
-        <button type="button" class="td-list-btn" data-act="Save">${ico("Save")} Save (${escape(docExt())})</button>
-        <button type="button" class="td-list-btn" data-act="Save As">${ico("Save As")} Save As (All Formats)...</button>
+        <button type="button" class="td-list-btn" data-act="Save">${ico("Save")} Save Web Project (.scadweb)</button>
+        <button type="button" class="td-list-btn" data-act="Save As">${ico("Save As")} Save As (STEP / IGES / STL / DXF...)</button>
         <button type="button" class="td-list-btn" data-act="Open">${ico("Open")} Open / Import CAD File...</button>
         <button type="button" class="td-list-btn" data-act="Insert Part">${ico("Insert Part")} Insert Part / CAD into Assembly</button>
         <button type="button" class="td-list-btn" data-act="Export STL">${ico("Export STL")} Quick Export Binary STL</button>
         <button type="button" class="td-list-btn" data-act="Make Drawing">${ico("Make Drawing")} Make Drawing from Part</button>
       </div>
       <div class="td-card">
-        <h5>Supported Formats (Read &amp; Write)</h5>
+        <h5>Verified CAD Formats</h5>
         <div style="font-size:10px;line-height:1.5;color:#39506b">
-          <b>SOLIDWORKS:</b> SLDPRT, SLDASM, SLDDRW, PRTDOT, ASMDOT, DRWDOT, SLDLFP<br>
-          <b>CAD Exchange:</b> STEP (AP214/203), IGES, BREP, Parasolid (X_T), ACIS (SAT), VDAFS<br>
-          <b>3D Mesh / Print:</b> STL, 3MF, AMF, VRML, OBJ, PLY, glTF/GLB, COLLADA, USDZ, FBX, OFF, XYZ<br>
-          <b>2D &amp; Docs:</b> DXF, SVG, PDF, PNG, JPEG, TIFF, BMP, eDrawings HTML
+          <b>Windows SOLIDWORKS:</b> STEP (AP214/AP203), IGES, ACIS (SAT), STL, 3MF, AMF, VRML, OBJ, PLY, DXF<br>
+          <b>3D Mesh &amp; AR:</b> glTF/GLB, COLLADA, USDZ, OFF, XYZ (+ FBX &amp; BREP import)<br>
+          <b>2D, Docs &amp; Web:</b> SVG, PDF, PNG, JPEG, TIFF, BMP, eDrawings HTML, Web Project (.scadweb)
         </div>
       </div>`;
   } else if (id === "ViewPalette") {
@@ -5329,19 +5328,18 @@ function act(n) {
     case "Redo":
       return historyStep(redo, undo);
     case "Save": {
-      const ext = docExt().slice(1);
       const payload = JSON.stringify(
         {
           swFormat: "SOLIDWORKS 2014",
-          formatExt: ext,
+          formatExt: "scadweb",
           savedAt: new Date().toISOString(),
           ...doc,
         },
         null,
         2,
       );
-      download(payload, ext);
-      notice(`Saved ${doc.name}.${ext}`);
+      download(payload, "scadweb");
+      notice(`Saved ${doc.name}.scadweb — use File → Save As (STEP / IGES / STL) to open in Windows SOLIDWORKS`);
       return;
     }
     case "Save As":
@@ -5368,7 +5366,7 @@ function act(n) {
       return openModal(
         "SOLIDWORKS 2014 Help & Quick Reference",
         `<p><b>Workflow:</b> Click a planar face and choose Sketch from its toolbar, or select a plane in the FeatureManager design tree → Switch to <b>Sketch</b> → Draw a Rectangle, Circle, Straight Slot, or Polygon → Select <b>Extruded Boss/Base</b> or <b>Revolved Boss/Base</b>.</p>
-         <p><b>File Formats (Read &amp; Write):</b> Use <b>File → Save As</b> (Ctrl+Shift+S) to export as <b>SLDPRT / SLDASM / SLDDRW</b>, <b>STEP (AP214/AP203)</b>, <b>IGES</b>, <b>Parasolid (X_T)</b>, <b>ACIS (SAT)</b>, <b>VDAFS</b>, <b>STL</b>, <b>3MF</b>, <b>AMF</b>, <b>VRML</b>, <b>OBJ</b>, <b>PLY</b>, <b>glTF/GLB</b>, <b>COLLADA</b>, <b>USDZ</b>, <b>DXF</b>, <b>SVG</b>, <b>PDF</b>, <b>PNG/JPG/TIF/BMP</b>, or <b>eDrawings HTML</b>. Open or drag-and-drop any CAD/2D file directly into the viewport.</p>
+         <p><b>File Formats (Read &amp; Write):</b> Use <b>File → Save As</b> (Ctrl+Shift+S) to export standards-compliant files that open directly in Windows SOLIDWORKS: <b>STEP AP214/AP203 (.step)</b>, <b>IGES 5.3 (.igs)</b>, <b>ACIS (.sat)</b>, <b>STL</b>, <b>3MF</b>, <b>AMF</b>, <b>VRML</b>, <b>OBJ</b>, <b>PLY</b>, <b>glTF/GLB</b>, <b>COLLADA</b>, <b>USDZ</b>, <b>DXF</b>, <b>SVG</b>, <b>PDF</b>, <b>PNG/JPG/TIF/BMP</b>, and <b>eDrawings HTML</b>. Use <b>Ctrl+S</b> (<code>.scadweb</code>) to save full parametric sketches &amp; features for reopening here.</p>
          <p><b>Classic 2014 Controls:</b> Drag the <b>Blue Rollback Bar</b> or click ▲/▼ to step through feature history. Click <b>&raquo;</b> on the tree header to open the <b>Display Pane</b>. Press <b>Spacebar</b> for the <b>View Selector Cube</b>. Press <b>S</b> for the contextual <b>Shortcut Bar</b>. Right-click anywhere for the <b>Context Toolbar</b>.</p>
          <p>Press <b>M</b> for <b>Measure</b>. Pick a face, edge or vertex and then a second reference. Choose <b>Point-to-Point</b> to measure between arbitrary locations. Click empty space to clear or press Esc to close.</p>
          <p><b>Shortcuts:</b> F (Zoom to Fit), F9 (Toggle Tree), Ctrl+1..7 (Standard Views), Ctrl+8 (Normal To), Ctrl+O (Open), Ctrl+S (Save), Ctrl+Shift+S (Save As), Ctrl+Z/Y (Undo/Redo), Esc (Cancel).</p>`,
@@ -6507,12 +6505,7 @@ async function captureExportCanvas(captureMode = "auto") {
 
 function openSaveAsDialog(initialFormatId) {
   const defaultFmt =
-    initialFormatId ||
-    (doc.docType === "Drawing"
-      ? "slddrw"
-      : doc.docType === "Assembly"
-        ? "sldasm"
-        : "sldprt");
+    initialFormatId || (doc.docType === "Drawing" ? "dxf" : "step");
   const docUnitKey =
     doc.units === "IPS"
       ? "in"
@@ -6536,12 +6529,11 @@ function openSaveAsDialog(initialFormatId) {
     .join("");
 
   const quickPicks = isDrawingDoc()
-    ? ["slddrw", "dxf", "pdf", "svg", "png", "jpg", "tif", "bmp", "html"]
+    ? ["dxf", "pdf", "svg", "png", "jpg", "tif", "bmp", "html", "scadweb"]
     : [
-        doc.docType === "Assembly" ? "sldasm" : "sldprt",
         "step",
+        "step203",
         "iges",
-        "x_t",
         "sat",
         "stl",
         "3mf",
@@ -6550,7 +6542,15 @@ function openSaveAsDialog(initialFormatId) {
         "dxf",
         "pdf",
         "png",
+        "scadweb",
       ];
+
+  const chipLabel = (f) =>
+    f.id === "step"
+      ? ".STEP 214"
+      : f.id === "step203"
+        ? ".STEP 203"
+        : `.${f.ext}`;
 
   const bodyHtml = `
     <div class="saveas-wrap">
@@ -6559,7 +6559,7 @@ function openSaveAsDialog(initialFormatId) {
           .map((id) => {
             const f = SAVE_FORMATS.find((x) => x.id === id);
             return f
-              ? `<button type="button" class="saveas-chip ${id === defaultFmt ? "active" : ""}" data-sa-fmt="${id}" title="${escape(f.label)}">.${escape(f.ext)}</button>`
+              ? `<button type="button" class="saveas-chip ${id === defaultFmt ? "active" : ""}" data-sa-fmt="${id}" title="${escape(f.label)}">${escape(chipLabel(f))}</button>`
               : "";
           })
           .join("")}
@@ -6575,6 +6575,9 @@ function openSaveAsDialog(initialFormatId) {
         <code id="sa-out-name">${escape(doc.name)}.${escape((SAVE_FORMATS.find((f) => f.id === defaultFmt) || SAVE_FORMATS[0]).ext)}</code>
       </div>
       <div class="saveas-desc" id="sa-desc"></div>
+      <div style="font-size:10.5px;color:#27466b;background:#eef5fd;border:1px solid #b9d0ea;border-radius:3px;padding:5px 8px;line-height:1.4">
+        <b>Windows SOLIDWORKS Tip:</b> Use <b>STEP AP214 (.STEP)</b>, <b>IGES (.IGS)</b>, <b>ACIS (.SAT)</b>, <b>STL</b>, <b>3MF</b>, <b>OBJ</b>, or <b>DXF</b> to open directly in desktop SOLIDWORKS. Use <b>.scadweb</b> to save full parametric sketches &amp; feature history for this web workspace.
+      </div>
       <div class="saveas-opts" id="sa-opts">
         <div class="saveas-opts-title">Export Options</div>
         <div class="saveas-opt-row" id="sa-opt-binary">
