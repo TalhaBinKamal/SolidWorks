@@ -236,6 +236,96 @@ try {
   console.log(
     "Verified parallel spacing, angular sectors, center positioning, arc resizing, driven dimensions and linked drawing annotations.",
   );
+  const { measure, displayRows, formatValue } =
+    await server.ssrLoadModule("/measureMath.js");
+  const {
+    measureFace,
+    measureBody,
+    lineEntity,
+    pointEntity,
+    sketchEdges,
+    referenceEntity,
+  } = await server.ssrLoadModule("/measureGeometry.js");
+  const near = (actual, expected, tolerance = 0.0001) =>
+    assert.ok(
+      Math.abs(actual - expected) < tolerance,
+      actual + " != " + expected,
+    );
+  const result = (items, label, modes) =>
+    displayRows(measure(items, { modes })).find((r) => r.label === label)
+      ?.value;
+  const v = (...args) => new T.Vector3(...args);
+  const picked = (mesh, start, dir) => {
+    mesh.updateMatrixWorld();
+    const hit = new T.Raycaster(start, dir).intersectObject(mesh, false)[0];
+    return measureFace(mesh, facePatch(hit), hit.point);
+  };
+  const cap = picked(cyl, v(0, 30, 0), v(0, -1, 0));
+  const wall = picked(cyl, v(30, 0, 0), v(-1, 0, 0));
+  near(result([cap], "Area"), Math.PI * 100);
+  near(result([cap], "Perimeter"), 20 * Math.PI);
+  near(result([wall], "Diameter"), 20);
+  near(result([wall], "Length"), 20);
+  near(result([wall], "Area"), 400 * Math.PI);
+  const faceWithHole = picked(bored, v(20, 0, 30), v(0, 0, -1));
+  near(faceWithHole.area, 2400 - 100 * Math.PI, 0.01);
+  near(faceWithHole.perimeter, 200 + 20 * Math.PI, 0.01);
+  const [rim, second, nested, partial] = sketchEdges({
+    entities: [
+      { kind: "circle", cx: 0, cy: 0, r: 3 },
+      { kind: "circle", cx: 20, cy: 0, r: 2 },
+      { kind: "circle", cx: 0, cy: 0, r: 2 },
+      { kind: "arc", x1: 3, y1: 0, x2: -3, y2: 0, x3: 0, y3: 3 },
+    ],
+  });
+  near(result([rim, second], "Center distance"), 20);
+  near(result([rim, second], "Minimum distance", ["min", "min"]), 15);
+  near(result([rim, second], "Maximum distance", ["max", "max"]), 25);
+  near(result([rim, second], "Custom distance", ["max", "min"]), 21);
+  near(result([rim, nested], "Minimum distance", ["min", "min"]), 1);
+  near(result([partial], "Arc length"), 3 * Math.PI);
+  near(
+    result([partial, pointEntity(v(0, -4, 0))], "Minimum distance", [
+      "min",
+      "min",
+    ]),
+    5,
+  );
+  const sideA = lineEntity(v(0, 0, 0), v(3, 0, 0)),
+    sideB = lineEntity(v(6, 4, 0), v(10, 4, 0));
+  near(result([sideA, sideB], "Minimum distance"), 5);
+  near(result([sideA, sideB], "Normal distance"), 4);
+  near(result([sideA, lineEntity(v(0, 0, 0), v(-1, 1, 0))], "Angle"), 135);
+  near(result([sideA, sideB, sideA], "Total length"), 10);
+  near(
+    result([pointEntity(v(0, 0, 30)), faceWithHole], "Minimum distance"),
+    Math.hypot(15, 10),
+    0.01,
+  );
+  near(
+    result(
+      [lineEntity(v(20, 1, 100), v(20, 1, 0)), faceWithHole],
+      "Minimum distance",
+    ),
+    0,
+  );
+  const moved = make({ type: "Block", width: 60, height: 40, depth: 30 });
+  moved.position.set(66, 48, 0);
+  moved.updateMatrixWorld();
+  near(
+    result([measureBody(bored), measureBody(moved)], "Minimum distance"),
+    10,
+  );
+  const planeRef = referenceEntity("Right", [], 100);
+  near(result([planeRef, measureBody(moved)], "Minimum distance"), 36);
+  const inchArea = formatValue(
+    { kind: "area", value: 25.4 ** 2 },
+    { unit: { factor: 1 / 25.4, len: "in" }, precision: 3 },
+  );
+  assert.equal(inchArea, "1.000 in²");
+  console.log(
+    "Verified cylindrical faces, drilled faces, arc distances, disconnected edges, finite surfaces, planes, body separation and square-inch conversion.",
+  );
 } finally {
   await server.close();
 }

@@ -17,6 +17,21 @@ Run `npm ci` and `npm run dev`. Run `npm test` with the dev server running and C
 - **3D Modeling & Evaluation**: Multi-contour `Extruded Boss/Base` & `Extruded Cut` (auto-punched inner holes, Blind / Mid Plane / Through All, Reverse, Draft, Direction 2, **Thin Feature**), `Revolved Boss/Base` & `Revolved Cut` (auto-Centerline axis, custom angle, live preview), `Swept Boss/Base`, `Lofted Boss/Base`, `Hole Wizard` (ANSI Metric `M4–M16` presets, Simple / Counterbore / Countersink / Blind + live preview), `Fillet`, `Chamfer`, `Shell`, `Linear & Circular Patterns`, `Mirror`, `Reference Planes`, `Edit Sketch` on existing features, `Combine/Subtract`, Assembly `Mate` & `Exploded View`, **Material Library** with exact mesh **Mass Properties**, STL export, and ANSI/ISO A3 Engineering Drawings.
 - **Task Pane, S-Key Shortcut Bar & Context Menu**: Slide-out right Task Pane (Resources & Sample Parts, Design Library, File Explorer, View Palette, Appearances/Scenes, Custom Properties), `S` key contextual Shortcut Bar, right-click Context Toolbar + Menu, bottom `Model / 3D Views / Motion Study 1` strip, live `X/Y/Z` coordinates, and clickable `MMGS / IPS / CGS / MKS` unit switcher.
 
+## Measure
+
+Open **Evaluate → Measure** or press **M**. Drag the title bar to reposition the window, or collapse it to the toolbar. You can rotate, zoom, and pan while measuring. Plain measurements leave the model unchanged.
+
+- Select a vertex for its coordinates, an edge for its length, or a face for its area and perimeter. A circular edge reports its center, circumference, diameter and radius. Select an entity again to remove it, or use Delete to remove the last selection.
+- Pick two entities for their separation and applicable angles. **Point-to-Point** measures two arbitrary positions, including two spots on one face. Use the selection menu for filters, the origin and reference planes. Pick bodies in the FeatureManager tree to measure their separation.
+- Select several edges or faces for total length or area. Select three vertices for the angle at the middle vertex. Click empty space or **Clear** to start again.
+- Use **Arc/Circle Measurements** for center, minimum, maximum or custom distances between circular edges. **Show XYZ Measurements** toggles the signed components from the first measurement point to the second. **Project On** projects the measured segment. **XYZ Relative To** changes the coordinate frame. For a face reference, the pick location is the local origin.
+- Set length units, angular units, decimal places and optional dual units under **Units/Precision**. These choices apply only to Measure. Drag the callout for a clear view, copy the results, or review recent readings in **Measurement History**.
+- Select **Create Sensor** on supported 3D geometry to save a measurement in the project. Set an optional upper or lower limit. Expand **Sensors** in the tree to check the current reading, edit its limit, or delete it. Sensors use document units and model coordinates.
+- On an active sketch or drawing sheet, Measure reads the sketch or sheet geometry. Raster images of model views have no selectable model edges.
+
+The tool uses the displayed mesh and recognizes common circular geometry. Curved or heavily modified surfaces can yield approximate values. Section cuts affect picking while measurements still refer to complete source entities. Sensor references depend on mesh topology. Check readings after features change, and recreate a sensor if its reference becomes unavailable.
+
+
 ## Section View
 
 1. Open a part or assembly and click **Section View** in the heads-up toolbar. Select a flat face before starting, pick one while editing, or choose Front, Top, or Right. When the default plane would miss the body, the editor starts halfway through its thickness.

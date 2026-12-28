@@ -1,3 +1,5 @@
+import { sensorStatus, sensorDialog } from "./measureSensors";
+import { openMeasure } from "./measure";
 import { sheetPick, sheetSketch, sheetPreview, deleteSheetEntity } from "./sheetDimensions";
 import { pickReference, proposeDimension, sameDimension } from "./dimensions";
 import { modifyDimension } from "./modifyDimension";
@@ -193,8 +195,10 @@ let propCleanup = null;
 let propOpen = false;
 let lastMouse = [480, 320];
 let viewHistory = [];
+let measuring = null;
+let sensorValues = [];
 let sectionState = doc.sectionView || newSection(), sectionEditor = null;
-let expandedNodes = new Set(["root", "sheet1"]);
+let expandedNodes = new Set(["root", "sheet1", "sensors"]);
 let configs = ["Default"];
 let activeConfig = "Default";
 
@@ -333,6 +337,7 @@ function render() {
   renderer.render(scene, camera);
   depthHandle?.render();
   sectionEditor?.render();
+  measuring?.render();
   renderTriad();
   $("#viewname").textContent = tool
     ? `${plane} Plane  |  ${snap ? "5 mm Snap" : "Free"}`
@@ -552,6 +557,7 @@ function rebuildHelpers() {
 }
 
 function rebuild() {
+  stopMeasure();
   clearFace();
   model.traverse((o) => {
     o.geometry?.dispose();
@@ -675,6 +681,7 @@ function rebuild() {
   rebuildHelpers();
   if (sectionEditor) sectionEditor.refresh();
   else sectionLayer.update(sectionState);
+  refreshSensors();
   ui();
   render();
 }
@@ -740,7 +747,7 @@ const drawingRibbons = {
   Sketch:
     "Line,Hidden Line,Centerline,|,Rectangle,Center Rectangle,Circle,3 Point Arc,Straight Slot,Polygon,|,Area Hatch,Trim Entities,|,Smart Dimension,Grid Snap,Select",
   Evaluate:
-    "Smart Dimension,Zoom to Fit,Zoom In:ZoomIn,Zoom Out:ZoomOut,|,Sheet Format,Export PNG:Save,Export SVG:Export STL",
+    "Measure,Smart Dimension,Zoom to Fit,Zoom In:ZoomIn,Zoom Out:ZoomOut,|,Sheet Format,Export PNG:Save,Export SVG:Export STL",
 };
 
 const activeRibbons = () => (isDrawingDoc() ? drawingRibbons : ribbons);
@@ -771,6 +778,7 @@ function renderButtons(list, mode = "") {
         (isDrawingDoc() && actName === drwTool) ||
         (actName === "Grid Snap" && snap) ||
         (actName === "Wireframe" && displayStyle === "Wireframe") ||
+        (actName === "Measure" && !!measuring) ||
         (actName === "Section View" && sectionState.active) ||
         (actName === "Zebra Stripes" && zebraMode) ||
         (actName === "Exploded View" && exploded) ||
@@ -1082,7 +1090,9 @@ function ui() {
   }
   $("#unit-btn").textContent = activeUnit().label + " ▴";
 
-  if (propOpen) {
+  if (measuring) {
+    measuring.status();
+  } else if (propOpen) {
     notice("Adjust the parameters · Green check to accept · Esc to cancel");
   } else if (!inSketchMode && !tool && !inDrw) {
     notice(
@@ -1207,7 +1217,21 @@ function tree() {
 
   if (rootOpen) {
     html += makeRow("History", "Folder", "Feature Tree", { indent: 1 });
-    html += makeRow("Sensors", "Sensors", "Mass Properties", { indent: 1 });
+    const sensors = doc.measureSensors || [];
+    const sensorsOpen = expandedNodes.has("sensors");
+    html += makeRow("Sensors", "Sensors", "Measure", {
+      indent: 1,
+      twistyId: sensors.length ? "sensors" : "",
+      twisty: sensors.length ? (sensorsOpen ? "▾" : "▸") : "",
+    });
+    if (sensorsOpen) sensors.forEach((sensor, i) => {
+      const status = sensorValues[i];
+      html += makeRow(
+        (status?.warning ? "⚠ " : "") + sensor.name + " = " + (status?.text || "Unavailable"),
+        "Sensors", "sensor:" + i,
+        { indent: 2, cls: status?.warning ? "sensor-warning" : "" },
+      );
+    });
     html += makeRow("Annotations", "Folder", "FileProperties", { indent: 1 });
 
     const solidsOpen = expandedNodes.has("solids");
@@ -1847,6 +1871,8 @@ $("#unit-btn").onclick = (e) => {
   pop.querySelectorAll("[data-pop-fn]").forEach((b) => {
     b.onclick = () => {
       doc.units = b.dataset.popFn;
+      measuring?.setUnit(activeUnit());
+      refreshSensors();
       localStorage.setItem("cad1", JSON.stringify(doc));
       pop.remove();
       ui();
@@ -3106,6 +3132,12 @@ function add(f) {
 
 function removeItem(index) {
   doc.items.splice(index, 1);
+  for (const sensor of doc.measureSensors || []) {
+    for (const ref of sensor.refs) {
+      if (ref.index === index) ref.index = -1;
+      if (ref.index > index) ref.index--;
+    }
+  }
   if (doc.sectionView) {
     doc.sectionView.excluded = doc.sectionView.excluded
       .filter(i => i !== index)
@@ -3274,7 +3306,7 @@ function presentFace(e, hit, patch) {
   sel = hit?.object.userData.id ?? -1;
   const support = patch && !exploded ? supportFromHit(hit, patch) : null;
   if (patch) {
-    selectedFace = { patch, support, point: hit.point };
+    selectedFace = { patch, support, point: hit.point, object: hit.object, faceIndex: hit.faceIndex };
     faceMark = faceOverlay(
       hit,
       patch,
@@ -3635,6 +3667,7 @@ function renderSheet2d() {
     `${drwCam.x.toFixed(2)} ${drwCam.y.toFixed(2)} ${drwCam.w.toFixed(2)} ${drwCam.h.toFixed(2)}`,
   );
   sheet2d.innerHTML = `<g class="paper-shadow">${inner}</g>`;
+  measuring?.render();
 }
 
 function sheetPointFromEvent(e) {
@@ -4551,10 +4584,96 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
   fields.depth.select();
 }
 
+function refreshSensors() {
+  sensorValues = (doc.measureSensors || []).map(sensor =>
+    sensorStatus(sensor, model, activeUnit()),
+  );
+}
+
+function editSensor(sensor, index = -1) {
+  const sensors = doc.measureSensors || [];
+  let id = sensors.length + 1;
+  while (sensors.some(s => s.name === "Measurement" + id)) id++;
+  sensorDialog({
+    sensor: { name: "Measurement" + id, ...sensor },
+    model, unit: activeUnit(), escape, openModal,
+    save(updated) {
+      expandedNodes.add("sensors");
+      change(() => {
+        doc.measureSensors ??= [];
+        if (index < 0) doc.measureSensors.push(updated);
+        else doc.measureSensors[index] = updated;
+      });
+    },
+    remove: index < 0 ? null : () => change(() => doc.measureSensors.splice(index, 1)),
+  });
+}
+
+function stopMeasure() {
+  measuring?.dispose();
+  measuring = null;
+}
+
+function toggleMeasure() {
+  if (measuring) {
+    stopMeasure();
+    ui();
+    render();
+    if (inSketchMode) notice("Editing sketch");
+    return;
+  }
+  if (propOpen) return notice("Accept or cancel the current command before measuring.");
+  stopPicking();
+  closePopups();
+  closeModifyDim();
+  startupPicker.hidden = viewSelector.hidden = zoomBox.hidden = true;
+  zoomAreaActive = false;
+  zoomStart = downPos = null;
+  cancelAnimationFrame(hoverRequest);
+  const initial = selectedFace;
+  clearFace();
+  if (inSketchMode) {
+    tool = "";
+    points = [];
+    dimPick = lastSnap = null;
+    sketchSel = [];
+    draw();
+  }
+  if (isDrawingDoc()) {
+    drwTool = "";
+    drwPts = [];
+    sheetRefs = [];
+    drwSel = -1;
+    renderSheet2d();
+  }
+  measuring = openMeasure({
+    viewport: area, canvas, draft, sheet: sheet2d, model, camera, scene,
+    mode: isDrawingDoc() ? "sheet" : inSketchMode ? "sketch" : "model",
+    pick, doc, initial: inSketchMode || isDrawingDoc() ? null : initial,
+    sketch: activeSketch(), frame: sketchStart?.frame,
+    sectionLayer, zonal: sectionState.zonal, unit: activeUnit(),
+    ico, escape, notice, render, close: toggleMeasure, addSensor: editSensor,
+  });
+  ui();
+}
+
 function act(n) {
   if (modal.open) return;
   dismissSize();
   faceBar.hidden = true;
+  if (n === "Measure") return toggleMeasure();
+  if (measuring) {
+    if (/^id[0-9]+$/.test(n) && !inSketchMode && !isDrawingDoc())
+      return measuring.treeItem(+n.slice(2));
+    if (n === "Select") return toggleMeasure();
+    const navigation = ["Zoom to Fit", "Zoom In", "Zoom Out", "Previous View",
+      "NormalTo", "View", "Evaluate", "Isometric", "Front", "Top", "Right", "Back", "Left", "Bottom"];
+    if (!navigation.includes(n) || (n === "View" && inSketchMode)) toggleMeasure();
+  }
+  if (n.startsWith("sensor:")) {
+    const i = +n.slice(7);
+    return editSensor(doc.measureSensors[i], i);
+  }
   if (n === "Face Sketch") {
     closePopups();
     return chooseSupport();
@@ -4738,7 +4857,7 @@ function act(n) {
   if (n in rSet) {
     if (propOpen) closePropertyManager();
     // Switching between Sketch & Features tabs while sketching keeps the active sketch open (just like SW 2014!)
-    if (!isDrawingDoc() && n !== "Sketch" && n !== "Features" && inSketchMode) {
+    if (!isDrawingDoc() && n !== "Sketch" && n !== "Features" && n !== "Evaluate" && inSketchMode) {
       if (!endSketch()) return;
     }
     tab = n;
@@ -5163,6 +5282,7 @@ function act(n) {
         "SOLIDWORKS 2014 Help & Quick Reference",
         `<p><b>Workflow:</b> Click a planar face and choose Sketch from its toolbar, or select a plane in the FeatureManager design tree → Switch to <b>Sketch</b> → Draw a Rectangle, Circle, Straight Slot, or Polygon → Select <b>Extruded Boss/Base</b> or <b>Revolved Boss/Base</b>.</p>
          <p><b>Classic 2014 Controls:</b> Drag the <b>Blue Rollback Bar</b> or click ▲/▼ to step through feature history. Click <b>&raquo;</b> on the tree header to open the <b>Display Pane</b>. Press <b>Spacebar</b> for the <b>View Selector Cube</b>. Press <b>S</b> for the contextual <b>Shortcut Bar</b>. Right-click anywhere for the <b>Context Toolbar</b>.</p>
+         <p>Press <b>M</b> for <b>Measure</b>. Pick a face, edge or vertex and then a second reference. Choose <b>Point-to-Point</b> to measure between arbitrary locations. Click empty space to clear or press Esc to close.</p>
          <p><b>Shortcuts:</b> F (Zoom to Fit), F9 (Toggle Tree), Ctrl+1..7 (Standard Views), Ctrl+8 (Normal To), Ctrl+S (Save), Ctrl+Z/Y (Undo/Redo), Esc (Cancel).</p>`,
         null,
         { cancelText: "" },
@@ -5713,8 +5833,7 @@ function act(n) {
     }
 
     case "Mass Properties":
-    case "Properties":
-    case "Measure": {
+    case "Properties": {
       const targetMeshes = f && !line(f)
         ? model.children.filter((o) => o.isMesh && o.userData.id === sel)
         : model.children.filter((o) => o.isMesh);
@@ -5726,7 +5845,7 @@ function act(n) {
       const areaVal = mp.surfaceAreaMm2 * Math.pow(u.factor, 2);
       const massVal = mp.massGrams * u.massFactor;
       return openModal(
-        n === "Measure" ? "Measure" : "Mass Properties",
+        "Mass Properties",
         `<table class="mp-table">
           <tr><th>Target</th><td><b>${escape(f?.name || doc.name)}</b></td></tr>
           <tr><th>Material</th><td>${escape(mp.material)} (${mp.density} g/cm³)</td></tr>
@@ -6191,6 +6310,11 @@ document.addEventListener("click", (e) => {
   }
 
   const actEl = e.target.closest("[data-act]");
+  if (measuring && !isDrawingDoc() && !inSketchMode && actEl?.closest("#tree")) {
+    const planeName = actEl.closest("[data-hover-plane]")?.dataset.hoverPlane;
+    if (planeName) return measuring.addReference(planeName);
+    if (actEl.dataset.act === "Isometric") return measuring.addReference("Origin");
+  }
   if (actEl?.dataset.act === "Sketch" && !isDrawingDoc()) {
     if (actEl.closest("#tabs")) {
       tab = "Sketch";
@@ -6198,6 +6322,7 @@ document.addEventListener("click", (e) => {
       return;
     }
     if (!inSketchMode) {
+      if (measuring) toggleMeasure();
       tab = "Sketch";
       ui();
       return chooseSupport();
@@ -6207,6 +6332,7 @@ document.addEventListener("click", (e) => {
 });
 
 $("#tree").ondblclick = () => {
+  if (measuring || modal.open) return;
   if (isDrawingDoc()) {
     if (drwSel >= 0) editDrawingEntity(drwSel);
     return;
@@ -6245,6 +6371,12 @@ $("#file").onchange = async (e) => {
 };
 
 window.onkeydown = (e) => {
+  if (measuring && !modal.open && !e.target.matches("input, textarea")) {
+    if (measuring.key(e)) {
+      e.preventDefault();
+      return;
+    }
+  }
   if (!modifyDimEl.hidden && e.key === "Escape") {
     e.preventDefault();
     $("#md-cancel").click();
@@ -6270,6 +6402,10 @@ window.onkeydown = (e) => {
       e.preventDefault();
       return act(shortcut);
     }
+  }
+  if (e.key.toLowerCase() === "m" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    return act("Measure");
   }
   if (e.key === "F9") {
     e.preventDefault();

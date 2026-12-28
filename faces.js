@@ -81,7 +81,7 @@ export function facePatch(hit) {
   return patch;
 }
 
-function outlines(edges, local) {
+export function outlines(edges, local) {
   const adjacent = new Map(),
     left = new Set(edges),
     loops = [];

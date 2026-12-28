@@ -122,6 +122,21 @@ try {
     "Smart Dimension preview, invalid input, cancel, conversion, circle center, diameter, label dragging and undo passed.",
   );
 
+  const sketchBeforeMeasure = await sketch();
+  await p.click('#tabs [data-act="Evaluate"]');
+  await tool("Measure");
+  await at(260, -100);
+  assert.equal(
+    await p.textContent('[data-label="Diameter"] strong'),
+    "30.00 mm",
+  );
+  await p.click("#ms-done");
+  assert.deepEqual(await sketch(), sketchBeforeMeasure);
+  assert.ok(await p.isVisible("#draft"));
+  console.log(
+    "Measuring an active sketch without exiting or driving its dimensions passed.",
+  );
+
   const sheet = await browser.newPage({
     viewport: { width: 1360, height: 850 },
   });
@@ -147,6 +162,19 @@ try {
   await sheetPoint(130, 80);
   await sheetPoint(130, 55);
   assert.equal(await sheet.textContent("#sheet2d .sw-dim text"), "95.00");
+  await sheet.click('#tabs [data-act="Evaluate"]');
+  await sheet.click('#ribbon [data-act="Measure"]');
+  await sheetPoint(130, 80);
+  assert.equal(
+    await sheet.textContent('[data-label="Length"] strong'),
+    "95.00 mm",
+  );
+  await sheetPoint(130, 145);
+  assert.equal(
+    await sheet.textContent('[data-label="Minimum distance"] strong'),
+    "65.00 mm",
+  );
+  await sheet.click("#ms-done");
   assert.deepEqual(errors, []);
   console.log("Sheet dimension placement passed.");
 } catch (e) {
