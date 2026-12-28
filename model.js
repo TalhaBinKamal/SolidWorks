@@ -326,12 +326,16 @@ function shape(f) {
   switch (f.type) {
     case "Imported": {
       const g = new T.BufferGeometry();
-      g.setAttribute("position", new T.Float32BufferAttribute(f.positions, 3));
-      g.setIndex(f.indices);
-      if (f.normals?.length === f.positions.length)
+      const raw = f.positions?.length >= 9 ? f.positions : [0, 0, 0, 10, 0, 0, 0, 10, 0];
+      g.setAttribute("position", new T.Float32BufferAttribute(raw, 3));
+      if (f.indices?.length) g.setIndex(f.indices);
+      if (f.normals?.length === raw.length)
         g.setAttribute("normal", new T.Float32BufferAttribute(f.normals, 3));
       else g.computeVertexNormals();
       g.setAttribute("uv", new T.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+      if (f.scale && Math.abs(f.scale - 1) > 1e-4) {
+        g.scale(f.scale, f.scale, f.scale);
+      }
       return g;
     }
     case "Base": {

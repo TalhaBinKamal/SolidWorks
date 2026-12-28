@@ -56,6 +56,12 @@ import {
   collectSketchSnaps,
   renderSketchSvg,
 } from "./sketcher";
+import {
+  SAVE_FORMATS,
+  UNIT_SCALES,
+  exportDocument,
+  importFile,
+} from "./fileio";
 
 injectIconDefs();
 
@@ -758,13 +764,13 @@ const drawingRibbons = {
   Sketch:
     "Line,Hidden Line,Centerline,|,Rectangle,Center Rectangle,Circle,3 Point Arc,Straight Slot,Polygon,|,Area Hatch,Trim Entities,|,Smart Dimension,Grid Snap,Select",
   Evaluate:
-    "Measure,Smart Dimension,Zoom to Fit,Zoom In:ZoomIn,Zoom Out:ZoomOut,|,Sheet Format,Export PNG:Save,Export SVG:Export STL",
+    "Measure,Smart Dimension,Zoom to Fit,Zoom In:ZoomIn,Zoom Out:ZoomOut,|,Sheet Format,Save As,Export PNG:Save,Export SVG:Export STL",
 };
 
 const activeRibbons = () => (isDrawingDoc() ? drawingRibbons : ribbons);
 
 const menus = {
-  File: "New,Open,Save,|,Rename,New 2D Drawing:DrawingDoc,Make Drawing,Export STL,|,FileProperties,Print,|,Sample Part",
+  File: "New,Open,Save,Save As,|,Rename,New 2D Drawing:DrawingDoc,Make Drawing,Export STL,|,FileProperties,Print,|,Sample Part",
   Edit: "Undo,Redo,|,Edit Feature,Duplicate,Delete,|,Rebuild",
   View: "Zoom to Fit,Zoom to Area,Previous View,|,Isometric,Front,Top,Right,NormalTo,|,Section View,Wireframe,Edges,|,Hide/Show",
   Insert:
@@ -827,7 +833,7 @@ $("#menubar").onmouseleave = () => {
 };
 
 $("#quick").innerHTML = renderButtons(
-  "New,Open,Save,Print,|,Undo,Redo,|,Select,Rebuild,FileProperties,Options",
+  "New,Open,Save,Save As,Print,|,Undo,Redo,|,Select,Rebuild,FileProperties,Options",
   "icon",
 );
 $("#help").onclick = () => act("Quick Help");
@@ -1134,6 +1140,7 @@ function ui() {
 
 function featureIconName(f) {
   if (line(f)) return "SketchNode";
+  if (f.type === "Imported") return "Imported";
   if (f.revolve) return "Revolved Boss/Base";
   if (f.type === "Rib") return "Rib";
   if (f.type === "Cylinder") return "Cylinder";
@@ -1533,11 +1540,21 @@ function openTaskPane(id) {
       <div class="td-card">
         <h5>Active Document</h5>
         <div style="font-size:11px;margin-bottom:6px"><b>${escape(doc.name + docExt())}</b></div>
-        <button type="button" class="td-list-btn" data-act="Save">${ico("Save")} Save (.scadweb)</button>
-        <button type="button" class="td-list-btn" data-act="Open">${ico("Open")} Open (.scadweb, .igs, .iges)</button>
-        <button type="button" class="td-list-btn" data-act="Insert Part">${ico("Insert Part")} Insert Part into Assembly</button>
-        <button type="button" class="td-list-btn" data-act="Export STL">${ico("Export STL")} Export Binary STL</button>
+        <button type="button" class="td-list-btn" data-act="Save">${ico("Save")} Save (${escape(docExt())})</button>
+        <button type="button" class="td-list-btn" data-act="Save As">${ico("Save As")} Save As (All Formats)...</button>
+        <button type="button" class="td-list-btn" data-act="Open">${ico("Open")} Open / Import CAD File...</button>
+        <button type="button" class="td-list-btn" data-act="Insert Part">${ico("Insert Part")} Insert Part / CAD into Assembly</button>
+        <button type="button" class="td-list-btn" data-act="Export STL">${ico("Export STL")} Quick Export Binary STL</button>
         <button type="button" class="td-list-btn" data-act="Make Drawing">${ico("Make Drawing")} Make Drawing from Part</button>
+      </div>
+      <div class="td-card">
+        <h5>Supported Formats (Read &amp; Write)</h5>
+        <div style="font-size:10px;line-height:1.5;color:#39506b">
+          <b>SOLIDWORKS:</b> SLDPRT, SLDASM, SLDDRW, PRTDOT, ASMDOT, DRWDOT, SLDLFP<br>
+          <b>CAD Exchange:</b> STEP (AP214/203), IGES, BREP, Parasolid (X_T), ACIS (SAT), VDAFS<br>
+          <b>3D Mesh / Print:</b> STL, 3MF, AMF, VRML, OBJ, PLY, glTF/GLB, COLLADA, USDZ, FBX, OFF, XYZ<br>
+          <b>2D &amp; Docs:</b> DXF, SVG, PDF, PNG, JPEG, TIFF, BMP, eDrawings HTML
+        </div>
       </div>`;
   } else if (id === "ViewPalette") {
     body = `
@@ -2126,7 +2143,13 @@ function openPropertyManager(title, groups, cb, opts = {}) {
   ui();
 }
 
-function openModal(title, bodyHtml, onSubmit, { okText = "OK", cancelText = "Cancel" } = {}) {
+function openModal(
+  title,
+  bodyHtml,
+  onSubmit,
+  { okText = "OK", cancelText = "Cancel", wide = false } = {},
+) {
+  modal.classList.toggle("wide-modal", !!wide);
   modalForm.innerHTML = `
     <div class="dlg-title">
       <span>${escape(title)}</span>
@@ -2147,6 +2170,7 @@ function openModal(title, bodyHtml, onSubmit, { okText = "OK", cancelText = "Can
     modal.close();
   };
   modal.onclose = () => {
+    modal.classList.remove("wide-modal");
     modalForm.innerHTML = "";
   };
   modal.showModal();
@@ -5304,8 +5328,24 @@ function act(n) {
       return historyStep(undo, redo);
     case "Redo":
       return historyStep(redo, undo);
-    case "Save":
-      return download(JSON.stringify(doc, null, 2), "scadweb");
+    case "Save": {
+      const ext = docExt().slice(1);
+      const payload = JSON.stringify(
+        {
+          swFormat: "SOLIDWORKS 2014",
+          formatExt: ext,
+          savedAt: new Date().toISOString(),
+          ...doc,
+        },
+        null,
+        2,
+      );
+      download(payload, ext);
+      notice(`Saved ${doc.name}.${ext}`);
+      return;
+    }
+    case "Save As":
+      return openSaveAsDialog();
     case "Print":
       return act("Make Drawing");
     case "Open":
@@ -5328,9 +5368,10 @@ function act(n) {
       return openModal(
         "SOLIDWORKS 2014 Help & Quick Reference",
         `<p><b>Workflow:</b> Click a planar face and choose Sketch from its toolbar, or select a plane in the FeatureManager design tree → Switch to <b>Sketch</b> → Draw a Rectangle, Circle, Straight Slot, or Polygon → Select <b>Extruded Boss/Base</b> or <b>Revolved Boss/Base</b>.</p>
+         <p><b>File Formats (Read &amp; Write):</b> Use <b>File → Save As</b> (Ctrl+Shift+S) to export as <b>SLDPRT / SLDASM / SLDDRW</b>, <b>STEP (AP214/AP203)</b>, <b>IGES</b>, <b>Parasolid (X_T)</b>, <b>ACIS (SAT)</b>, <b>VDAFS</b>, <b>STL</b>, <b>3MF</b>, <b>AMF</b>, <b>VRML</b>, <b>OBJ</b>, <b>PLY</b>, <b>glTF/GLB</b>, <b>COLLADA</b>, <b>USDZ</b>, <b>DXF</b>, <b>SVG</b>, <b>PDF</b>, <b>PNG/JPG/TIF/BMP</b>, or <b>eDrawings HTML</b>. Open or drag-and-drop any CAD/2D file directly into the viewport.</p>
          <p><b>Classic 2014 Controls:</b> Drag the <b>Blue Rollback Bar</b> or click ▲/▼ to step through feature history. Click <b>&raquo;</b> on the tree header to open the <b>Display Pane</b>. Press <b>Spacebar</b> for the <b>View Selector Cube</b>. Press <b>S</b> for the contextual <b>Shortcut Bar</b>. Right-click anywhere for the <b>Context Toolbar</b>.</p>
          <p>Press <b>M</b> for <b>Measure</b>. Pick a face, edge or vertex and then a second reference. Choose <b>Point-to-Point</b> to measure between arbitrary locations. Click empty space to clear or press Esc to close.</p>
-         <p><b>Shortcuts:</b> F (Zoom to Fit), F9 (Toggle Tree), Ctrl+1..7 (Standard Views), Ctrl+8 (Normal To), Ctrl+S (Save), Ctrl+Z/Y (Undo/Redo), Esc (Cancel).</p>`,
+         <p><b>Shortcuts:</b> F (Zoom to Fit), F9 (Toggle Tree), Ctrl+1..7 (Standard Views), Ctrl+8 (Normal To), Ctrl+O (Open), Ctrl+S (Save), Ctrl+Shift+S (Save As), Ctrl+Z/Y (Undo/Redo), Esc (Cancel).</p>`,
         null,
         { cancelText: "" },
       );
@@ -6388,42 +6429,462 @@ $("#tree").ondblclick = () => {
 };
 
 function download(data, ext) {
+  const blob = data instanceof Blob ? data : new Blob([data]);
+  downloadBlob(blob, `${doc.name}.${ext}`);
+}
+
+function downloadBlob(blob, fileName) {
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([data]));
-  a.download = doc.name + "." + ext;
+  a.href = URL.createObjectURL(blob);
+  a.download = fileName;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
+async function captureExportCanvas(captureMode = "auto") {
+  if (isDrawingDoc()) {
+    const svgText = buildStandaloneSvg(doc);
+    const fmt = SHEET_FORMATS[ensureDrawing().format] || SHEET_FORMATS["A3 (ISO)"];
+    const scalePx = 5;
+    const w = Math.round(fmt.w * scalePx);
+    const h = Math.round(fmt.h * scalePx);
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, w, h);
+    const url = URL.createObjectURL(
+      new Blob([svgText], { type: "image/svg+xml;charset=utf-8" }),
+    );
+    try {
+      await new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve();
+        };
+        img.onerror = reject;
+        img.src = url;
+      });
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    return c;
+  }
+
+  if (captureMode === "sheet") {
+    return drawing(renderer, model, doc.name, {
+      material: doc.material,
+      units: doc.units,
+      customProps: doc.customProps,
+    });
+  }
+
+  // Current 3D Graphics Area with SolidWorks studio background composited behind WebGL canvas
+  render();
+  const c = document.createElement("canvas");
+  c.width = Math.max(canvas.width, 640);
+  c.height = Math.max(canvas.height, 400);
+  const ctx = c.getContext("2d");
+  const grad = ctx.createLinearGradient(0, 0, 0, c.height);
+  if (sceneName === "Dark Gradient") {
+    grad.addColorStop(0, "#273242");
+    grad.addColorStop(1, "#677a94");
+  } else if (sceneName === "Plain White") {
+    grad.addColorStop(0, "#ffffff");
+    grad.addColorStop(1, "#ffffff");
+  } else {
+    grad.addColorStop(0, "#9fb4d1");
+    grad.addColorStop(0.35, "#d2dfee");
+    grad.addColorStop(1, "#ffffff");
+  }
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(canvas, 0, 0, c.width, c.height);
+  return c;
+}
+
+function openSaveAsDialog(initialFormatId) {
+  const defaultFmt =
+    initialFormatId ||
+    (doc.docType === "Drawing"
+      ? "slddrw"
+      : doc.docType === "Assembly"
+        ? "sldasm"
+        : "sldprt");
+  const docUnitKey =
+    doc.units === "IPS"
+      ? "in"
+      : doc.units === "CGS"
+        ? "cm"
+        : doc.units === "MKS"
+          ? "m"
+          : "mm";
+
+  const categories = [...new Set(SAVE_FORMATS.map((f) => f.category))];
+  const optionsHtml = categories
+    .map((cat) => {
+      const items = SAVE_FORMATS.filter((f) => f.category === cat);
+      return `<optgroup label="${escape(cat)}">${items
+        .map(
+          (f) =>
+            `<option value="${f.id}" ${f.id === defaultFmt ? "selected" : ""}>${escape(f.label)}</option>`,
+        )
+        .join("")}</optgroup>`;
+    })
+    .join("");
+
+  const quickPicks = isDrawingDoc()
+    ? ["slddrw", "dxf", "pdf", "svg", "png", "jpg", "tif", "bmp", "html"]
+    : [
+        doc.docType === "Assembly" ? "sldasm" : "sldprt",
+        "step",
+        "iges",
+        "x_t",
+        "sat",
+        "stl",
+        "3mf",
+        "obj",
+        "glb",
+        "dxf",
+        "pdf",
+        "png",
+      ];
+
+  const bodyHtml = `
+    <div class="saveas-wrap">
+      <div class="saveas-chips" id="sa-chips">
+        ${quickPicks
+          .map((id) => {
+            const f = SAVE_FORMATS.find((x) => x.id === id);
+            return f
+              ? `<button type="button" class="saveas-chip ${id === defaultFmt ? "active" : ""}" data-sa-fmt="${id}" title="${escape(f.label)}">.${escape(f.ext)}</button>`
+              : "";
+          })
+          .join("")}
+      </div>
+      <div class="saveas-grid">
+        <label for="sa-name">File name:</label>
+        <input id="sa-name" name="fileName" type="text" required value="${escape(doc.name)}" autocomplete="off" />
+        <label for="sa-type">Save as type:</label>
+        <select id="sa-type" name="formatId">${optionsHtml}</select>
+      </div>
+      <div class="saveas-preview">
+        <span>Output file:</span>
+        <code id="sa-out-name">${escape(doc.name)}.${escape((SAVE_FORMATS.find((f) => f.id === defaultFmt) || SAVE_FORMATS[0]).ext)}</code>
+      </div>
+      <div class="saveas-desc" id="sa-desc"></div>
+      <div class="saveas-opts" id="sa-opts">
+        <div class="saveas-opts-title">Export Options</div>
+        <div class="saveas-opt-row" id="sa-opt-binary">
+          <span>File encoding</span>
+          <select name="binary">
+            <option value="binary" selected>Binary (Compact, Recommended)</option>
+            <option value="ascii">ASCII (Plain Text)</option>
+          </select>
+        </div>
+        <div class="saveas-opt-row" id="sa-opt-units">
+          <span>Output coordinate units</span>
+          <select name="unit">
+            ${Object.entries(UNIT_SCALES)
+              .map(
+                ([k, v]) =>
+                  `<option value="${k}" ${k === docUnitKey ? "selected" : ""}>${escape(v.label)}</option>`,
+              )
+              .join("")}
+          </select>
+        </div>
+        <div class="saveas-opt-row" id="sa-opt-capture">
+          <span>Export view source</span>
+          <select name="capture">
+            <option value="viewport" selected>${isDrawingDoc() ? "2D Engineering Drawing Sheet" : "Current 3D Graphics Area"}</option>
+            ${!isDrawingDoc() ? '<option value="sheet">4-View Engineering Drawing Sheet (A3)</option>' : ""}
+          </select>
+        </div>
+      </div>
+    </div>`;
+
+  openModal(
+    "Save As — SOLIDWORKS 2014",
+    bodyHtml,
+    (frm) => {
+      const fileName = frm.elements.fileName.value.trim() || doc.name;
+      const formatId = frm.elements.formatId.value;
+      const unit = frm.elements.unit?.value || docUnitKey;
+      const binary = (frm.elements.binary?.value || "binary") === "binary";
+      const capture = frm.elements.capture?.value || "viewport";
+      const fmtMeta = SAVE_FORMATS.find((f) => f.id === formatId);
+      const meshes = model.children.filter((o) => o.isMesh);
+      const massInfo = meshes.length ? massProperties(meshes, doc.material) : null;
+
+      notice(`Exporting ${fileName}.${fmtMeta?.ext || formatId}...`);
+      exportDocument({
+        formatId,
+        fileName,
+        doc,
+        meshes,
+        options: { unit, binary, capture },
+        captureCanvas: captureExportCanvas,
+        massInfo,
+      })
+        .then(({ fileName: outName, blob }) => {
+          downloadBlob(blob, outName);
+          notice(`Saved ${outName} (${fmtMeta?.label || formatId})`);
+        })
+        .catch((err) => {
+          notice(`Save As failed: ${err.message || err}`);
+          openModal(
+            "SOLIDWORKS Save As",
+            `<p>${escape(err.message || String(err))}</p>`,
+            null,
+            { cancelText: "" },
+          );
+        });
+    },
+    { okText: "Save", cancelText: "Cancel", wide: true },
+  );
+
+  const nameEl = $("#sa-name");
+  const typeEl = $("#sa-type");
+  const outEl = $("#sa-out-name");
+  const descEl = $("#sa-desc");
+  const optsBox = $("#sa-opts");
+  const optBin = $("#sa-opt-binary");
+  const optUnit = $("#sa-opt-units");
+  const optCap = $("#sa-opt-capture");
+
+  const syncSaveAsUi = () => {
+    const fmt = SAVE_FORMATS.find((f) => f.id === typeEl.value) || SAVE_FORMATS[0];
+    const cleanBase =
+      nameEl.value.trim().replace(/\.[^./\\]+$/, "") || doc.name || "Part1";
+    outEl.textContent = `${cleanBase}.${fmt.ext}`;
+    descEl.textContent = fmt.desc;
+    const hasBin = fmt.options.includes("binary");
+    const hasUnit = fmt.options.includes("units");
+    const hasCap = fmt.options.includes("capture");
+    optBin.style.display = hasBin ? "flex" : "none";
+    optUnit.style.display = hasUnit ? "flex" : "none";
+    optCap.style.display = hasCap ? "flex" : "none";
+    optsBox.style.display = hasBin || hasUnit || hasCap ? "flex" : "none";
+    modalForm.querySelectorAll("[data-sa-fmt]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.saFmt === fmt.id);
+    });
+  };
+
+  typeEl.onchange = syncSaveAsUi;
+  nameEl.oninput = syncSaveAsUi;
+  modalForm.querySelectorAll("[data-sa-fmt]").forEach((btn) => {
+    btn.onclick = () => {
+      typeEl.value = btn.dataset.saFmt;
+      syncSaveAsUi();
+    };
+  });
+  syncSaveAsUi();
+}
+
+async function handleImportFile(file, mode = "Open") {
+  if (!file) return;
+  const isOcct = /\.(ige?s|ste?p|bre?p)$/i.test(file.name);
+  try {
+    // 1. Prefer OpenCascade WASM B-Rep kernel for STEP, IGES, and BREP models
+    if (isOcct) {
+      try {
+        const v = await openIges(file);
+        if (v === null) return; // user cancelled
+        if (v && Array.isArray(v.items) && v.items.length) {
+          change(() => {
+            if (mode === "Open") {
+              doc = {
+                ...example(),
+                drawing: createDefaultDrawing("A3 (ISO)"),
+                ...v,
+              };
+              tab = doc.docType === "Drawing" ? "Sketch" : "Features";
+              sel = -1;
+              rollbackIdx = null;
+            } else {
+              sel = doc.items.length;
+              doc.items.push(...v.items);
+            }
+          }, true);
+          fit("Isometric");
+          notice(`Opened ${file.name} via OpenCascade B-Rep kernel (${v.items.length} solid${v.items.length > 1 ? "s" : ""})`);
+          return;
+        }
+      } catch {
+        // Fall through to pure-JS STEP/IGES parser (handles faceted STEP & 2D IGES curves)
+      }
+    }
+
+    // 2. Full SolidWorks 2014 multi-format reader (SLDPRT/SLDASM/SLDDRW, STEP, IGES, X_T, SAT, VDA, STL, 3MF, AMF, VRML, OBJ, PLY, GLB/GLTF, DAE, USDZ, FBX, OFF, XYZ, DXF, SVG)
+    const res = await importFile(file);
+    if (res.kind === "document") {
+      const v = res.doc;
+      change(() => {
+        if (mode === "Open") {
+          doc = {
+            ...example(),
+            drawing: createDefaultDrawing("A3 (ISO)"),
+            ...v,
+          };
+          sel = -1;
+          rollbackIdx = null;
+          tab = doc.docType === "Drawing" ? "Sketch" : "Features";
+        } else {
+          if (isDrawingDoc() && v.drawing?.entities?.length) {
+            ensureDrawing().entities.push(...v.drawing.entities);
+          } else {
+            sel = doc.items.length;
+            doc.items.push(...(v.items || []));
+          }
+        }
+      }, true);
+      if (isDrawingDoc()) fitSheet2d();
+      notice(res.summary);
+      return;
+    }
+
+    if (res.kind === "mesh") {
+      const importedFeat = {
+        type: "Imported",
+        name: `${res.format}-${res.name}`,
+        format: res.format,
+        positions: res.positions,
+        scale: 1,
+      };
+      change(() => {
+        if (mode === "Open") {
+          doc = {
+            name: res.name,
+            docType: "Part",
+            material: doc.material || "Plain Carbon Steel",
+            units: doc.units || "MMGS",
+            customProps: {
+              Description: `Imported ${res.format} Solid`,
+              PartNo: res.name,
+              DrawnBy: "Engineer",
+              Revision: "A",
+            },
+            planes: [],
+            drawing: createDefaultDrawing("A3 (ISO)"),
+            items: [importedFeat],
+          };
+          sel = 0;
+          rollbackIdx = null;
+          tab = "Features";
+        } else {
+          if (isDrawingDoc()) {
+            doc.docType = "Part";
+            tab = "Features";
+          }
+          sel = doc.items.length;
+          doc.items.push(importedFeat);
+        }
+      }, true);
+      fit("Isometric");
+      notice(res.summary);
+      return;
+    }
+
+    if (res.kind === "2d") {
+      if (isDrawingDoc()) {
+        change(() => {
+          const drw = ensureDrawing();
+          if (mode === "Open") {
+            doc.name = res.name;
+            drw.entities = [...res.drawingEnts];
+            drwSel = -1;
+          } else {
+            drw.entities.push(...res.drawingEnts);
+          }
+        });
+        fitSheet2d();
+        notice(res.summary);
+      } else {
+        const sk = {
+          type: "Sketch",
+          name: `Sketch-${res.name}`,
+          plane: "Front",
+          entities: res.sketchEnts,
+          dimensions: [],
+          relations: [],
+        };
+        solveSketch(sk);
+        change(() => {
+          if (mode === "Open") {
+            doc = {
+              name: res.name,
+              docType: "Part",
+              material: doc.material || "Plain Carbon Steel",
+              units: doc.units || "MMGS",
+              customProps: {
+                Description: `Imported ${res.format} Sketch`,
+                PartNo: res.name,
+                DrawnBy: "Engineer",
+                Revision: "A",
+              },
+              planes: [],
+              drawing: createDefaultDrawing("A3 (ISO)"),
+              items: [sk],
+            };
+            sel = 0;
+            rollbackIdx = null;
+            tab = "Sketch";
+          } else {
+            sel = doc.items.length;
+            doc.items.push(sk);
+          }
+        }, true);
+        fit("Front");
+        notice(`${res.summary} — ready to Extrude or Edit Sketch`);
+      }
+    }
+  } catch (err) {
+    const msg = err?.message || "Unable to read the selected CAD file.";
+    notice(msg);
+    openModal(
+      "SOLIDWORKS File Open",
+      `<p>${escape(msg)}</p>`,
+      null,
+      { cancelText: "" },
+    );
+  }
+}
+
 $("#file").onchange = async (e) => {
   const input = e.target;
-  const file = input.files[0];
-  if (!file) return;
-  const iges = /\.ige?s$/i.test(file.name);
-  try {
-    const v = iges ? await openIges(file) : JSON.parse(await file.text());
-    if (!v) return;
-    if (!Array.isArray(v.items) || typeof v.name !== "string") throw Error();
-    change(() => {
-      if (input.dataset.mode === "Open") {
-        doc = { ...example(), ...v };
-        tab = doc.docType === "Drawing" ? "Sketch" : "Features";
-        sel = -1;
-        rollbackIdx = null;
-      } else {
-        sel = doc.items.length;
-        doc.items.push(...v.items);
-      }
-    }, true);
-    if (isDrawingDoc()) fitSheet2d();
-    else if (iges) fit("Isometric");
-  } catch (error) {
-    const message = iges ? error.message : "Choose a .scadweb, .json, .igs or .iges model.";
-    notice(message);
-    alert(message);
-  }
+  const f = input.files?.[0];
+  const mode = input.dataset.mode || "Open";
+  if (f) await handleImportFile(f, mode);
   input.value = "";
 };
+
+// Drag-and-drop CAD / Drawing file opening onto the workspace
+let dragDepth = 0;
+const dropOverlay = $("#drop-overlay");
+window.addEventListener("dragenter", (e) => {
+  if (!e.dataTransfer?.types?.includes("Files")) return;
+  e.preventDefault();
+  dragDepth++;
+  dropOverlay.hidden = false;
+});
+window.addEventListener("dragover", (e) => {
+  if (!e.dataTransfer?.types?.includes("Files")) return;
+  e.preventDefault();
+});
+window.addEventListener("dragleave", (e) => {
+  if (!e.dataTransfer?.types?.includes("Files")) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dropOverlay.hidden = true;
+});
+window.addEventListener("drop", async (e) => {
+  if (!e.dataTransfer?.files?.length) return;
+  e.preventDefault();
+  dragDepth = 0;
+  dropOverlay.hidden = true;
+  await handleImportFile(e.dataTransfer.files[0], "Open");
+});
 
 window.onkeydown = (e) => {
   if (measuring && !modal.open && !e.target.matches("input, textarea")) {
@@ -6476,6 +6937,11 @@ window.onkeydown = (e) => {
   if ((e.key === "s" || e.key === "S") && !e.ctrlKey && !e.metaKey) {
     e.preventDefault();
     showShortcutBar();
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "s") {
+    e.preventDefault();
+    act("Save As");
     return;
   }
   if (e.ctrlKey && "12345678".includes(e.key) && !isDrawingDoc()) {
@@ -6591,9 +7057,14 @@ window.onkeydown = (e) => {
   if (e.key === "Enter" && tool) return finish();
   const action =
     e.ctrlKey || e.metaKey
-      ? { s: "Save", z: "Undo", y: "Redo", b: "Rebuild", q: "Rebuild" }[
-          e.key.toLowerCase()
-        ]
+      ? {
+          o: "Open",
+          s: "Save",
+          z: "Undo",
+          y: "Redo",
+          b: "Rebuild",
+          q: "Rebuild",
+        }[e.key.toLowerCase()]
       : { Delete: "Delete", f: "Zoom to Fit", F1: "Quick Help" }[e.key];
   if (action) {
     e.preventDefault();

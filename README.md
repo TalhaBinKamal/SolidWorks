@@ -72,3 +72,12 @@ Run `npm test` against a running dev server or set `URL` to the served build. Th
 In Safari, tap **Open → Choose File** and browse Files for an .igs or .iges file. The first import downloads the reader. Conversion runs locally in a worker. Solids and surfaces become triangulated bodies in millimeters, without the source feature tree. Curve-only files are unsupported. Large models may exceed browser storage or device memory. Use **Save** to download a .scadweb copy.
 
 The reader uses [occt-import-js 0.0.23](https://github.com/kovacsv/occt-import-js) and Open CASCADE. The build distributes the unmodified runtime and its licenses in the iges directory.
+
+## Save As & Multi-Format File I/O
+
+Use **File → Save As** (`Ctrl+Shift+S`) or the **Save As** toolbar button to choose a file name, target format, and export options (Binary/ASCII encoding, coordinate units, and 3D Viewport vs. 4-View Drawing Sheet capture). Use **File → Open** (`Ctrl+O`), **Insert Part**, or drag-and-drop any file onto the viewport to import:
+
+- **SOLIDWORKS Native**: `.SLDPRT`, `.SLDASM`, `.SLDDRW`, `.PRTDOT`, `.ASMDOT`, `.DRWDOT`, `.SLDLFP`, `.scadweb` (full parametric documents; binary Windows OLE2 `.SLDPRT`/`.SLDASM`/`.SLDDRW` files are detected cleanly with guidance to export neutral STEP/IGES/STL/DXF from Windows SOLIDWORKS).
+- **3D CAD Exchange (ISO / Neutral)**: **STEP AP214 & AP203** (`.step`/`.stp`), **IGES 5.3** (`.igs`/`.iges`), **BREP** (`.brep`, OpenCascade import), **Parasolid Text** (`.x_t`), **ACIS** (`.sat`), **VDAFS** (`.vda`). STEP/IGES/BREP import uses OpenCascade WASM (`occt-import-js`) with an automatic pure-JS fallback for faceted STEP and 2D IGES curves.
+- **3D Printing, Mesh & Visualization**: **STL** (Binary & ASCII), **3MF**, **AMF**, **VRML 2.0** (`.wrl`), **Wavefront OBJ**, **PLY** (Binary & ASCII), **glTF / GLB**, **COLLADA** (`.dae`), **USDZ**, **FBX** (import), **OFF**, and **ScanTo3D XYZ**.
+- **2D CAD, Documents & Images**: **AutoCAD DXF** (read & write), **SVG** (read & write), **Adobe PDF 1.4**, **PNG**, **JPEG**, **TIFF**, **Windows BMP**, and **eDrawings Web HTML**.

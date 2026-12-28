@@ -6,7 +6,12 @@ self.onmessage = async ({ data: file }) => {
       locateFile: (name) => new URL("./iges/" + name, self.location.href).href,
     });
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const result = kernel.ReadIgesFile(bytes, { linearUnit: "millimeter" });
+    const name = String(file.name || "").toLowerCase();
+    const result = /\.st(?:ep|p)$/i.test(name)
+      ? kernel.ReadStepFile(bytes, { linearUnit: "millimeter" })
+      : /\.br(?:ep|p)$/i.test(name)
+        ? kernel.ReadBrepFile(bytes, { linearUnit: "millimeter" })
+        : kernel.ReadIgesFile(bytes, { linearUnit: "millimeter" });
     const items = [];
     for (const mesh of result.meshes || []) {
       const positions = mesh.attributes.position.array;
@@ -14,7 +19,7 @@ self.onmessage = async ({ data: file }) => {
       if (!positions.length || !indices.length) continue;
       const item = {
         type: "Imported",
-        name: "Imported" + (items.length + 1),
+        name: mesh.name || "Imported" + (items.length + 1),
         positions,
         indices,
       };
@@ -36,7 +41,7 @@ self.onmessage = async ({ data: file }) => {
   } catch {
     self.postMessage({
       error:
-        "IGES import failed. Check your connection and try a valid IGES model.",
+        "OpenCascade CAD import failed. Check your connection and try a valid STEP, IGES, or BREP model.",
     });
   }
 };

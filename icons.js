@@ -116,6 +116,18 @@ const ICONS = {
     <line x1="10.5" y1="19.5" x2="19.5" y2="19.5" stroke="#8ba3c2" stroke-width="1.2"/>
     <line x1="10.5" y1="22.5" x2="19.5" y2="22.5" stroke="#8ba3c2" stroke-width="1.2"/>
   `,
+  "Save As": `
+    <path d="M3,4 H20 L24,8 V25 H3 Z" fill="url(#sw-blue)" stroke="#1f497d" stroke-width="1.1"/>
+    <rect x="7" y="4" width="10" height="7" fill="#e8eef6" stroke="#1f497d" stroke-width=".9"/>
+    <rect x="7" y="15" width="12" height="10" fill="#ffffff" stroke="#1f497d" stroke-width=".9"/>
+    <path d="M16,25 L26,15 L29,18 L19,28 L15,29 Z" fill="#f7c948" stroke="#8c5f08" stroke-width="1" stroke-linejoin="round"/>
+  `,
+  Imported: `
+    <polygon points="15,4 26,9.5 15,15 4,9.5" fill="#8fd6cb" stroke="#1c665d" stroke-width="1.1"/>
+    <polygon points="4,9.5 15,15 15,26 4,20.5" fill="#4fb3a4" stroke="#1c665d" stroke-width="1.1"/>
+    <polygon points="26,9.5 15,15 15,26 26,20.5" fill="#2f877b" stroke="#1c665d" stroke-width="1.1"/>
+    <path d="M15,2 V10 M12,7 L15,10 L18,7" fill="none" stroke="#1f5ea8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  `,
   Print: `
     <rect x="8" y="4" width="14" height="7" fill="#ffffff" stroke="#5c6c80" stroke-width="1.1"/>
     <rect x="4" y="10" width="22" height="10" rx="1.5" fill="url(#sw-steel)" stroke="#4c5c70" stroke-width="1.1"/>
