@@ -387,12 +387,13 @@ $("#axis").addEventListener("click", (e) => {
 });
 
 orbit.addEventListener("change", render);
-orbit.addEventListener("start", () => {
+orbit.addEventListener("start", beginOrbit);
+function beginOrbit() {
   pushViewHistory();
   faceBar.hidden = true;
   clearHover();
   view = "Custom";
-});
+}
 
 const VIEW_VECTORS = {
   Isometric: [1, 0.82, 1],
@@ -1108,7 +1109,7 @@ function ui() {
     notice(
       item()
         ? `${item().name} selected · Double-click to edit · Right-click for Edit Sketch · Space for View Selector`
-        : "Click a face to select · Middle-drag to rotate · Ctrl + middle-drag to pan · Space for views · S for shortcuts",
+        : "Click a face to select · Left-drag to rotate · Ctrl + middle-drag to pan · Space for views · S for shortcuts",
     );
   } else if (inDrw && !drwTool) {
     notice(
@@ -3434,6 +3435,42 @@ function pickPlane(name) {
 }
 let lastMiddleClick = -Infinity,
   hoverRequest = 0;
+// Track the primary mouse/trackpad button before Measure handles clicks.
+// OrbitControls retains middle-button navigation and native touch gestures.
+let leftDrag = null;
+canvas.addEventListener("pointerdown", (e) => {
+  if (e.pointerType !== "mouse" || e.button !== 0 || zoomAreaActive ||
+      !orbit.enabled || inSketchMode || isDrawingDoc()) return;
+  leftDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, rotating: false };
+}, true);
+canvas.addEventListener("pointermove", (e) => {
+  if (leftDrag?.id !== e.pointerId || !(e.buttons & 1)) return;
+  const dx = e.clientX - leftDrag.x, dy = e.clientY - leftDrag.y;
+  if (!leftDrag.rotating) {
+    if (Math.hypot(dx, dy) <= 4) return;
+    leftDrag.rotating = true;
+    downPos = null;
+    beginOrbit();
+    canvas.style.cursor = "grabbing";
+  }
+  leftDrag.x = e.clientX;
+  leftDrag.y = e.clientY;
+  const radians = 2 * Math.PI * orbit.rotateSpeed / canvas.clientHeight;
+  if (dx) orbit.rotateLeft(dx * radians);
+  if (dy) orbit.rotateUp(dy * radians);
+  e.stopImmediatePropagation();
+}, true);
+function endLeftDrag(e) {
+  if (leftDrag?.id !== e.pointerId) return;
+  if (leftDrag.rotating) {
+    canvas.style.cursor = "";
+    if (measuring && e.type === "pointerup") e.stopImmediatePropagation();
+  }
+  leftDrag = null;
+}
+for (const event of ["pointerup", "pointercancel", "lostpointercapture"])
+  canvas.addEventListener(event, endLeftDrag, true);
+
 canvas.onpointerdown = (e) => {
   faceBar.hidden = true;
   cancelAnimationFrame(hoverRequest);

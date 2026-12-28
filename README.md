@@ -61,7 +61,7 @@ The sketch solver supports common dimensions and relations. Complex coupled cons
 4. Click Exit Sketch to continue a pending feature, or choose an extrusion command. Drag the blue depth arrow, click it to reverse, or enter a depth in mm. Cuts start inward from selected faces. Through All uses the selected body's extent. Clear Merge result to create a separate boss.
 5. Accept with the green check. Expand the body in the tree to edit a cut or merged boss or its underlying sketch.
 
-Use the middle button to rotate, Ctrl + middle button to pan, and the wheel to zoom around the pointer. In a sketch, middle-drag pans. L, C, R and D pick Line, Circle, Rectangle and Smart Dimension. Ctrl+Z and Ctrl+Y work within the sketch. The red X discards changes back to sketch entry.
+In 3D, hold the left mouse or trackpad button and drag over the model or background to rotate. Click without dragging to select. You can also use the middle button to rotate, Ctrl + middle button to pan, and the wheel to zoom around the pointer. In a sketch, middle-drag pans. L, C, R and D pick Line, Circle, Rectangle and Smart Dimension. Ctrl+Z and Ctrl+Y work within the sketch. The red X discards changes back to sketch entry.
 
 The app stores editable projects as .scadweb JSON. The document type labels describe the workspace. Native SOLIDWORKS file formats are unsupported. Face sketches record the selected plane and projected edges at creation. They do not automatically reattach to a different surface after a parent feature changes. Curved surfaces require a separate sketch plane. Check geometry before fabrication.
 

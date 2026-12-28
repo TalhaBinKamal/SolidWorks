@@ -38,6 +38,15 @@ try {
   await load();
   await p.click("#sp-sample");
   const before = await saved();
+  const axis = () => p.locator("#axis").innerHTML();
+  const initialAxis = await axis();
+  await drag("#gl", 85, -55);
+  assert.notEqual(await axis(), initialAxis);
+  assert.match(await p.innerText("#viewname"), /Custom/);
+  assert.deepEqual(await saved(), before);
+  await p.click('[data-act="Previous View"]');
+  console.log("Left-drag rotates the 3D view without changing the part.");
+
   await section();
   await drag('#section-gizmo [data-key="offset"] path', -32, 14);
   assert.notEqual(+(await p.inputValue("#sec-offset")), 0);
