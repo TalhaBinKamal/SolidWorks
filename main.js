@@ -1785,6 +1785,7 @@ function setScene(name) {
 // ============================================================================
 function toggleViewSelector(force) {
   const show = force !== undefined ? force : viewSelector.hidden;
+  closePopups();
   viewSelector.hidden = !show;
   if (!show) return;
   viewSelector.innerHTML = `
@@ -1829,6 +1830,7 @@ function toggleViewSelector(force) {
 // POPOVER MENUS (MENU BAR, HEADS-UP DROPDOWNS, UNIT SWITCHER, CONTEXT MENU, S-KEY)
 // ============================================================================
 function closePopups() {
+  viewSelector.hidden = true;
   $("#menu")?.remove();
   $("#ctx-menu")?.remove();
   sBar.hidden = true;
@@ -1849,15 +1851,12 @@ function openMenuPopover(items, anchorRect, alignRight = false) {
     })
     .join("");
   document.body.append(el);
-  const left = alignRight
-    ? Math.max(6, anchorRect.right - el.offsetWidth)
-    : Math.min(window.innerWidth - el.offsetWidth - 6, anchorRect.left);
-  const top =
-    anchorRect.bottom + el.offsetHeight > window.innerHeight - 6
-      ? Math.max(6, anchorRect.top - el.offsetHeight)
-      : anchorRect.bottom;
-  el.style.left = left + "px";
-  el.style.top = top + "px";
+  const x = alignRight ? anchorRect.right - el.offsetWidth : anchorRect.left;
+  const maxX = window.innerWidth - el.offsetWidth - 6;
+  const maxY = window.innerHeight - el.offsetHeight - 6;
+  const y = anchorRect.bottom <= maxY ? anchorRect.bottom : anchorRect.top - el.offsetHeight;
+  el.style.left = Math.max(6, Math.min(maxX, x)) + "px";
+  el.style.top = Math.max(6, Math.min(maxY, y)) + "px";
   return el;
 }
 
@@ -4844,7 +4843,6 @@ function act(n) {
   }
   startupPicker.hidden = true;
   closePopups();
-  viewSelector.hidden = true;
 
   if (inSketchMode && n === "Zoom to Fit") return fit();
   if (
@@ -6571,6 +6569,7 @@ document.addEventListener("click", (e) => {
   if (
     !e.target.closest("#menu") &&
     !e.target.closest("#ctx-menu") &&
+    !e.target.closest("#view-selector") &&
     !e.target.closest("#s-bar")
   ) {
     closePopups();
@@ -6582,9 +6581,6 @@ document.addEventListener("click", (e) => {
     !e.target.closest("#rail")
   ) {
     openTaskPane(activeTaskTab);
-  }
-  if (!e.target.closest("#view-selector") && !e.target.closest("[data-heads]")) {
-    viewSelector.hidden = true;
   }
 
   const actEl = e.target.closest("[data-act]");
@@ -7179,7 +7175,6 @@ window.onkeydown = (e) => {
     startupPicker.hidden = true;
     closeModifyDim();
     closePopups();
-    viewSelector.hidden = true;
     if (propOpen) closePropertyManager();
     if (isDrawingDoc()) {
       if (drwPts.length) {
