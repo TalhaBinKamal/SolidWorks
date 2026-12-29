@@ -3375,7 +3375,7 @@ export async function importFile(file) {
     };
   }
   if (["x_t", "xmt_txt", "x_b", "xmt_bin"].includes(ext)) {
-    const head = new TextDecoder().decode(bytes.subarray(0, 1024));
+    const head = new TextDecoder().decode(bytes.subarray(0, 1024)).replace(/^\uFEFF/, "");
     // Older project fixtures stored a line-oriented triangle list.
     if (!head.startsWith("**") && !/^T\d+ /.test(head) && /^ *POINT +\d+ /m.test(head)) {
       const positions = legacyFacets(new TextDecoder().decode(bytes));
@@ -3384,7 +3384,7 @@ export async function importFile(file) {
     }
     // The worker accepts neutral binary as well. Only reuse a text source
     // for Save As, even when a file has been given the wrong extension.
-    const header = new TextDecoder().decode(bytes.subarray(0, 65536));
+    const header = new TextDecoder().decode(bytes.subarray(0, 65536)).replace(/^\uFEFF/, "");
     const textStream = /^(?:\*\*END_OF_HEADER[^\r\n]*[\r\n]+)?T\d+ /m.test(header);
     const { items, warnings } = await convertXT({ bytes });
     if (textStream) rememberXT(items, file, /^APPL=SolidWorks Web;\r?$/m.test(header) && !warnings.length);

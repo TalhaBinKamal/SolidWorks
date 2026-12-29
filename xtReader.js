@@ -1,11 +1,24 @@
 import { xtToSTEP, parseSTEP, tessellateSTEP } from "@margoengine/brep";
 import { Matrix4, Matrix3, Vector3 } from "three";
+import { normalizeParasolid } from "./xtNormalize.js";
 
 // XT and the reader's world transforms use metres. Model space uses mm.
 // Keep one indexed feature per placed body, including repeated instances.
 export function readParasolid(bytes) {
-  const { step, warnings: conversionWarnings } = xtToSTEP(bytes);
-  const model = parseSTEP(step);
+  let step, conversionWarnings, model;
+  try {
+    ({ step, warnings: conversionWarnings } = xtToSTEP(bytes));
+    model = parseSTEP(step);
+    if (!model.instances.length) throw Error("No Parasolid bodies parsed directly");
+  } catch (directError) {
+    try {
+      const normalized = normalizeParasolid(bytes);
+      ({ step, warnings: conversionWarnings } = xtToSTEP(normalized));
+      model = parseSTEP(step);
+    } catch {
+      throw directError;
+    }
+  }
   const meshes = tessellateSTEP(model, {
     relativeDeflection: 0.0004,
     angle: 0.18,
