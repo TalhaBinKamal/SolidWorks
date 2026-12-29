@@ -691,10 +691,15 @@ function shape(f) {
     }
     case "Sketch": {
       ensureSketchEntities(f);
-      const shapes = f.thin
+      let shapes = f.thin
         ? extractThinFeatureShapes(f, f.thinWall || 3)
         : extractSketchShapes(f);
 
+      if (!f.thin && f.contours && (d || f.revolve)) {
+        if (!f.contours.length || f.contours.some(i=>!shapes[i]))
+          throw Error("Choose at least one available sketch contour.");
+        shapes=f.contours.map(i=>shapes[i]);
+      }
       if (f.revolve && f.axisKind != null) return revolveGeometry(shapes, f);
       if (f.revolve) {
         const mainShape = shapes[0];

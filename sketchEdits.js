@@ -9,6 +9,7 @@ import {
 import { transformEntity, distance } from "./sketchCurves";
 
 export const edits = [
+  "Add Relation",
   "Move Entities",
   "Copy Entities",
   "Rotate Entities",
@@ -67,7 +68,106 @@ function outlines(v) {
   return shapes;
 }
 
+function relationPanel(sk, ids) {
+  const chosen = ids
+    .map((id) => sk.entities.find((e) => e.id === id))
+    .filter(Boolean);
+  if (
+    chosen.length === 2 &&
+    chosen[1].kind === "line" &&
+    chosen[0].kind !== "line"
+  )
+    chosen.reverse();
+  const [a, b] = chosen;
+  let options = [];
+  if (chosen.length === 1) {
+    options = ["Fix"];
+    if (["line", "centerline"].includes(a.kind))
+      options.unshift("Horizontal", "Vertical", "Coincident to Origin");
+    if (["circle", "point", "rect"].includes(a.kind))
+      options.unshift("Coincident to Origin");
+  }
+  if (chosen.length === 2) {
+    if (a.kind === "line" && b.kind === "line")
+      options = ["Equal", "Parallel", "Perpendicular", "Coincident"];
+    if (a.kind === "circle" && b.kind === "circle")
+      options = ["Equal", "Concentric", "Tangent"];
+    if (a.kind === "line" && b.kind === "circle")
+      options = ["Tangent", "Midpoint"];
+    if (a.kind === "line" && b.kind === "point") options = ["Midpoint"];
+  }
+  const make = (type) =>
+    type === "Coincident to Origin"
+      ? { type: "Coincident", a: a.id, toOrigin: true }
+      : { type, a: a.id, b: b?.id || null };
+  const exists = (r) =>
+    sk.relations.some(
+      (t) =>
+        t.type === r.type &&
+        t.a === r.a &&
+        (t.b || null) === (r.b || null) &&
+        !!t.toOrigin === !!r.toOrigin,
+    );
+  options = options.filter((name) => !exists(make(name)));
+  return {
+    fields: { rel: { label: "Relation type", options, value: 0 } },
+    info: "Select one or two sketch entities. Available relations change with the selection.",
+    plan(v) {
+      const name = options[v.rel];
+      if (!name)
+        throw Error(
+          "Select one or two compatible entities for a new relation.",
+        );
+      const relation = make(name);
+      const conflict = {
+        Horizontal: "Vertical",
+        Vertical: "Horizontal",
+        Parallel: "Perpendicular",
+        Perpendicular: "Parallel",
+      };
+      if (
+        conflict[relation.type] &&
+        exists({ ...relation, type: conflict[relation.type] })
+      )
+        throw Error("Remove the conflicting relation first.");
+      const copy = structuredClone(sk);
+      copy.relations.push(relation);
+      solveSketch(copy);
+      if (
+        copy.entities.some(
+          (e) =>
+            ["line", "centerline"].includes(e.kind) &&
+            Math.hypot(e.x2 - e.x1, e.y2 - e.y1) < 1e-6,
+        )
+      )
+        throw Error("This relation collapses a line.");
+      return copy;
+    },
+  };
+}
+
+export function toggleConstruction(entities, ids) {
+  for (const e of entities)
+    if (ids.includes(e.id)) {
+      if (e.kind === "centerline") e.kind = "line";
+      else if (e.kind === "line") e.kind = "centerline";
+      else e.construction = !e.construction;
+    }
+}
+
 export function editPanel(cmd, sk, ids, unit) {
+  if (cmd === "Add Relation") return relationPanel(sk, ids);
+  if (cmd === "Construction Geometry")
+    return {
+      fields: {},
+      info: "Pick the entities to toggle construction geometry.",
+      plan() {
+        const copy = structuredClone(sk);
+        toggleConstruction(copy.entities, ids);
+        solveSketch(copy);
+        return copy;
+      },
+    };
   const factor = unit.factor;
   const fields = {},
     lengths = [];

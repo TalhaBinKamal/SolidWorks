@@ -14,6 +14,7 @@ export function selectionBox(form, picker, refresh) {
     .insertAdjacentHTML("beforeend", ' (<span class="blend-count"></span>)');
   const all = selection.querySelector(".blend-all");
   all.textContent = picker.allLabel;
+  all.hidden = !picker.allLabel;
   all.onclick = () => refresh(picker.all());
   selection.querySelector(".blend-clear").onclick = () =>
     refresh(picker.clear());

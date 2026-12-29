@@ -212,7 +212,8 @@ export function modifierPanel(cmd, f, face) {
     const fromFace = (support) => {
       if (!support) return;
       const normal = new V().fromArray(support.matrix, 8);
-      if (f.flip != null) normal.setComponent(f.flip, -normal.getComponent(f.flip));
+      if (f.flip != null)
+        normal.setComponent(f.flip, -normal.getComponent(f.flip));
       normal.transformDirection(profileFrame(f).invert());
       const axis = normal.toArray().findIndex((x) => Math.abs(x) > 0.999);
       if (block && axis >= 0)
@@ -220,12 +221,21 @@ export function modifierPanel(cmd, f, face) {
       if ((cyl && axis === 1) || (sketch && axis === 2))
         return normal.getComponent(axis) > 0 ? 1 : 2;
     };
-    const opening = fromFace(face?.support) ?? f.opening ?? (block ? 3 : options.length > 1 ? 1 : 0);
-    if (options.length > 1) pickFace = (support) => {
-      const value = fromFace(support);
-      requireValid(value, block ? "Choose a flat block face." : "Choose an end face of the extrusion.");
-      return { opening: value };
-    };
+    const opening =
+      fromFace(face?.support) ??
+      f.opening ??
+      (block ? 3 : options.length > 1 ? 1 : 0);
+    if (options.length > 1)
+      pickFace = (support) => {
+        const value = fromFace(support);
+        requireValid(
+          value,
+          block
+            ? "Choose a flat block face."
+            : "Choose an end face of the extrusion.",
+        );
+        return { opening: value };
+      };
     fields.thickness = len("Wall thickness", f.shell || 3, 0);
     fields.opening = select("Remove face", options, opening);
   } else {
@@ -289,7 +299,7 @@ export function modifierPanel(cmd, f, face) {
   };
 }
 
-function rotate(f, axis, theta, pivot) {
+export function rotate(f, axis, theta, pivot) {
   const m = new T.Matrix4().makeRotationAxis(
     axis.isVector3 ? axis : new V().setComponent(axis, 1),
     theta,
@@ -310,7 +320,7 @@ function rotate(f, axis, theta, pivot) {
   [f.rx, f.ry, f.rz] = [e.x, e.y, e.z].map(T.MathUtils.radToDeg);
   for (const op of f.ops || []) rotate(op.item, axis, theta, pivot);
 }
-function translate(f, axis, step) {
+export function translate(f, axis, step) {
   const k = "xyz"[axis];
   f[k] = (f[k] || 0) + step;
   for (const op of f.ops || []) translate(op.item, axis, step);
@@ -320,6 +330,13 @@ export function patternPanel(cmd, f, size, datums = []) {
     mirror = cmd === "Mirror";
   const groups = [];
   const ops = f.ops || [];
+  let mirrorFace, pickedAxis;
+  const directions = [];
+  const direction = (key, index) => {
+    if (index < 3) return new V().setComponent(index, 1);
+    requireValid(directions[key], "Pick a direction on the model.");
+    return directions[key];
+  };
   if (ops.length)
     groups.push({
       title: "Features and bodies",
@@ -338,6 +355,7 @@ export function patternPanel(cmd, f, size, datums = []) {
           "Right Plane",
           "Top Plane",
           "Front Plane",
+          "Selected face",
         ]),
       },
     });
@@ -346,7 +364,9 @@ export function patternPanel(cmd, f, size, datums = []) {
       {
         title: "Direction 1",
         fields: {
-          axis: select("Direction", axisLabels),
+          picking: select("Pick direction", ["Direction 1", "Direction 2"]),
+          axis: select("Direction", [...axisLabels, "Picked direction"]),
+          flip1: flag("Reverse direction"),
           spacing: len("Spacing", +(size.x + 5).toFixed(3)),
           count: count("Instances", 3),
         },
@@ -354,7 +374,8 @@ export function patternPanel(cmd, f, size, datums = []) {
       {
         title: "Direction 2",
         fields: {
-          axis2: select("Direction", axisLabels, 1),
+          axis2: select("Direction", [...axisLabels, "Picked direction"], 1),
+          flip2: flag("Reverse direction"),
           pitch: len("Spacing", +(size.y + 5).toFixed(3)),
           rows: count("Instances", 1, 1),
         },
@@ -375,7 +396,7 @@ export function patternPanel(cmd, f, size, datums = []) {
                 ]),
               }
             : {}),
-          axis: select("Axis", ["Y", "Z", "X"]),
+          axis: select("Axis", ["Y", "Z", "X", "Picked axis"]),
           cx: len("Center X", 0),
           cy: len("Center Y", 0),
           cz: len("Center Z", 0),
@@ -391,7 +412,35 @@ export function patternPanel(cmd, f, size, datums = []) {
       },
     );
   return {
-    info: "Counts include the seed. Select an operation to repeat a cut or boss on its body.",
+    info: mirror
+      ? "Select a flat face in the graphics area or a reference plane below."
+      : linear
+        ? "Pick a straight edge or a flat face normal for the active direction. Counts include the seed."
+        : "Select a straight edge, circular rim or planar face to set the axis. Counts include the seed.",
+    pickReference(ref, v) {
+      const { support } = ref;
+      if (mirror) {
+        requireValid(support, "Pick a flat mirror face.");
+        mirrorFace = support.matrix;
+        return { plane: 3 };
+      }
+      const edge = ref.edge;
+      const axis = edge?.straight
+        ? edge.b.clone().sub(edge.a).normalize()
+        : edge?.ring?.normal.clone() ||
+          (support && new V().fromArray(support.matrix, 8));
+      requireValid(axis, "Pick a straight edge, circular rim or flat face.");
+      if (linear) {
+        const field = v.picking ? "axis2" : "axis";
+        directions[field] = axis;
+        return { [field]: 3 };
+      }
+      pickedAxis = axis;
+      const center =
+        edge?.ring?.center ||
+        (edge?.straight ? edge.a : new V().fromArray(support.matrix, 12));
+      return { datum: 0, axis: 3, cx: center.x, cy: center.y, cz: center.z };
+    },
     groups,
     plan(v) {
       const rows = v.rows || 1,
@@ -402,7 +451,12 @@ export function patternPanel(cmd, f, size, datums = []) {
       );
       if (linear)
         requireValid(
-          v.spacing && (rows === 1 || (v.pitch && v.axis2 !== v.axis)),
+          v.spacing &&
+            (rows === 1 ||
+              (v.pitch &&
+                Math.abs(
+                  direction("axis", v.axis).dot(direction("axis2", v.axis2)),
+                ) < 0.9999999)),
           "Use different axes and nonzero spacing.",
         );
       const seed = v.seed ? ops[v.seed - 1].item : f;
@@ -416,20 +470,58 @@ export function patternPanel(cmd, f, size, datums = []) {
               c.flip == null || c.flip === v.plane,
               "Choose the existing mirror plane or the original body.",
             );
-            c.flip = c.flip == null ? v.plane : null;
+            if (v.plane === 3) {
+              requireValid(mirrorFace, "Pick a flat mirror face.");
+              // Reflection through a picked plane is a proper rotation and
+              // translation followed by the built-in reflection across X=0.
+              const normal = new V().fromArray(mirrorFace, 8);
+              const center = new V().fromArray(mirrorFace, 12);
+              const reflect = (p) =>
+                p.reflect(normal).multiply(new V(-1, 1, 1));
+              const basis = new T.Matrix4().makeBasis(
+                ...[0, 1, 2].map((k) => reflect(new V().setComponent(k, 1))),
+              );
+              const q = new T.Quaternion().setFromRotationMatrix(basis);
+              const axis = new V(q.x, q.y, q.z);
+              if (axis.lengthSq() > 1e-14)
+                rotate(
+                  c,
+                  axis.normalize(),
+                  2 * Math.acos(T.MathUtils.clamp(q.w, -1, 1)),
+                  new V(),
+                );
+              const d = normal.multiplyScalar(2 * normal.dot(center));
+              [-d.x, d.y, d.z].forEach((value, k) => translate(c, k, value));
+              c.flip = 0;
+            } else c.flip = c.flip == null ? v.plane : null;
           } else if (linear) {
-            translate(c, v.axis, i * v.spacing);
-            if (j) translate(c, v.axis2, j * v.pitch);
+            const offset = direction("axis", v.axis)
+              .clone()
+              .multiplyScalar(i * v.spacing * (v.flip1 ? -1 : 1));
+            if (j)
+              offset.addScaledVector(
+                direction("axis2", v.axis2),
+                j * v.pitch * (v.flip2 ? -1 : 1),
+              );
+            offset.toArray().forEach((d, k) => {
+              if (d) translate(c, k, d);
+            });
           } else {
             const theta =
               ((degree(v.angle) * i) / (v.angle === 360 ? n : n - 1)) *
               (v.reverse ? -1 : 1);
             const ref = datums[v.datum - 1];
+            requireValid(
+              ref?.direction || v.axis !== 3 || pickedAxis,
+              "Pick a pattern axis on the model.",
+            );
             rotate(
               c,
               ref?.direction
                 ? new V(...ref.direction).normalize()
-                : [1, 2, 0][v.axis],
+                : v.axis === 3
+                  ? pickedAxis
+                  : [1, 2, 0][v.axis],
               theta,
               ref ? new V(...ref.center) : new V(v.cx, v.cy, v.cz),
             );
@@ -487,7 +579,11 @@ export function placementPanel(cmd, f, items, box) {
       : "Add a separate sketch with points or circles at the copy locations.",
   );
   return {
-    info: "The original stays in place. Copies use the center of the seed bounding box as their reference point.",
+    info: "Select a driving sketch in the graphics area or flyout tree. Copies are positioned by the seed center.",
+    pickReference({ item }) {
+      requireValid(list.includes(item), "Choose a compatible driving sketch.");
+      return { sketchIndex: list.indexOf(item) };
+    },
     groups: [
       {
         title: "Driving sketch",

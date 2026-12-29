@@ -55,7 +55,9 @@ export function createHandle(svg, camera, field, reverseBox) {
     const tip = start.clone().addScaledVector(dir, len);
     const angle = (Math.atan2(dir.y, dir.x) * 180) / Math.PI;
     const label = locked
-      ? "Through All"
+      ? typeof locked === "string"
+        ? locked
+        : "Through All"
       : Number(field.value).toFixed(2) + " mm";
     const lx = T.MathUtils.clamp(tip.x + dir.x * 55, 46, svg.clientWidth - 48);
     const ly = T.MathUtils.clamp(tip.y + dir.y * 32, 18, svg.clientHeight - 16);
@@ -116,6 +118,69 @@ export function createHandle(svg, camera, field, reverseBox) {
         svg.onpointerup =
         svg.onpointercancel =
           null;
+    },
+  };
+}
+
+// Store indices into the same ordered shape list used by the model builder.
+// Holes belong to their containing contour and never become separate bosses.
+export function contourControls(sk, shapes, frame) {
+  if (shapes.length < 2) return;
+  const fields = {
+    pickContours: { type: "checkbox", label: "Pick in view", value: true },
+  };
+  const keys = shapes.map((shape, i) => {
+    const key = "region" + i;
+    fields[key] = {
+      type: "checkbox",
+      label: "Contour " + (i + 1),
+      value: !sk.contours || sk.contours.includes(i),
+    };
+    return key;
+  });
+  const regions = shapes.map((shape) => shape.extractPoints(48));
+  const inside = (loop, p) => {
+    let result = false;
+    for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
+      const a = loop[i],
+        b = loop[j];
+      if (
+        a.y > p.y !== b.y > p.y &&
+        p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x
+      )
+        result = !result;
+    }
+    return result;
+  };
+  return {
+    group: { title: "Selected Contours", fields },
+    indices(v) {
+      if (v.thin) return;
+      const selected = keys.flatMap((k, i) => (v[k] ? [i] : []));
+      return selected.length === keys.length ? undefined : selected;
+    },
+    pick(ray, form) {
+      const controls = form.elements;
+      if (!controls.pickContours.checked || controls.thin?.checked)
+        return false;
+      const local = ray.clone().applyMatrix4(frame.clone().invert());
+      const p = local.intersectPlane(
+        new T.Plane(new T.Vector3(0, 0, 1), -(+controls.offset?.value || 0)),
+        new T.Vector3(),
+      );
+      if (!p) return false;
+      const index = regions.findIndex(
+        (r) => inside(r.shape, p) && !r.holes.some((loop) => inside(loop, p)),
+      );
+      if (index < 0) return false;
+      if (keys.every((k) => controls[k].checked))
+        keys.forEach((k) => {
+          controls[k].checked = false;
+        });
+      const field = controls[keys[index]];
+      field.checked = !field.checked;
+      form.oninput();
+      return true;
     },
   };
 }

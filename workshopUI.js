@@ -156,7 +156,8 @@ export function openWorkshop(cmd, ctx) {
     return obj;
   };
   const status = () => form.querySelector(".work-status");
-  let first = true;
+  let first = true,
+    lastValues;
   // Keep the current zoom for small edits. A path change or a larger pattern
   // can put the new preview entirely outside the previous viewport.
   function outsideView() {
@@ -192,6 +193,10 @@ export function openWorkshop(cmd, ctx) {
         for (const k of ["cx", "cy", "cz"]) visible(k, !raw.datum);
         visible("axis", !ctx.doc.datums[raw.datum - 1]?.direction);
       }
+      if (raw.ribPath != null) {
+        visible("reverse", !!raw.ribPath);
+        visible("width", !raw.ribPath);
+      }
       if (raw.profileIndex != null) visible("radius", !raw.profileIndex);
       if (raw.helix != null) {
         for (const k of ["coil", "turns", "pitch", "clockwise"])
@@ -212,7 +217,8 @@ export function openWorkshop(cmd, ctx) {
       if (raw.block != null) visible("margin", raw.block === 0);
       if (!form.checkValidity())
         throw Error("Enter a valid value in each highlighted field.");
-      const result = panel.plan(toModel(raw));
+      lastValues = toModel(raw);
+      const result = panel.plan(lastValues);
       for (const f of result.hide || []) hide(f);
       if (edit || result.replace) hide(item);
       if (result.inspect) {
@@ -259,13 +265,16 @@ export function openWorkshop(cmd, ctx) {
           previewGroup.add(mesh);
           decorations(mesh, f);
         }
-        status().textContent = result.copies
-          ? result.items.length + 1 + " instances including seed"
-          : featureSummary(result.items);
+        status().textContent =
+          result.summary ||
+          (result.copies
+            ? result.items.length + 1 + " instances including seed"
+            : featureSummary(result.items));
       }
       if (
         !result.inspect &&
         !panel.pickFace &&
+        (!panel.pickReference || result.copies || !model.children.length) &&
         (first || outsideView()) &&
         !["End Cap", "Gusset", "Secondary Member"].includes(cmd)
       ) {
@@ -297,7 +306,7 @@ export function openWorkshop(cmd, ctx) {
       onPreview: preview,
       onCleanup: () => {
         ctx.setEdgePicker(null);
-        if (panel.pickFace) ctx.setFacePicker(null);
+        if (panel.pickFace || panel.pickReference) ctx.setReferencePicker(null);
         reset();
         orbit.target.copy(old.target);
         camera.position.copy(old.position);
@@ -309,17 +318,24 @@ export function openWorkshop(cmd, ctx) {
       },
     },
   );
-  if (panel.pickFace) {
+  const setFields = (fields) => {
+    for (const [key, value] of Object.entries(fields)) {
+      const input = form.elements.namedItem(key);
+      if (!input) continue;
+      if (input.type === "checkbox") input.checked = value;
+      else input.value = dimensions.has(key) ? display(value) : value;
+    }
+  };
+  if (panel.pickFace)
     ctx.setFacePicker((support) => {
-      const fields = panel.pickFace(support);
-      for (const [key, value] of Object.entries(fields)) {
-        const el = form.elements.namedItem(key);
-        if (el.type === "checkbox") el.checked = value;
-        else el.value = value;
-      }
+      setFields(panel.pickFace(support));
       form.oninput();
     });
-  }
+  if (panel.pickReference)
+    ctx.setReferencePicker((ref) => {
+      setFields(panel.pickReference(ref, lastValues));
+      form.oninput();
+    }, true);
   if (panel.onSelect?.edge) {
     const inverse = profileFrame(item).multiply(sheetFrame(item)).invert();
     ctx.setEdgePicker((world) => {
@@ -332,12 +348,7 @@ export function openWorkshop(cmd, ctx) {
   }
   for (const [key, fn] of Object.entries(panel.onSelect || {})) {
     form.elements[key].oninput = (e) => {
-      for (const [k, val] of Object.entries(fn(+e.target.value))) {
-        const el = form.elements.namedItem(k);
-        if (!el) continue;
-        if (el.type === "checkbox") el.checked = val;
-        else el.value = dimensions.has(k) ? display(val) : val;
-      }
+      setFields(fn(+e.target.value));
     };
   }
 }
