@@ -1,3 +1,6 @@
+import { solidPicker } from "./blendPicker";
+import { openBlendPanel, selectionBox } from "./blendPanel";
+import { sketchPicker } from "./sketchCorners";
 import { patternPanel, modifierPanel, placementPanel } from "./modifiers";
 import { partTabs, partRibbon, flyouts } from "./partRibbon";
 import {
@@ -210,6 +213,7 @@ let zoomAreaActive = false;
 let zoomStart = null;
 let propCleanup = null;
 let propOpen = false;
+let cornerPicker = null, solidSelection = null, sketchEditPick = null;
 let lastMouse = [480, 320];
 let viewHistory = [];
 let measuring = null;
@@ -1462,7 +1466,7 @@ function tree() {
     doc.items.forEach((f, i) => {
       if (q && !f.name.toLowerCase().includes(q)) return;
       const suppressed = i >= limit;
-      const hasKids = !line(f) && (f.sketchName || f.ops?.length || f.type==="SheetMetal" || f.analysis);
+      const hasKids = !line(f) && (f.sketchName || f.ops?.length || f.edgeBlends?.length || f.type==="SheetMetal" || f.analysis);
       const kidKey = "feat-" + i;
       const kidsOpen = expandedNodes.has(kidKey);
       html += makeRow(
@@ -1512,6 +1516,15 @@ function tree() {
             { indent: 2 },
           );
         }
+        const edgeFeatures = after => {
+          (f.edgeBlends || []).forEach((op, k) => {
+            if (op.after !== after) return;
+            const name = op.round ? "Fillet" : "Chamfer";
+            html += makeRow(name + (k + 1) + " (" + fmtLen(op.size) + " " + activeUnit().len + ")",
+              name, "blend:" + i + ":" + k, { indent: 2 });
+          });
+        };
+        edgeFeatures(0);
         (f.ops || []).forEach((op, oi) => {
           const editable =
             op.item.type === "Sketch" && (op.item.depth || op.item.revolve);
@@ -1534,6 +1547,7 @@ function tree() {
               "profile:" + i + ":" + oi,
               { indent: 3 },
             );
+          edgeFeatures(oi + 1);
         });
       }
     });
@@ -2514,6 +2528,14 @@ function endSketch(discardEmpty = true, cancel = false) {
     notice("A solid needs a profile. Draw a contour or cancel your edits.");
     return false;
   }
+  if (!cancel && doc.items[activeSketchIdx]?.edgeBlends?.length) {
+    try {
+      geometry(doc.items[activeSketchIdx]).dispose();
+    } catch (error) {
+      notice(error.message);
+      return false;
+    }
+  }
   if (!cancel && sk?.revolve && sk.axisKind != null) {
     try {
       geometry({ ...sk, ops: [] }).dispose();
@@ -2562,7 +2584,7 @@ function saveSketchStep(prev) {
   sketchStart.undo.push(prev);
   if (sketchStart.undo.length > 60) sketchStart.undo.shift();
   sketchStart.redo = [];
-  autosave();
+  if (!doc.items[activeSketchIdx]?.edgeBlends?.length) autosave();
 }
 function stepSketch(back) {
   const a = back ? sketchStart.undo : sketchStart.redo;
@@ -2581,7 +2603,7 @@ function stepSketch(back) {
   points = [];
   dimPick = sketchDrag = null;
   closeModifyDim();
-  autosave();
+  if (!doc.items[activeSketchIdx]?.edgeBlends?.length) autosave();
   draw();
   ui();
 }
@@ -2768,7 +2790,7 @@ function sketchCursor(e) {
   const r = draft.getBoundingClientRect();
   const rawX = (e.clientX - r.left - w / 2 - panX) / scale,
     rawY = (h / 2 + panY - (e.clientY - r.top)) / scale;
-  if (tool === "Smart Dimension" || dimDrag) {
+  if (tool === "Smart Dimension" || dimDrag || cornerPicker || sketchEditPick) {
     dimShift = e.shiftKey;
     lastSnap = null;
     return [rawX, rawY];
@@ -2830,7 +2852,10 @@ function draw(cur) {
     h,
     scale,
     sketch: sk,
-    otherSketches: sketchSupport ? [] : others,
+    otherSketches: [
+      ...(sketchSupport ? [] : others),
+      ...(sketchEditPick && dimPreviewSketch ? [activeSketch()] : []),
+    ],
     panX,
     panY,
     showGrid: snap,
@@ -2846,9 +2871,41 @@ function draw(cur) {
     dimPreview,
     dimReferences: dimensioning ? [hoverRef, ...(dimPick || [])] : [],
   });
+  if (cornerPicker) draft.insertAdjacentHTML("beforeend", cornerPicker.markup(
+    ([x, y]) => [w / 2 + panX + x * scale, h / 2 + panY - y * scale],
+  ));
 }
 
-function sketchEdit(cmd, corner) {
+function startSketchCorners(name) {
+  if (!inSketchMode && line(item())) enterSketchMode(sel);
+  if (!inSketchMode || !activeSketch()) return notice("Draw a sketch with adjoining sides first.");
+  if (propOpen) closePropertyManager();
+  closeModifyDim();
+  let picker;
+  try {
+    picker = sketchPicker(activeSketch(), sketchSel, name === "Sketch Fillet", (preview) => {
+      dimPreviewSketch = preview;
+      draw();
+    }, (result) => commitSketchMutation(sk => {
+      for (const key of ["entities", "dimensions", "relations", "_nextId"])
+        sk[key] = result[key];
+    }));
+  } catch (error) {
+    return notice(error.message);
+  }
+  sketchSel = [];
+  points = [];
+  dimPick = lastSnap = null;
+  tool = name;
+  cornerPicker = openBlendPanel(name, picker, propForm, activeUnit(), openPropertyManager, () => {
+    cornerPicker = dimPreviewSketch = null;
+    tool = "";
+    draw();
+  });
+  draw();
+}
+
+function sketchEdit(cmd) {
   if (!inSketchMode) {
     if (line(item())) enterSketchMode(sel);
     else if (cmd === "Sketch Text") enterSketchMode();
@@ -2867,9 +2924,45 @@ function sketchEdit(cmd, corner) {
   };
   let panel;
   try {
-    panel = editPanel(cmd, source, sketchSel, activeUnit(), corner);
+    panel = editPanel(cmd, source, sketchSel, activeUnit());
   } catch (e) {
     return notice(e.message);
+  }
+  const editable = !["Sketch Text", "Display/Delete Relations"].includes(cmd);
+  let updateSelection;
+  const initial = sketchSel.slice();
+  if (editable) {
+    const setSelection = (ids) => {
+      sketchSel = ids;
+      if (ids.length) panel = editPanel(cmd, source, ids, activeUnit());
+      propForm.oninput();
+    };
+    let implicitAll = !sketchSel.length;
+    const toggle = (id) => {
+      implicitAll = false;
+      setSelection(sketchSel.includes(id)
+        ? sketchSel.filter(k => k !== id)
+        : [...sketchSel, id]);
+    };
+    sketchEditPick = (p, tolerance) => {
+      const hit = hitTestSketchEntity(source, p, tolerance);
+      if (hit) toggle(hit.entity.id);
+    };
+    const picker = {
+      title: "Entities", allLabel: "All entities",
+      entries: () => implicitAll ? [{ label: "All sketch entities" }] :
+        source.entities.filter(e => sketchSel.includes(e.id)).map(e => ({
+          id: e.id, label: e.kind[0].toUpperCase() + e.kind.slice(1) + " " + e.id,
+        })),
+      remove: e => e.id ? toggle(e.id) : picker.clear(),
+      clear() { implicitAll = false; setSelection([]); },
+      all() { implicitAll = true; setSelection(source.entities.map(e => e.id)); },
+    };
+    let list;
+    updateSelection = () => {
+      list ??= selectionBox(propForm, picker, () => {});
+      if (!list()) throw Error("Select entities in the sketch.");
+    };
   }
   const apply = (v) => {
     const result = panel.plan(v);
@@ -2881,16 +2974,20 @@ function sketchEdit(cmd, corner) {
   };
   openPropertyManager(
     cmd,
-    [{ title: "Parameters", fields: panel.fields }],
+    [
+      ...(editable ? [{ title: "Entities", fields: {} }] : []),
+      { title: "Parameters", fields: panel.fields },
+    ],
     apply,
     {
       icon: cmd,
-      info: panel.info,
+      info: editable ? "Click original sketch entities to add or remove them." : panel.info,
       status: true,
       onPreview(v) {
         const msg = propForm.querySelector(".work-status"),
           ok = propForm.querySelector(".pm-ok");
         try {
+          updateSelection?.();
           if (!propForm.checkValidity()) throw Error("Check input values.");
           dimPreviewSketch = panel.plan(v);
           msg.textContent =
@@ -2908,6 +3005,8 @@ function sketchEdit(cmd, corner) {
         draw();
       },
       onCleanup() {
+        sketchEditPick = null;
+        sketchSel = initial;
         dimPreviewSketch = null;
         draw();
       },
@@ -3009,7 +3108,13 @@ function drawEntity(p) {
 
 let powerTrimActive = false, ignoreDimensionClick = false;
 
+const pickRadius = (e) => e.pointerType === "touch" ? 15 : 8;
+draft.onpointerleave = () => cornerPicker?.move(null);
 draft.onpointerdown = (e) => {
+  if (sketchEditPick && e.button === 0)
+    return sketchEditPick(sketchCursor(e), pickRadius(e) / scale);
+  if (cornerPicker && e.button === 0)
+    return cornerPicker.select(sketchCursor(e), pickRadius(e) / scale);
   if (propOpen) return;
   ignoreDimensionClick = false;
   dismissSize();
@@ -3077,6 +3182,8 @@ draft.onpointerdown = (e) => {
 };
 
 draft.onpointermove = (e) => {
+  if (cornerPicker) return cornerPicker.move(sketchCursor(e), pickRadius(e) / scale);
+  if (sketchEditPick) return;
   if (!sizeBox.hidden || !modifyDimEl.hidden) return;
   if (dimDrag) {
     if (Math.hypot(e.clientX - dimDrag.x, e.clientY - dimDrag.y) > 3 || dimDrag.point) {
@@ -3207,26 +3314,6 @@ draft.onclick = (e) => {
   )
     return;
   if (sketchTools[tool]) return drawEntity(p);
-  if (tool === "Sketch Fillet" || tool === "Sketch Chamfer") {
-    const sk = activeSketch();
-    const e = sk && hitTestSketchEntity(sk, p, 10 / scale)?.entity;
-    if (e?.kind === "rect") {
-      const corners = trace(e).slice(0, 4);
-      const index = corners.reduce(
-        (a, q, i) => (dist(q, p) < dist(corners[a], p) ? i : a),
-        0,
-      );
-      sketchSel = [e.id];
-      return sketchEdit(tool, { rect: e, index });
-    }
-    if (e?.kind === "line") {
-      if (!sketchSel.includes(e.id)) sketchSel.push(e.id);
-      if (sketchSel.length === 2) return sketchEdit(tool, {});
-      draw(p);
-      return notice("Select the adjoining line.");
-    }
-    return notice("Pick a rectangle corner or two adjoining lines.");
-  }
   if (tool === "Smart Dimension") return dimensionClick(p, e);
 
   // Polygon (multi-click until clicking first point or Enter)
@@ -3618,7 +3705,7 @@ function editSection() {
   ui();
 }
 
-function pick(e) {
+function pick(e, objects = model.children) {
   const r = canvas.getBoundingClientRect(),
     ray = new T.Raycaster();
   ray.params.Line.threshold = 4 / camera.zoom;
@@ -3630,7 +3717,7 @@ function pick(e) {
     camera,
   );
   const hit = ray
-    .intersectObjects(model.children, false)
+    .intersectObjects(objects, false)
     .find(sectionLayer.visibleAt);
   if (hit && sectionLayer.capBefore(ray, hit.distance)) return {ray};
   if (hit) hit.rayDirection = ray.ray.direction;
@@ -3865,6 +3952,11 @@ canvas.onpointermove = (e) => {
     });
     return;
   }
+  if (solidSelection && !e.buttons) {
+    cancelAnimationFrame(hoverRequest);
+    hoverRequest = requestAnimationFrame(() => solidSelection?.move(e, pickRadius(e)));
+    return;
+  }
   if (e.buttons || propOpen || !startupPicker.hidden) return;
   cancelAnimationFrame(hoverRequest);
   hoverRequest = requestAnimationFrame(() => {
@@ -3872,6 +3964,7 @@ canvas.onpointermove = (e) => {
   });
 };
 canvas.onpointerleave = () => {
+  solidSelection?.move(null);
   cancelAnimationFrame(hoverRequest);
   if (hoverMark) {
     clearHover();
@@ -3918,6 +4011,13 @@ canvas.onpointerup = (e) => {
     if (face) sectionEditor.setFace(face.matrix);
     else notice("Select a flat face or choose a plane in the Section View panel.");
     return;
+  }
+  if (solidSelection && downPos) {
+    const [x, y] = downPos;
+    downPos = null;
+    if (Math.hypot(e.clientX - x, e.clientY - y) > 4) return;
+    cancelAnimationFrame(hoverRequest);
+    return solidSelection.select(e, pickRadius(e));
   }
   if (pickSheetEdge && downPos) {
     const [x, y] = downPos;
@@ -4938,7 +5038,7 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
   const canMerge = !editing && !cut && targets.length > 0;
   const frame = profileFrame(f);
   const z = new T.Vector3().setFromMatrixColumn(frame, 2);
-  const base = geometry({ ...f, ops: [], depth: 0, faceOffset: 0 });
+  const base = geometry({ ...f, ops: [], edgeBlends: [], shell: 0, depth: 0, faceOffset: 0 });
   const center = new T.Box3()
     .setFromBufferAttribute(base.attributes.position)
     .getCenter(new T.Vector3());
@@ -5127,7 +5227,14 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
               : "Through All · Click the arrow to reverse."
             : "Drag the arrow to set depth. Click it to reverse.";
         if (valid) {
-          const g = geometry({ ...f, ...params, ops: [] });
+          let g;
+          try {
+            g = geometry({ ...f, ...params, ops: [] });
+          } catch (error) {
+            propForm.querySelector(".pm-ok").disabled = true;
+            propForm.querySelector(".pm-info").textContent = error.message;
+            return render();
+          }
           const mesh = new T.Mesh(g, previewMat);
           mesh.renderOrder = 3;
           const lines = new T.LineSegments(new T.EdgesGeometry(g, 20), edgeMat);
@@ -5323,6 +5430,7 @@ function act(n) {
     endSketch();
     return;
   }
+  if (n === "Select" && propOpen) return closePropertyManager();
   if (n === "Select" && inSketchMode) {
     closeModifyDim();
     tool = "";
@@ -5375,6 +5483,17 @@ function act(n) {
     return;
   }
 
+  let editBlend;
+  if (n.startsWith("blend:")) {
+    if (propOpen || inSketchMode) return notice("Finish or cancel the current command first.");
+    const [, idx, k] = n.split(":");
+    if (!model.children.some(o => o.userData.id === +idx))
+      return notice("Show the body before editing the feature.");
+    sel = +idx;
+    editBlend = +k;
+    n = item().edgeBlends[editBlend].round ? "Fillet" : "Chamfer";
+    clearFace();
+  }
   if (/^(flange|flat):/.test(n) && !propOpen && !inSketchMode) {
     const [kind, i, k] = n.split(":");
     sel = +i;
@@ -5612,6 +5731,8 @@ function act(n) {
   }
 
   // Sketching & Parametric Detailing tools (stay inside persistent Edit Sketch Mode!)
+  if (inSketchMode && (n === "Fillet" || n === "Chamfer")) n = "Sketch " + n;
+  if (n === "Sketch Fillet" || n === "Sketch Chamfer") return startSketchCorners(n);
   const SKETCH_TOOLS = [
     "Line",
     "Centerline",
@@ -5624,9 +5745,7 @@ function act(n) {
     ...Object.keys(sketchTools),
     "Extend Entities",
     "Split Entities",
-    "Sketch Chamfer",
     "Trim Entities",
-    "Sketch Fillet",
   ];
   if (SKETCH_TOOLS.includes(n) || (n === "Smart Dimension" && inSketchMode)) {
     if (propOpen) closePropertyManager();
@@ -5636,14 +5755,6 @@ function act(n) {
       const existing = sel >= 0 && line(doc.items[sel]) ? sel : -1;
       enterSketchMode(existing, n);
     } else {
-      if (
-        ["Sketch Fillet", "Sketch Chamfer"].includes(n) &&
-        sketchSel.length === 2 &&
-        activeSketch()?.entities.filter(
-          (e) => sketchSel.includes(e.id) && e.kind === "line",
-        ).length === 2
-      )
-        return sketchEdit(n, {});
       sketchSel = [];
       tool = tool === n ? "" : n;
       if (tool === "Smart Dimension") {
@@ -5784,6 +5895,13 @@ function act(n) {
   }
 
   let f = item();
+  if ((!f || line(f)) && ["Shell", "Draft", "Dome"].includes(n)) {
+    const solids = model.children.filter(o => o.isMesh && !o.geometry.userData.surface);
+    if (solids.length === 1) {
+      sel = solids[0].userData.id;
+      f = item();
+    }
+  }
   if (
     isSurface(f) &&
     [
@@ -5801,7 +5919,30 @@ function act(n) {
   );
   const pattern =
     placement || ["Linear Pattern", "Circular Pattern", "Mirror"].includes(n);
-  const modifier = ["Fillet", "Chamfer", "Shell"].includes(n);
+  if (n === "Fillet" || n === "Chamfer") {
+    if (propOpen) return notice("Accept or cancel the current command first.");
+    if (exploded) return notice("Collapse the exploded view first.");
+    try {
+      const picker = solidPicker({
+        name: n, model, doc, selectedFace, sel, camera, pick, render, editBlend,
+        previewGroup, form: propForm,
+        commit(index, result) {
+          change(() => {
+            doc.items[index] = result;
+            expandedNodes.add("feat-" + index);
+            sel = index;
+          });
+        },
+      });
+      clearFace();
+      solidSelection = openBlendPanel(n, picker, propForm, activeUnit(), openPropertyManager,
+        () => { solidSelection = null; });
+    } catch (error) {
+      notice(error.message);
+    }
+    return;
+  }
+  const modifier = n === "Shell";
   if ((pattern || modifier) && (!f || line(f)))
     return notice("Select a solid body first.");
   if (
@@ -5841,6 +5982,25 @@ function act(n) {
         previewGroup,
         render,
         form: propForm,
+        setFacePicker(fn) {
+          clearHover();
+          solidSelection = fn && {
+            move(e) {
+              if (e) return hover(e);
+              clearHover();
+              render();
+            },
+            select(e) {
+              const { hit } = pick(e);
+              const support = supportFromHit(hit, facePatch(hit));
+              clearHover();
+              render();
+              if (!support || hit.object.userData.id !== index)
+                return notice("Select a flat face on the active solid.");
+              try { fn(support); } catch (error) { notice(error.message); }
+            },
+          };
+        },
         setEdgePicker: (fn) => {
           pickSheetEdge = fn;
         },
@@ -7513,6 +7673,11 @@ window.onkeydown = (e) => {
       if (tool !== shortcut) act(shortcut);
       return;
     }
+  }
+  if (propOpen && e.key === "Delete" && propForm.querySelector(".blend-list")) {
+    e.preventDefault();
+    propForm.querySelector(".blend-list button:last-child")?.click();
+    return;
   }
   if (e.key === "Delete" && inSketchMode && !sketchSel.length) return;
   if (

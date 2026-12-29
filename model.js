@@ -1,3 +1,4 @@
+import { applyBlend } from "./edgeBlends";
 import { blockBlend, cavityTool } from "./modifiers";
 import { formGeometry, revolveGeometry } from "./solidFeatures";
 import { wirePoints } from "./sketcher";
@@ -767,6 +768,13 @@ function shape(f) {
 
 export function geometry(f) {
   let g = shape(f);
+  // Blend in the source frame before placement. Replay later edge features at
+  // their original point in the boolean history so new cuts do not move picks.
+  const blend = (after, shelled = false) => {
+    for (const op of f.edgeBlends || [])
+      if (op.after === after && !!op.shelled === shelled) g = applyBlend(g, op);
+  };
+  blend(0);
   if (f.shell > 0 && f.opening != null) {
     const ev = new Evaluator();
     ev.useCDTClipping = true;
@@ -777,6 +785,7 @@ export function geometry(f) {
       SUBTRACTION,
     ).geometry;
   }
+  blend(0, true);
   if (f.type === "Surface" || f.command === "Parting Surfaces") g.userData.surface = true;
   if (f.faceOffset) g.translate(0, 0, f.faceOffset);
   if (f.support) {
@@ -812,10 +821,11 @@ export function geometry(f) {
   }
 
   if (f.ops?.length) {
-    for (const op of f.ops) {
+    for (const [index, op] of f.ops.entries()) {
       const a = new Brush(g),
         b = new Brush(geometry(op.item));
       g = ev.evaluate(a, b, op.cut ? SUBTRACTION : ADDITION).geometry;
+      blend(index + 1);
     }
   }
   if (f.flip != null) {

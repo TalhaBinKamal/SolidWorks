@@ -265,6 +265,7 @@ export function openWorkshop(cmd, ctx) {
       }
       if (
         !result.inspect &&
+        !panel.pickFace &&
         (first || outsideView()) &&
         !["End Cap", "Gusset", "Secondary Member"].includes(cmd)
       ) {
@@ -296,6 +297,7 @@ export function openWorkshop(cmd, ctx) {
       onPreview: preview,
       onCleanup: () => {
         ctx.setEdgePicker(null);
+        if (panel.pickFace) ctx.setFacePicker(null);
         reset();
         orbit.target.copy(old.target);
         camera.position.copy(old.position);
@@ -307,6 +309,17 @@ export function openWorkshop(cmd, ctx) {
       },
     },
   );
+  if (panel.pickFace) {
+    ctx.setFacePicker((support) => {
+      const fields = panel.pickFace(support);
+      for (const [key, value] of Object.entries(fields)) {
+        const el = form.elements.namedItem(key);
+        if (el.type === "checkbox") el.checked = value;
+        else el.value = value;
+      }
+      form.oninput();
+    });
+  }
   if (panel.onSelect?.edge) {
     const inverse = profileFrame(item).multiply(sheetFrame(item)).invert();
     ctx.setEdgePicker((world) => {

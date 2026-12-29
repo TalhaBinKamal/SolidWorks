@@ -28,6 +28,7 @@ export function modelEdges(g) {
   const p = g.attributes.position,
     index = g.index;
   const ends = g.userData.faceEnds;
+  const blends = g.userData.blendFaces;
   const legacy = g.userData.legacyParasolid && legacyFaces(index, p.count);
   const vertex = (i) => (index ? index.getX(i) : i);
   const weld = new Map(),
@@ -49,6 +50,7 @@ export function modelEdges(g) {
   for (let i = 0; i < (index?.count ?? p.count); i += 3) {
     if (ends && i / 3 === ends[face]) face++;
     if (legacy) face = legacy(vertex(i));
+    if (blends) face = blends[i / 3] || 0;
     const tri = [ids[vertex(i)], ids[vertex(i + 1)], ids[vertex(i + 2)]];
     const origin = u.fromBufferAttribute(p, tri[0]);
     const normal = new T.Vector3()
@@ -75,7 +77,7 @@ export function modelEdges(g) {
         g.type === "ExtrudeGeometry" &&
         dot < 0.999999 &&
         Math.max(area, other.area) > 5 * Math.min(area, other.area);
-      if (ends || legacy ? face !== other.face : dot < crease || tangent)
+      if (ends || legacy ? face !== other.face : face !== other.face || dot < crease || tangent)
         lines.push(a, b);
       else if (dot < 1 - 1e-9)
         candidates.push(

@@ -190,6 +190,7 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
     requirePart(
       item?.type === "Block" &&
         !item.fillet &&
+        !item.edgeBlends?.length &&
         !item.chamfer &&
         !item.ops?.length &&
         !item.shell,

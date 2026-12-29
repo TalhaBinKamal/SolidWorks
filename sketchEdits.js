@@ -6,7 +6,7 @@ import {
   mirrorSketchEntities,
   offsetSketchEntity,
 } from "./sketcher";
-import { cornerPieces, transformEntity, trace, distance } from "./sketchCurves";
+import { transformEntity, distance } from "./sketchCurves";
 
 export const edits = [
   "Move Entities",
@@ -67,7 +67,7 @@ function outlines(v) {
   return shapes;
 }
 
-export function editPanel(cmd, sk, ids, unit, corner) {
+export function editPanel(cmd, sk, ids, unit) {
   const factor = unit.factor;
   const fields = {},
     lengths = [];
@@ -134,12 +134,6 @@ export function editPanel(cmd, sk, ids, unit, corner) {
     dim("distance", "Distance", 8, 0.001);
     fields.reverse = flag("Reverse direction");
     fields.bi = flag("Bi-directional");
-  } else if (corner) {
-    const round = cmd === "Sketch Fillet";
-    dim("size", round ? "Radius" : "Distance", round ? 6 : 3, 0.001);
-    info =
-      "Corner edits replace trimmed edges and remove their attached dimensions and relations.";
-    if (corner.rect) fields.all = flag("All corners");
   } else if (rotate || scale || circular) {
     dim("cx", "Center X", 0);
     dim("cy", "Center Y", 0);
@@ -198,44 +192,6 @@ export function editPanel(cmd, sk, ids, unit, corner) {
             "Select lines, rectangles, slots, circles or arcs and check the offset.",
           );
       }
-    } else if (corner) {
-      const round = cmd === "Sketch Fillet";
-      if (corner.rect) {
-        const e = corner.rect;
-        if (
-          v.size * 2 >=
-          Math.min(Math.abs(e.x2 - e.x1), Math.abs(e.y2 - e.y1))
-        )
-          throw Error("Reduce the corner size.");
-        if (round && v.all) {
-          copy.entities.find((x) => x.id === e.id).fillets = Array(4).fill(
-            v.size,
-          );
-        } else {
-          const pts = trace(e).slice(0, 4);
-          const path = pts.flatMap((p, i) => {
-            if (!v.all && i !== corner.index) return [p];
-            const a = new T.Vector2(...p);
-            const step = (q) => new T.Vector2(...q).sub(a).setLength(v.size);
-            const u = step(pts[(i + 3) % 4]),
-              w = step(pts[(i + 1) % 4]);
-            const start = a.clone().add(u),
-              end = a.clone().add(w);
-            if (!round) return [start.toArray(), end.toArray()];
-            const center = start.clone().add(w);
-            return Array.from({ length: 25 }, (_, k) =>
-              start
-                .clone()
-                .rotateAround(
-                  center,
-                  (Math.sign(w.cross(u)) * k * Math.PI) / 48,
-                )
-                .toArray(),
-            );
-          });
-          replaceEdges(copy, [e.id], [{ kind: "polygon", points: path }]);
-        }
-      } else replaceEdges(copy, ids, cornerPieces(targets, v.size, round));
     } else {
       const nx = v.count || 1,
         ny = v.rows || 1;

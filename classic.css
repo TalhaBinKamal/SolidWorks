@@ -2242,3 +2242,39 @@ dialog#modal.wide-modal {
     height: 86px;
   }
 }
+
+/* Fillet and chamfer selection boxes in the PropertyManager */
+.blend-list {
+  min-height: 55px;
+  max-height: 134px;
+  overflow-y: auto;
+  padding: 2px;
+  border: 1px solid #7499bc;
+  border-left: 4px solid #4193dc;
+  background: #e9f4ff;
+}
+.blend-list button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border: 0;
+  padding: 4px 6px;
+  width: 100%;
+  color: #103451;
+  font-size: 11px;
+  text-align: left;
+  background: #c5e2ff;
+  margin-bottom: 1px;
+}
+.blend-list button::after { content: "×"; font-size: 15px; color: #a72717; }
+.blend-list button:hover { background: #a9d3ff; }
+.blend-actions { display: flex; gap: 5px; }
+.blend-actions button {
+  background: linear-gradient(#fff, #dce3eb);
+  border: 1px solid #91a4bb;
+  border-radius: 2px;
+  padding: 4px;
+  flex: auto;
+  font-size: 11px;
+}
+.blend-actions button:hover:enabled { border-color: #2381c7; background: #def0ff; }

@@ -34,6 +34,7 @@ function buildTopology(g) {
     const verts = tri.map((j) => corners[j]);
     const normal = T.Triangle.getNormal(...verts, new V());
     const face = { verts, normal, edges: [], patch: null };
+    if (g.userData.blendFaces) face.blend = g.userData.blendFaces[i / 3] || 0;
     if (source) {
       face.source = source;
       source.push(face);
@@ -59,11 +60,22 @@ function buildTopology(g) {
   return triangles;
 }
 
+export function meshTriangles(g) {
+  // A blend can validate its closed shell before the part is positioned.
+  // A later placement must pick against the transformed vertices.
+  const version = g.attributes.position.version;
+  let cached = topology.get(g);
+  if (!cached || cached.version !== version) {
+    cached = { version, triangles: buildTopology(g) };
+    topology.set(g, cached);
+  }
+  return cached.triangles;
+}
+
 export function facePatch(hit) {
   if (!hit?.object.isMesh) return null;
   const g = hit.object.geometry;
-  if (!topology.has(g)) topology.set(g, buildTopology(g));
-  const seed = topology.get(g)[hit.faceIndex];
+  const seed = meshTriangles(g)[hit.faceIndex];
   if (!seed) return null;
   if (seed.patch) return seed.patch;
   if (!seed.source) return meshPatch(seed);
@@ -87,6 +99,7 @@ export function facePatch(hit) {
 }
 
 function adjacent(t, n) {
+  if (t.blend !== n.blend) return false;
   if (!t.indices) return true;
   return t.indices.filter((id) => n.indices.includes(id)).length >= 2;
 }

@@ -54,6 +54,124 @@ try {
   });
   const path = sketch(segment([-50, 0], [50, 0]));
   const profile = sketch({ kind: "rect", x1: -10, y1: -5, x2: 10, y2: 5 });
+  const { blendTargets, applyBlend } =
+    await server.ssrLoadModule("/edgeBlends.js");
+  const { meshTriangles, facePatch } = await server.ssrLoadModule("/faces.js");
+  const { sketchCorners, applyCorners } =
+    await server.ssrLoadModule("/sketchCorners.js");
+  const closedMesh = (g) => {
+    const tris = meshTriangles(g);
+    assert.ok(tris.length);
+    assert.ok(tris.every((t) => t.edges.every((e) => e.faces.length === 2)));
+    return massProperties([new T.Mesh(g)]).volumeMm3;
+  };
+  const blockEdges = blendTargets(geometry(box)).targets;
+  assert.equal(blockEdges.length, 12);
+  const side = blockEdges.filter((e) => e.a.x === 40 && e.b.x === 40);
+  assert.equal(side.length, 4);
+  const blend = {
+    edges: side.map((e) => e.id),
+    round: true,
+    size: 5,
+    after: 0,
+  };
+  const treated = { ...box, edgeBlends: [blend] };
+  const originalVolume = volume(box);
+  const after = closedMesh(geometry(treated));
+  assert.ok(after < originalVolume && after > originalVolume * 0.99);
+  near(volume({ ...treated, rx: 37, rz: 7, x: 81 }), after, 0.05);
+  assert.throws(
+    () => geometry({ ...box, edgeBlends: [{ ...blend, size: 21 }] }),
+    /Reduce/,
+  );
+  const single = { ...blend, edges: [side[0].id] };
+  const singleMesh = geometry({ ...box, edgeBlends: [single] });
+  const tris = meshTriangles(singleMesh);
+  const flat = tris.findIndex((t) => t.normal.x === 1);
+  const patch = facePatch({ object: new T.Mesh(singleMesh), faceIndex: flat });
+  assert.equal(patch.curved, false);
+  assert.ok(patch.area < box.depth * box.height);
+  near(
+    closedMesh(singleMesh),
+    originalVolume -
+      side[0].a.distanceTo(side[0].b) * 25 * (1 - 8 * Math.sin(Math.PI / 32)),
+    0.01,
+  );
+
+  const prism = { ...profile, depth: 15 };
+  const sides = blendTargets(geometry(prism)).targets;
+  const vertical = sides.filter((e) => Math.abs(e.a.z - e.b.z) === 15);
+  assert.equal(vertical.length, 4);
+  const chamfered = applyBlend(geometry(prism), {
+    edges: vertical.slice(0, 2).map((e) => e.id),
+    round: false,
+    size: 2,
+  });
+  near(closedMesh(chamfered), volume(prism) - 2 * 2 * 15);
+  const cylinder = { type: "Cylinder", radius: 12, height: 20 };
+  const tube = {
+    ...sketch(
+      { kind: "circle", cx: 0, cy: 0, r: 12 },
+      { kind: "circle", cx: 0, cy: 0, r: 6 },
+    ),
+    depth: 20,
+  };
+  for (const item of [cylinder, tube]) {
+    const g = geometry(item);
+    const rims = blendTargets(g).targets;
+    assert.equal(rims.length, item === tube ? 4 : 2);
+    assert.ok(rims.every((e) => e.ring));
+    const rim = rims.find((e) => e.ring.radius < (item === tube ? 7 : 13));
+    const output = applyBlend(g, { edges: [rim.id], round: true, size: 2 });
+    assert.ok(closedMesh(output) < volume(item));
+    assert.equal(blendTargets(output).targets.length, rims.length - 1);
+  }
+  const corners = sketchCorners(profile);
+  assert.equal(corners.corners.length, 4);
+  const rounded = applyCorners(
+    profile,
+    corners.edges,
+    corners.corners,
+    2,
+    true,
+  ).copy;
+  assert.equal(rounded.entities.filter((e) => e.kind === "arc").length, 4);
+  assert.equal(extractSketchShapes(rounded).length, 1);
+  assert.throws(
+    () => applyCorners(profile, corners.edges, corners.corners, 6, true),
+    /overlap/,
+  );
+  assert.equal(profile.entities.length, 1);
+  const polygon = sketch({
+    kind: "polygon",
+    points: [
+      [0, 0],
+      [30, 0],
+      [30, 50],
+      [0, 50],
+    ],
+  });
+  const polyCorners = sketchCorners(polygon);
+  const poly = applyCorners(
+    polygon,
+    polyCorners.edges,
+    polyCorners.corners.slice(0, 2),
+    2,
+    false,
+  ).copy;
+  near(volume({ ...poly, depth: 1 }), 1496);
+  const pair = sketch(segment([0, 0], [0, 30]), segment([0, 0], [20, 0]));
+  const pairCorners = sketchCorners(pair);
+  assert.equal(
+    applyCorners(
+      pair,
+      pairCorners.edges,
+      pairCorners.corners,
+      3,
+      true,
+    ).copy.entities.at(-1).kind,
+    "arc",
+  );
   const end = { ...profile, planeOffset: 50 };
   const { patternPanel, modifierPanel, placementPanel } =
     await server.ssrLoadModule("/modifiers.js");
@@ -311,6 +429,153 @@ try {
         box.y + box.height / 2 - 4 * y,
       );
   };
+  const rows = () => p.locator("#prop-form .blend-list button").count();
+  const cancel = () => p.click("#prop-form .pm-cancel");
+  const disabled = () => p.isDisabled("#prop-form .pm-ok");
+  const front = async (width, height) => {
+    await p.keyboard.press("Control+1");
+    const box = await p.locator("#gl").boundingBox();
+    const factor = 0.68 * Math.min(box.width / width, box.height / height);
+    return (x, y) =>
+      p.mouse.click(
+        box.x + box.width / 2 + factor * x,
+        box.y + box.height / 2 - factor * y,
+      );
+  };
+  await click("Sketch");
+  await click("Rectangle");
+  await draw([-40, -25], [40, 25]);
+  const before = await state();
+  await click("Sketch Fillet");
+  assert.ok(await disabled());
+  await draw([-40, 25], [40, 0]);
+  assert.ok(await disabled());
+  await draw([0, 25]);
+  assert.equal(await rows(), 2);
+  await p.fill("#prop-form [name=radius]", "42");
+  assert.ok(await disabled());
+  await p.fill("#prop-form [name=radius]", "10");
+  assert.equal(await p.locator(".corner-preview polyline").count(), 2);
+  await p.keyboard.press("Escape");
+  assert.deepEqual(await state(), before);
+  await more("Sketch Fillet", "Sketch Chamfer");
+  await draw([-40, -25], [-40, 25]);
+  assert.equal(await rows(), 2);
+  await p.click(".blend-list button:first-child");
+  await ok();
+  assert.equal((await state())[0].entities.length, 5);
+  await click("Undo");
+  await click("Sketch Fillet");
+  await p.click(".blend-all");
+  assert.equal(await rows(), 4);
+  await p.click(".blend-clear");
+  await draw([-40, 25], [40, 25]);
+  await ok();
+  assert.equal(
+    (await state())[0].entities.filter((e) => e.kind === "arc").length,
+    2,
+  );
+  await click("Move Entities");
+  await p.click(".blend-clear");
+  await draw([0, -25], [40, 0]);
+  assert.equal(await rows(), 2);
+  await p.keyboard.press("Delete");
+  assert.equal(await rows(), 1);
+  await cancel();
+  await click("Extruded Boss/Base");
+  await ok();
+  const prismPick = await front(80, 50);
+  await click("Fillet");
+  await prismPick(0, -25);
+  assert.equal(await rows(), 1);
+  await ok();
+  assert.equal((await state())[0].edgeBlends[0].edges.length, 1);
+  await click("blend:0:0");
+  assert.equal(await rows(), 1);
+  await prismPick(40, 0);
+  assert.equal(await rows(), 2);
+  await p.fill("#prop-form [name=radius]", "3");
+  await ok();
+  const editedBlend = (await state())[0].edgeBlends;
+  assert.equal(editedBlend.length, 1);
+  assert.equal(editedBlend[0].edges.length, 2);
+  assert.equal(editedBlend[0].size, 3);
+  await click("blend:0:0");
+  await p.click(".blend-clear");
+  await cancel();
+  assert.deepEqual((await state())[0].edgeBlends, editedBlend);
+  await click("Edit Feature");
+  await p.fill("#prop-form [name=depth]", "1");
+  assert.ok(await disabled());
+  await p.fill("#prop-form [name=depth]", "35");
+  await ok();
+  assert.equal((await state())[0].depth, 35);
+  assert.deepEqual((await state())[0].edgeBlends, editedBlend);
+  await blank();
+  await click("Block");
+  await ok();
+  const pick = await front(60, 40);
+  const plain = await state();
+  await click("Fillet");
+  const view = await p.locator("#gl").boundingBox();
+  const x = view.x + view.width / 2,
+    y = view.y + view.height / 2;
+  await p.mouse.move(x, y);
+  await p.mouse.down();
+  await p.mouse.move(x + 70, y + 20, { steps: 5 });
+  await p.mouse.up();
+  assert.equal(await rows(), 0);
+  await front(60, 40);
+  assert.ok(await disabled());
+  await pick(0, 20);
+  await pick(30, 0);
+  assert.equal(await rows(), 2);
+  await pick(30, 0);
+  assert.equal(await rows(), 1);
+  await p.click(".blend-clear");
+  await pick(0, 0);
+  assert.equal(await rows(), 4);
+  await p.fill("#prop-form [name=radius]", "25");
+  assert.ok(await disabled());
+  await cancel();
+  assert.deepEqual(await state(), plain);
+  await pick(0, 19.8);
+  await more("Fillet", "Chamfer");
+  assert.equal(await rows(), 1);
+  await p.fill("#prop-form [name=radius]", "4");
+  await ok();
+  const operation = (await state())[0].edgeBlends[0];
+  assert.equal(operation.size, 4);
+  assert.equal(operation.round, false);
+  await click("Undo");
+  assert.deepEqual(await state(), plain);
+  await front(60, 40);
+  await click("Shell");
+  await pick(0, 0);
+  assert.equal(await p.inputValue("#prop-form [name=opening]"), "5");
+  await cancel();
+  await click("Draft");
+  await pick(0, 0);
+  assert.equal(await p.inputValue("#prop-form [name=axis]"), "2");
+  assert.ok(await p.isChecked("#prop-form [name=reverse]"));
+  await cancel();
+  await click("Dome");
+  await pick(0, 0);
+  assert.equal(await disabled(), false);
+  await cancel();
+  await blank();
+  await click("Cylinder");
+  await ok();
+  const cylPick = await front(40, 45);
+  await click("Fillet");
+  await cylPick(0, 22.5);
+  assert.equal(await rows(), 1);
+  await ok();
+  assert.equal((await state())[0].edgeBlends[0].edges.length, 1);
+  await blank();
+  console.log(
+    "Direct sketch, edge, rim and face picking, previews, invalid selections, cancel and undo passed.",
+  );
   await click("Sketch");
   await click("Ellipse");
   await draw([0, 0], [25, 0], [0, 15]);

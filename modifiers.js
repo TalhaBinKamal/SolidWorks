@@ -198,6 +198,7 @@ export function modifierPanel(cmd, f, face) {
   const half = extents(f).map((x) => x / 2);
   const sketch = f.type === "Sketch" && f.depth && !f.revolve;
   const fields = {};
+  let pickFace;
   if (cmd === "Shell") {
     requireValid(
       block || cyl || sketch || f.type === "Sphere",
@@ -208,18 +209,23 @@ export function modifierPanel(cmd, f, face) {
       : cyl || sketch
         ? ["Closed", "End", "Start"]
         : ["Closed"];
-    let opening = f.opening ?? (block ? 3 : options.length > 1 ? 1 : 0);
-    if (point && face.support) {
-      const normal = new V()
-        .setFromMatrixColumn(new T.Matrix4().fromArray(face.support.matrix), 2)
-        .transformDirection(profileFrame(f).invert());
-      if (block) {
-        const axis = normal.toArray().findIndex((x) => Math.abs(x) > 0.999);
-        if (axis >= 0)
-          opening = axis * 2 + (normal.getComponent(axis) > 0 ? 1 : 2);
-      } else if (cyl || sketch)
-        opening = (cyl ? normal.y : normal.z) > 0 ? 1 : 2;
-    }
+    const fromFace = (support) => {
+      if (!support) return;
+      const normal = new V().fromArray(support.matrix, 8);
+      if (f.flip != null) normal.setComponent(f.flip, -normal.getComponent(f.flip));
+      normal.transformDirection(profileFrame(f).invert());
+      const axis = normal.toArray().findIndex((x) => Math.abs(x) > 0.999);
+      if (block && axis >= 0)
+        return axis * 2 + (normal.getComponent(axis) > 0 ? 1 : 2);
+      if ((cyl && axis === 1) || (sketch && axis === 2))
+        return normal.getComponent(axis) > 0 ? 1 : 2;
+    };
+    const opening = fromFace(face?.support) ?? f.opening ?? (block ? 3 : options.length > 1 ? 1 : 0);
+    if (options.length > 1) pickFace = (support) => {
+      const value = fromFace(support);
+      requireValid(value, block ? "Choose a flat block face." : "Choose an end face of the extrusion.");
+      return { opening: value };
+    };
     fields.thickness = len("Wall thickness", f.shell || 3, 0);
     fields.opening = select("Remove face", options, opening);
   } else {
@@ -257,9 +263,12 @@ export function modifierPanel(cmd, f, face) {
     }
   }
   return {
+    pickFace,
     info:
       cmd === "Shell"
-        ? "Choose the opening, or Closed to retain every face. Zero thickness removes Shell."
+        ? pickFace
+          ? "Click a face to remove, or choose Closed to retain every face. Zero thickness removes Shell."
+          : "Use a wall thickness below the sphere radius. Zero removes Shell."
         : block
           ? "Pick a face near an edge before starting, or choose an edge from the list. Zero removes the treatment."
           : "Treat the end perimeters of this solid. Zero removes the treatment.",

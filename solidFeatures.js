@@ -526,6 +526,7 @@ export function formPanel(command, { items, item, edit, face }) {
             f.type === "Cylinder" &&
             f.flip == null &&
             !f.fillet &&
+            !f.edgeBlends?.length &&
             !f.chamfer &&
             !f.radiusTop,
         );
@@ -559,15 +560,28 @@ export function formPanel(command, { items, item, edit, face }) {
     const source = edit ? base.source : item;
     requireShape(edit || solids.includes(source), "Select a solid body first.");
     const other = edit ? [base.other] : solids.filter((s) => s !== source);
-    let info;
+    let info, pickFace;
     if (command === "Draft") {
       add("Neutral plane", {
         axis: axes,
         reverse: flag("reverse", "Neutral at high end"),
         angle: num("angle", "Draft (°)", 3, -80, 80),
       });
-      info =
-        "Tapers the entire body from one end of its bounding box. Negative angles widen it.";
+      if (!edit) {
+        pickFace = (support) => {
+          const n = support.matrix.slice(8, 11);
+          const axis = n.findIndex(x => Math.abs(x) > 0.99999);
+          requireShape(axis >= 0, "Pick a face normal to X, Y or Z.");
+          return { axis, reverse: n[axis] > 0 };
+        };
+        if (face?.support && face.support.matrix.slice(8, 11).some(x => Math.abs(x) > 0.99999)) {
+          const initial = pickFace(face.support);
+          axes.value = initial.axis;
+          groups[0].fields.reverse.value = initial.reverse;
+        }
+      }
+      info = edit ? "Tapers the entire body from one end of its bounding box." :
+        "Pick a principal face to set the neutral end. Negative angles widen the body.";
     } else if (command === "Split") {
       add("Trim plane", {
         axis: axes,
@@ -580,25 +594,27 @@ export function formPanel(command, { items, item, edit, face }) {
       add("Common region", { second: select("Second body", labels(other)) });
       info = "Keep only the volume shared by the two solids.";
     } else {
-      requireShape(
-        edit || face?.support?.loops?.length,
-        "Select a flat convex face for the dome.",
-      );
+      if (!edit) pickFace = (support) => {
+        face = { support };
+        return {};
+      };
       add("Dome parameters", {
         height: dim("height", "Height", 10),
         reverse: flag("reverse", "Reverse (recess)"),
       });
       info =
-        "Build an elliptical cap on the selected face or recess it into the body.";
+        "Select a convex planar face for a cap or recess.";
     }
     return {
       groups,
       info,
+      pickFace,
       plan(v) {
         const second = command === "Intersect" ? other[v.second] : undefined;
         const f = make(v, { source, other: second });
         if (command === "Dome") {
-          f.face = base.face || face.support;
+          f.face = base.face || face?.support;
+          requireShape(f.face?.loops?.length, "Select a flat convex face for the dome.");
           f.cut = v.reverse;
         }
         return {
