@@ -1,3 +1,4 @@
+import { partIcons } from "./partIcons";
 import { workshopIcons } from "./workshopIcons";
 // Authentic SolidWorks 2014-style full-color shaded SVG pictograms.
 // Uses classic pre-2016 SolidWorks palette: golden-amber bosses, steel-blue cuts/planes,
@@ -93,6 +94,7 @@ const BEACHBALL = `
 
 const ICONS = {
   ...workshopIcons,
+  ...partIcons,
   // Brand logo
   SWLogo: `
     <rect x="2" y="2" width="26" height="26" rx="2.5" fill="url(#sw-red)" stroke="#80110c" stroke-width="1.2"/>
@@ -674,6 +676,11 @@ const ICONS = {
   `,
 };
 
+for (const name of ["Swept", "Lofted"])
+  ICONS[name + " Cut"] = ICONS[name + " Boss/Base"].replaceAll(
+    /sw-gold(-top)?/g,
+    "sw-blue",
+  );
 export function swIcon(name, fallback) {
   const body = ICONS[name];
   if (body) {

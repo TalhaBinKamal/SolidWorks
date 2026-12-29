@@ -1,3 +1,11 @@
+import {
+  construct,
+  sketchTools,
+  trace,
+  transformEntity,
+  arc,
+} from "./sketchCurves";
+import { arcGeometry } from "./dimensions";
 import { arcPath, dimensionSvg, referenceSvg, driveDimension, measureDimension } from "./dimensions";
 import * as T from "three";
 
@@ -126,7 +134,9 @@ export function ensureSketchEntities(f) {
 export function syncLegacySketchFields(f) {
   const ents = f.entities || [];
   if (!ents.length) return;
-  const solid = ents.filter((e) => e.kind !== "centerline" && e.kind !== "point");
+  const solid = ents.filter(
+    (e) => !e.construction && e.kind !== "centerline" && e.kind !== "point",
+  );
   const first = solid[0] || ents[0];
   if (first.kind === "rect") {
     f.kind = first.centered ? "Center Rectangle" : "Rectangle";
@@ -155,6 +165,16 @@ export function syncLegacySketchFields(f) {
     f.kind = "Polygon";
     f.closed = true;
     f.points = first.points.map((p) => [p[0], p[1]]);
+    delete f.radius;
+  } else if (
+    first.kind === "ellipse" ||
+    first.kind === "arc" ||
+    first.kind === "spline"
+  ) {
+    const loops = extractClosedLoopsFromLines(ents);
+    f.kind = first.kind;
+    f.closed = first.kind === "ellipse" || !!first.closed || !!loops.length;
+    f.points = loops[0] || trace(first);
     delete f.radius;
   } else if (first.kind === "line" || first.kind === "centerline") {
     f.kind = first.kind === "centerline" ? "Centerline" : "Line";
@@ -223,7 +243,7 @@ export function solveSketch(sketch) {
         b.y2 = b.y1 + Math.sin(ang) * lb;
       } else if (rel.type === "Coincident") {
         if (rel.toOrigin) {
-          if (a.kind === "circle") {
+          if (a.kind === "circle" || a.kind === "point") {
             a.cx = 0;
             a.cy = 0;
           } else if (a.kind === "rect") {
@@ -248,8 +268,19 @@ export function solveSketch(sketch) {
           b.x1 = a.x2;
           b.y1 = a.y2;
         }
+      } else if (rel.type === "Midpoint" && b) {
+        b.cx = (a.x1 + a.x2) / 2;
+        b.cy = (a.y1 + a.y2) / 2;
       } else if (rel.type === "Tangent" && b) {
-        if (a.kind === "circle" && b.kind === "circle") {
+        if (a.kind === "line" && b.kind === "circle") {
+          const len = dist([a.x1, a.y1], [a.x2, a.y2]) || 1;
+          const nx = (a.y1 - a.y2) / len,
+            ny = (a.x2 - a.x1) / len;
+          const offset = (b.cx - a.x1) * nx + (b.cy - a.y1) * ny;
+          const move = (Math.sign(offset) || 1) * b.r - offset;
+          b.cx += nx * move;
+          b.cy += ny * move;
+        } else if (a.kind === "circle" && b.kind === "circle") {
           const ang = Math.atan2(b.cy - a.cy, b.cx - a.cx);
           b.cx = a.cx + Math.cos(ang) * (a.r + b.r);
           b.cy = a.cy + Math.sin(ang) * (a.r + b.r);
@@ -294,6 +325,13 @@ export function solveSketch(sketch) {
           ent.x2 = ent.x1 + Math.cos(ang) * val;
           ent.y2 = ent.y1 + Math.sin(ang) * val;
         }
+      } else if (d.kind === "ellipseRadius" && ent.kind === "ellipse") {
+        const [cx, cy] = ent.controls[0],
+          q = ent.controls[d.index];
+        const k = val / (dist(q, ent.controls[0]) || 1);
+        ent.controls[d.index] = [cx + (q[0] - cx) * k, cy + (q[1] - cy) * k];
+      } else if (d.kind === "slotWidth" && ent.kind === "slot") {
+        ent.r = val / 2;
       } else if (d.kind === "slotLength" && ent.kind === "slot") {
         const ang = Math.atan2(ent.y2 - ent.y1, ent.x2 - ent.x1);
         ent.x2 = ent.x1 + Math.cos(ang) * val;
@@ -385,7 +423,7 @@ export function solveSketch(sketch) {
       }
     }
     e._defined = defined;
-    if (!defined && e.kind !== "centerline" && e.kind !== "point") {
+    if (!defined && e.kind !== "centerline") {
       allDefined = false;
     }
   }
@@ -439,9 +477,18 @@ export function offsetSketchEntity(sketch, targetId, distance = 8, bidirectional
           y1: minY,
           x2: maxX,
           y2: maxY,
-          fillets: (src.fillets || [0, 0, 0, 0]).map((r) => Math.max(0, r + d)),
+          fillets: (src.fillets || [0, 0, 0, 0]).map((r) =>
+            r ? Math.max(0, r + d) : 0,
+          ),
         });
       }
+    } else if (src.kind === "arc") {
+      const g = arcGeometry(src);
+      if (g && g.r + d > 0)
+        sketch.entities.push({
+          id: nextEntId(sketch),
+          ...arc(g.a, g.r + d, g.start, g.delta),
+        });
     } else if (src.kind === "circle") {
       if (src.r + d > 0.5) {
         sketch.entities.push({
@@ -484,10 +531,10 @@ export function offsetSketchEntity(sketch, targetId, distance = 8, bidirectional
   return true;
 }
 
-export function mirrorSketchEntities(sketch, targetIds, axis = "Y") {
+export function mirrorSketchEntities(sketch, targetIds, axis = null) {
   ensureSketchEntities(sketch);
   // If a centerline exists, mirror across that centerline!
-  const cl = sketch.entities.find((e) => e.kind === "centerline");
+  const cl = !axis && sketch.entities.find((e) => e.kind === "centerline");
   const mirrorPt = ([x, y]) => {
     if (cl) {
       const dx = cl.x2 - cl.x1,
@@ -506,37 +553,10 @@ export function mirrorSketchEntities(sketch, targetIds, axis = "Y") {
     : sketch.entities.filter((e) => e.kind !== "centerline");
 
   for (const s of sources) {
-    if (s.kind === "circle") {
-      const [cx, cy] = mirrorPt([s.cx, s.cy]);
-      sketch.entities.push({ id: nextEntId(sketch), kind: "circle", cx, cy, r: s.r });
-    } else if (s.kind === "rect") {
-      const [a1, b1] = mirrorPt([s.x1, s.y1]);
-      const [a2, b2] = mirrorPt([s.x2, s.y2]);
-      sketch.entities.push({
-        id: nextEntId(sketch),
-        kind: "rect",
-        centered: s.centered,
-        x1: Math.min(a1, a2),
-        y1: Math.min(b1, b2),
-        x2: Math.max(a1, a2),
-        y2: Math.max(b1, b2),
-        fillets: [...(s.fillets || [0, 0, 0, 0])],
-      });
-    } else if (s.kind === "line") {
-      const [x1, y1] = mirrorPt([s.x1, s.y1]);
-      const [x2, y2] = mirrorPt([s.x2, s.y2]);
-      sketch.entities.push({ id: nextEntId(sketch), kind: "line", x1, y1, x2, y2 });
-    } else if (s.kind === "slot") {
-      const [x1, y1] = mirrorPt([s.x1, s.y1]);
-      const [x2, y2] = mirrorPt([s.x2, s.y2]);
-      sketch.entities.push({ id: nextEntId(sketch), kind: "slot", x1, y1, x2, y2, r: s.r });
-    } else if (s.kind === "polygon") {
-      sketch.entities.push({
-        id: nextEntId(sketch),
-        kind: "polygon",
-        points: s.points.map(mirrorPt),
-      });
-    }
+    sketch.entities.push({
+      ...transformEntity(s, mirrorPt),
+      id: nextEntId(sketch),
+    });
   }
   solveSketch(sketch);
   return sources.length > 0;
@@ -581,48 +601,45 @@ function slotToShape(e) {
   const dx = e.x2 - e.x1,
     dy = e.y2 - e.y1;
   const ang = Math.atan2(dy, dx);
-  const r = Math.max(e.r || 8, 1);
+  const r = Math.max(e.r || 8, 0.01);
   s.absarc(e.x1, e.y1, r, ang + Math.PI / 2, ang + (3 * Math.PI) / 2, false);
   s.absarc(e.x2, e.y2, r, ang - Math.PI / 2, ang + Math.PI / 2, false);
   s.closePath();
   return s;
 }
 
+export function wirePoints(e) {
+  if (e.kind === "rect" && e.fillets?.[0])
+    return rectToShape(e)
+      .getPoints(48)
+      .map((p) => [p.x, p.y]);
+  return trace(e);
+}
 function extractClosedLoopsFromLines(ents) {
   const segs = ents
-    .filter((e) => e.kind === "line")
-    .map((e) => ({ a: [e.x1, e.y1], b: [e.x2, e.y2], used: false }));
+    .filter(
+      (e) =>
+        !e.construction &&
+        !e.closed &&
+        ["line", "arc", "spline"].includes(e.kind),
+    )
+    .map(trace);
   const loops = [];
-  const near = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.8;
-
-  for (let i = 0; i < segs.length; i++) {
-    if (segs[i].used) continue;
-    segs[i].used = true;
-    const chain = [segs[i].a, segs[i].b];
-    let progressed = true;
-    while (progressed) {
-      progressed = false;
-      const tail = chain[chain.length - 1];
-      if (chain.length >= 3 && near(tail, chain[0])) {
-        chain.pop();
-        loops.push(chain);
+  const near = (a, b) => dist(a, b) < 1e-5;
+  while (segs.length) {
+    const chain = segs.shift().slice();
+    while (true) {
+      if (chain.length >= 4 && near(chain[0], chain.at(-1))) {
+        loops.push(chain.slice(0, -1));
         break;
       }
-      for (const s of segs) {
-        if (s.used) continue;
-        if (near(tail, s.a)) {
-          s.used = true;
-          chain.push(s.b);
-          progressed = true;
-          break;
-        }
-        if (near(tail, s.b)) {
-          s.used = true;
-          chain.push(s.a);
-          progressed = true;
-          break;
-        }
-      }
+      const idx = segs.findIndex(
+        (s) => near(chain.at(-1), s[0]) || near(chain.at(-1), s.at(-1)),
+      );
+      if (idx === -1) break;
+      const edge = segs.splice(idx, 1)[0];
+      if (!near(chain.at(-1), edge[0])) edge.reverse();
+      chain.push(...edge.slice(1));
     }
   }
   return loops;
@@ -655,6 +672,11 @@ export function extractSketchShapes(f) {
   ensureSketchEntities(f);
   const raw = [];
   for (const e of f.entities) {
+    if (e.construction) continue;
+    if (e.kind === "ellipse" || (e.kind === "spline" && e.closed)) {
+      raw.push(new T.Shape(trace(e).map((p) => new T.Vector2(...p))));
+      continue;
+    }
     if (e.kind === "rect") {
       raw.push(rectToShape(e));
     } else if (e.kind === "circle") {
@@ -690,8 +712,8 @@ export function extractSketchShapes(f) {
   for (let i = 1; i < items.length; i++) {
     const samplePt = items[i].pts[0];
     for (let j = i - 1; j >= 0; j--) {
-      if (items[j].isHole) continue;
       if (ptInPoly2(samplePt, items[j].pts)) {
+        if (items[j].isHole) break;
         const holePath = new T.Path();
         const pts = items[i].pts.slice();
         if (!T.ShapeUtils.isClockWise(pts)) pts.reverse();
@@ -711,6 +733,7 @@ export function extractThinFeatureShapes(f, thickness = 3) {
   const shapes = [];
   const half = Math.max(0.25, thickness / 2);
   for (const e of f.entities) {
+    if (e.construction) continue;
     if (e.kind === "line") {
       const dx = e.x2 - e.x1,
         dy = e.y2 - e.y1;
@@ -818,8 +841,11 @@ export function hitTestSketchEntity(sketch, pt, tol = 2.5) {
       for (let k = 0; k < pts.length - 1; k++) {
         if (distSeg(pt, pts[k], pts[k + 1]) <= tol) return { entity: e, part: "edge" };
       }
-    } else if (e.kind === "arc") {
-      if (dist(pt, [e.x1, e.y1]) <= tol || dist(pt, [e.x2, e.y2]) <= tol || dist(pt, [e.x3, e.y3]) <= tol)
+    } else if (e.kind === "point") {
+      if (dist(pt, [e.cx, e.cy]) <= tol) return { entity: e, part: "center" };
+    } else if (["arc", "ellipse", "spline"].includes(e.kind)) {
+      const pts = trace(e);
+      if (pts.some((q, k) => k && distSeg(pt, pts[k - 1], q) <= tol))
         return { entity: e, part: "edge" };
     }
   }
@@ -830,7 +856,22 @@ export function collectSketchSnaps(sketch) {
   const snaps = [{ pt: [0, 0], kind: "origin" }];
   if (!sketch?.entities) return snaps;
   for (const e of sketch.entities) {
-    if (e.kind === "line" || e.kind === "centerline") {
+    if (e.kind === "arc") {
+      const g = arcGeometry(e);
+      if (g) snaps.push({ pt: g.a, kind: "center" });
+      snaps.push(
+        { pt: [e.x1, e.y1], kind: "endpoint" },
+        { pt: [e.x2, e.y2], kind: "endpoint" },
+      );
+    } else if (e.kind === "point")
+      snaps.push({ pt: [e.cx, e.cy], kind: "endpoint" });
+    else if (e.controls) {
+      for (const p of e.controls) snaps.push({ pt: p, kind: "endpoint" });
+    } else if (
+      e.kind === "line" ||
+      e.kind === "centerline" ||
+      e.kind === "slot"
+    ) {
       snaps.push(
         { pt: [e.x1, e.y1], kind: "endpoint" },
         { pt: [e.x2, e.y2], kind: "endpoint" },
@@ -931,10 +972,31 @@ export function renderSketchSvg({
             : "#135ec4";
     const sw = isSel ? 2.8 : e.kind === "centerline" ? 1.5 : 2.1;
     const fill =
-      isOther || e.kind === "line" || e.kind === "centerline" || e.kind === "arc"
+      isOther ||
+      e.construction ||
+      (e.kind === "spline" && !e.closed) ||
+      e.kind === "line" ||
+      e.kind === "centerline" ||
+      e.kind === "arc"
         ? "none"
         : "rgba(96,158,230,0.14)";
 
+    if (e.kind === "point") {
+      const [x, y] = pt([e.cx, e.cy]);
+      return `<path d="M${x - 4} ${y - 4}l8 8m0 -8l-8 8" stroke="${color}" stroke-width="${sw}"/>`;
+    }
+    if (e.controls) {
+      const markers = e.controls
+        .map((q) => {
+          const [x, y] = pt(q);
+          return `<circle cx="${x}" cy="${y}" r="2.5" fill="${color}"/>`;
+        })
+        .join("");
+      return (
+        `<polyline fill="${fill}" stroke="${color}" stroke-width="${sw}" points="${trace(e).map(pt).join(" ")}"/>` +
+        markers
+      );
+    }
     if (e.kind === "rect") {
       const s = rectToShape(e);
       const pts = s.getPoints(16).map((p) => pt([p.x, p.y]));
@@ -1007,7 +1069,10 @@ export function renderSketchSvg({
   // Active sketch entities
   if (sketch) {
     ensureSketchEntities(sketch);
-    for (const e of sketch.entities) str += renderEntity(e, false);
+    for (const e of sketch.entities) {
+      const svg = renderEntity(e, false);
+      str += e.construction ? `<g stroke-dasharray="9 3 2 3">${svg}</g>` : svg;
+    }
 
     // Green Geometric Relation Badges
     if (showRelations) {
@@ -1021,6 +1086,7 @@ export function renderSketchSvg({
         Perpendicular: "⊥",
         Coincident: "●",
         Tangent: "T",
+        Midpoint: "M",
         Fix: "⚓",
       };
       for (const r of sketch.relations) {
@@ -1031,7 +1097,10 @@ export function renderSketchSvg({
           anchor = [0, 0];
         } else if (a.kind === "line" || a.kind === "centerline")
           anchor = midPt([a.x1, a.y1], [a.x2, a.y2]);
-        else if (a.kind === "circle") anchor = [a.cx + a.r * 0.72, a.cy + a.r * 0.72];
+        else if (a.kind === "point") anchor = [a.cx, a.cy];
+        else if (a.controls) anchor = a.controls[0];
+        else if (a.kind === "circle")
+          anchor = [a.cx + a.r * 0.72, a.cy + a.r * 0.72];
         else if (a.kind === "rect") anchor = [a.x1, a.y1];
         const [bx, by] = pt(anchor);
         str += relationBadge(bx + 14, by + 14, glyphMap[r.type] || "R", r.type);
@@ -1063,7 +1132,21 @@ export function renderSketchSvg({
     }
 
     let dimLabel = "";
-    if (tool === "Circle") {
+    if (sketchTools[tool]) {
+      const pts = [...points, cursor];
+      let entity;
+      try {
+        entity = construct(tool, pts, sketch);
+      } catch {
+        /* Incomplete preview */
+      }
+      if (entity) str += renderEntity(entity);
+      else
+        str += `<polyline points="${pts.map(pt).join(" ")}" fill="none" stroke="#1460bb" stroke-width="1.5"/>`;
+      dimLabel = sketchTools[tool][points.length] || sketchTools[tool][0];
+      if (entity?.kind === "slot")
+        dimLabel += " " + fmt(entity.r * 2) + " " + unitLen;
+    } else if (tool === "Circle") {
       const r = dist(a, cursor);
       const [sx, sy] = pt(a);
       str += `<circle cx="${sx}" cy="${sy}" r="${r * scale}" stroke="#1460bb" stroke-width="2" fill="rgba(96,158,230,0.16)"/>`;
@@ -1088,17 +1171,6 @@ export function renderSketchSvg({
       ].map(pt);
       str += `<polygon fill="rgba(96,158,230,0.16)" stroke="#1460bb" stroke-width="2" points="${pts.join(" ")}"/>`;
       dimLabel = `${fmt(dx * 2)} × ${fmt(dy * 2)} ${unitLen}`;
-    } else if (tool === "3 Point Arc" && points.length === 2) {
-      const e = {x1:a[0], y1:a[1], x2:last[0], y2:last[1], x3:cursor[0], y3:cursor[1]};
-      str += `<path d="${arcPath(e, pt, scale)}" fill="none" stroke="#1460bb" stroke-width="2"/>`;
-    } else if (tool === "Straight Slot") {
-      const [x1, y1] = pt(a),
-        [x2, y2] = pt(cursor);
-      const len = Math.hypot(x2 - x1, y2 - y1);
-      const ang = (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
-      const pr = 8 * scale;
-      str += `<g transform="translate(${x1} ${y1}) rotate(${ang})"><rect x="${-pr}" y="${-pr}" width="${len + pr * 2}" height="${pr * 2}" rx="${pr}" fill="rgba(96,158,230,0.16)" stroke="#1460bb" stroke-width="2"/></g>`;
-      dimLabel = `L ${fmt(dist(a, cursor))} ${unitLen}`;
     } else {
       const dash = tool === "Centerline" ? 'stroke-dasharray="9 3 2 3"' : "";
       const pts = [...points, cursor].map(pt);

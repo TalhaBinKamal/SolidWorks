@@ -2171,3 +2171,74 @@ dialog#modal.wide-modal {
 .cut-list td:nth-child(2), .cut-list th:nth-child(2) { text-align: left; }
 
 .pm-row[hidden], .pm-group-content[hidden] { display: none; }
+
+/* Part CommandManager columns and split buttons */
+#ribbon .cmd-column,
+#ribbon .split-command {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+}
+#ribbon .cmd-column {
+  flex-direction: column;
+  justify-content: center;
+  height: 63px;
+}
+#ribbon .cmd-column button {
+  flex: 1;
+  height: 21px;
+  min-width: 0;
+  padding: 0 4px;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+}
+#ribbon .cmd-column button .sw-ico {
+  width: 18px;
+  height: 18px;
+}
+#ribbon .mini {
+  min-width: 41px;
+}
+#ribbon .mini button:not(.more-tools) {
+  flex: 0 0 26px;
+}
+#ribbon .mini > button:not(.more-tools) {
+  flex: 0 0 21px;
+}
+#ribbon button.more-tools {
+  min-width: 13px;
+  width: 13px;
+  flex: 0 0 13px;
+  padding: 0;
+  font-size: 10px;
+  align-items: center;
+  justify-content: center;
+  color: #264569;
+}
+#ribbon .split-command:hover,
+#ribbon .current-choice {
+  background: #ffefc0;
+  border-radius: 2px;
+}
+#ribbon .split-command:hover .more-tools {
+  border-left-color: #daa545;
+}
+@media (pointer: coarse) {
+  #ribbon button.more-tools {
+    width: 22px;
+    flex-basis: 22px;
+  }
+  #ribbon .cmd-column {
+    height: 78px;
+  }
+  #ribbon .cmd-column button {
+    height: 26px;
+  }
+  #ribbon .mini > button:not(.more-tools) {
+    flex-basis: 26px;
+  }
+  #ribbon:has(.cmd-column) {
+    height: 86px;
+  }
+}

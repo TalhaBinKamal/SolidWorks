@@ -1,3 +1,4 @@
+import { formCommands, formPanel } from "./solidFeatures";
 import * as T from "three";
 import { profileFrame } from "./extrusion";
 import {
@@ -30,7 +31,7 @@ export const specialtyTabs = {
     "Structural Member,Trim/Extend,Gusset,End Cap,|,Frame,Cut List,|,Edit Feature",
 };
 export const specialtyCommands = new Set(
-  Object.values(specialtyTabs)
+  [...formCommands, ...Object.values(specialtyTabs)]
     .join(",")
     .split(",")
     .filter((n) => n !== "|" && n !== "Edit Feature"),
@@ -782,6 +783,7 @@ function moldPanel(cmd, { item, edit, items }) {
 }
 
 export function featurePanel(cmd, ctx) {
+  if (formCommands.includes(cmd)) return formPanel(cmd, ctx);
   if (
     [
       "Base Flange/Tab",

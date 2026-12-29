@@ -118,7 +118,7 @@ export function openWorkshop(cmd, ctx) {
     );
     return;
   }
-  const panel = featurePanel(cmd, ctx);
+  const panel = ctx.panel || featurePanel(cmd, ctx);
   const { factor, len } = ctx.unit;
   const dimensions = new Set();
   const display = (n) => Number((n * factor).toPrecision(10));
@@ -157,6 +157,20 @@ export function openWorkshop(cmd, ctx) {
   };
   const status = () => form.querySelector(".work-status");
   let first = true;
+  // Keep the current zoom for small edits. A path change or a larger pattern
+  // can put the new preview entirely outside the previous viewport.
+  function outsideView() {
+    const p = new T.Vector3();
+    for (const mesh of previewGroup.children) {
+      const vertices = mesh.geometry?.attributes.position;
+      if (!vertices) continue;
+      for (let i = 0; i < vertices.count; i++) {
+        p.fromBufferAttribute(vertices, i).project(camera);
+        if (Math.abs(p.x) > 0.96 || Math.abs(p.y) > 0.96) return true;
+      }
+    }
+    return false;
+  }
   const toModel = (raw) => {
     const values = { ...raw };
     for (const k of dimensions)
@@ -174,6 +188,18 @@ export function openWorkshop(cmd, ctx) {
           input.disabled = !on;
         }
       };
+      if (raw.datum != null) {
+        for (const k of ["cx", "cy", "cz"]) visible(k, !raw.datum);
+        visible("axis", !ctx.doc.datums[raw.datum - 1]?.direction);
+      }
+      if (raw.profileIndex != null) visible("radius", !raw.profileIndex);
+      if (raw.helix != null) {
+        for (const k of ["coil", "turns", "pitch", "clockwise"])
+          visible(k, raw.helix);
+        visible("span", !raw.helix);
+        visible("height", !raw.helix);
+      }
+      if (raw.merge != null) visible("target", raw.merge);
       if (raw.outline != null) {
         visible("width", !raw.outline);
         visible("depth", !raw.outline);
@@ -233,11 +259,13 @@ export function openWorkshop(cmd, ctx) {
           previewGroup.add(mesh);
           decorations(mesh, f);
         }
-        status().textContent = featureSummary(result.items);
+        status().textContent = result.copies
+          ? result.items.length + 1 + " instances including seed"
+          : featureSummary(result.items);
       }
       if (
-        first &&
         !result.inspect &&
+        (first || outsideView()) &&
         !["End Cap", "Gusset", "Secondary Member"].includes(cmd)
       ) {
         first = false;

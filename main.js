@@ -1,3 +1,13 @@
+import { patternPanel, modifierPanel, placementPanel } from "./modifiers";
+import { partTabs, partRibbon, flyouts } from "./partRibbon";
+import {
+  sketchTools,
+  construct,
+  transformEntity,
+  editEdge,
+  trace,
+} from "./sketchCurves";
+import { edits, editPanel, replaceEdges } from "./sketchEdits";
 import { specialtyTabs, specialtyCommands, isSurface } from "./workshop";
 import { openWorkshop, decorations } from "./workshopUI";
 import { modelEdges, updateSilhouette } from "./modelEdges";
@@ -51,10 +61,6 @@ import {
   extractSketchShapes,
   extractThinFeatureShapes,
   solveSketch,
-  applySketchFillet,
-  offsetSketchEntity,
-  mirrorSketchEntities,
-  getSketchCenterlineAxisX,
   getSketchBoundsX,
   hitTestSketchEntity,
   collectSketchSnaps,
@@ -486,6 +492,106 @@ function resize() {
   else render();
 }
 
+function datumVisual(ref, length) {
+  const center = new T.Vector3(...ref.center);
+  const coords = [];
+  const directions = ref.direction
+    ? [new T.Vector3(...ref.direction).normalize()]
+    : [new T.Vector3(1, 0, 0), new T.Vector3(0, 1, 0), new T.Vector3(0, 0, 1)];
+  const span = ref.direction ? length : Math.max(0.5, length * 0.025);
+  for (const direction of directions)
+    coords.push(
+      center.clone().addScaledVector(direction, -span),
+      center.clone().addScaledVector(direction, span),
+    );
+  const mat = ref.direction
+    ? new T.LineDashedMaterial({
+        color: 0x1465b0,
+        dashSize: span / 20,
+        gapSize: span / 65,
+        depthTest: false,
+      })
+    : new T.LineBasicMaterial({ color: 0x155bbc, depthTest: false });
+  const lines = new T.LineSegments(
+    new T.BufferGeometry().setFromPoints(coords),
+    mat,
+  );
+  lines.computeLineDistances();
+  lines.renderOrder = 8;
+  return lines;
+}
+function editDatum(axis, index = -1) {
+  const prev = doc.datums?.[index];
+  const name = axis ? "Reference Axis" : "Reference Point";
+  const start = prev?.center || selectedFace?.point?.toArray() || [0, 0, 0];
+  const dir =
+    prev?.direction ||
+    (selectedFace?.support
+      ? selectedFace.support.matrix.slice(8, 11)
+      : [0, 1, 0]);
+  const unit = activeUnit(),
+    group = (prefix, values, scale) =>
+      Object.fromEntries(
+        values.map((value, i) => [
+          prefix + i,
+          {
+            label: "XYZ"[i] + (prefix === "p" ? " (" + unit.len + ")" : ""),
+            value: +(value * scale).toPrecision(8),
+          },
+        ]),
+      );
+  const groups = [
+    { title: "Location", fields: group("p", start, unit.factor) },
+  ];
+  if (axis)
+    groups.push({ title: "Direction vector", fields: group("v", dir, 1) });
+  if (prev)
+    groups.push({
+      title: "Options",
+      fields: {
+        hidden: { type: "checkbox", label: "Hide", value: prev.hidden },
+        remove: { type: "checkbox", label: "Delete reference", value: false },
+      },
+    });
+  const value = (v) => ({
+    center: [v.p0, v.p1, v.p2].map((x) => x / unit.factor),
+    direction: axis ? [v.v0, v.v1, v.v2] : null,
+    hidden: v.hidden,
+  });
+  const clear = () => {
+    previewGroup.children.forEach((o) => {
+      o.geometry.dispose();
+      o.material.dispose();
+    });
+    previewGroup.clear();
+    render();
+  };
+  openPropertyManager(
+    name,
+    groups,
+    (v) =>
+      change(() => {
+        doc.datums ??= [];
+        if (v.remove) doc.datums.splice(index, 1);
+        else doc.datums[index < 0 ? doc.datums.length : index] = value(v);
+      }),
+    {
+      icon: name,
+      info: "Select a face before starting to use its location and normal. References can position a circular pattern.",
+      onCleanup: clear,
+      onPreview(v) {
+        clear();
+        const ref = value(v);
+        const invalid = axis && !Math.hypot(...ref.direction);
+        propForm.querySelector(".pm-ok").disabled = invalid;
+        if (!invalid && !v.remove && !v.hidden)
+          previewGroup.add(datumVisual(ref, 95));
+        render();
+      },
+    },
+  );
+}
+
 function rebuildHelpers() {
   helpers.traverse((o) => {
     o.geometry?.dispose();
@@ -551,6 +657,9 @@ function rebuildHelpers() {
     addPlaneVisual(cp.name, rot[0], rot[1], cp.offset, hoverPlane === cp.name);
   }
 
+  for (const ref of doc.datums || [])
+    if (!ref.hidden) helpers.add(datumVisual(ref, sizeVal));
+
   // 3D Origin Marker (SW 2014 blue/red arrows at 0,0,0)
   if (showOrigin) {
     const originLen = 14;
@@ -606,7 +715,7 @@ function rebuild() {
 
     let obj;
     if (line(f)) {
-      obj = new T.Line(
+      obj = new T.LineSegments(
         g,
         new T.LineBasicMaterial({
           color: isSel ? 0x1290ff : 0x165bc2,
@@ -751,10 +860,8 @@ function notice(s) {
 // COMMANDMANAGER, MENUS, TOOLBARS & TASK PANE DEFINITIONS
 // ============================================================================
 const ribbons = {
-  Features:
-    "Extruded Boss/Base,Revolved Boss/Base,Swept Boss/Base,Lofted Boss/Base,|,Extruded Cut,Hole Wizard,Revolved Cut,|,Fillet,Chamfer,Shell,|,Linear Pattern,Circular Pattern,Mirror,|,Reference Plane,|,Block,Cylinder,Sphere,|,Combine,Subtract,Move/Copy,Edit Feature,Edit Sketch",
-  Sketch:
-    "Sketch,Smart Dimension,|,Line,Centerline,Rectangle,Center Rectangle,Straight Slot,Circle,3 Point Arc,Polygon,|,Sketch Fillet,Trim Entities,Convert Entities:Copy,Offset Entities,Mirror Entities,|,Add Relation,Grid Snap,|,Extruded Boss/Base,Extruded Cut,Exit Sketch",
+  Features: partTabs.Features.flat().join(","),
+  Sketch: partTabs.Sketch.flat().join(","),
   Evaluate:
     "Measure,Mass Properties,|,Zebra Stripes,Section View,|,Zoom to Fit,Wireframe,Edges,|,Export STL",
   ...specialtyTabs,
@@ -901,6 +1008,7 @@ const allCommands = [
   ...new Set(
     [
       ...Object.values(ribbons),
+      ...Object.values(flyouts).flat(),
       ...Object.values(menus),
       "Edit Material",
       "Options",
@@ -1049,7 +1157,10 @@ function ui() {
   const rSet = activeRibbons();
   if (!(tab in rSet)) tab = Object.keys(rSet)[0];
 
-  $("#ribbon").innerHTML = renderButtons(rSet[tab], "large");
+  $("#ribbon").innerHTML =
+    !isDrawingDoc() && partTabs[tab]
+      ? partRibbon(tab, renderButtons, tool)
+      : renderButtons(rSet[tab], "large");
   $("#tabs").innerHTML = Object.keys(rSet)
     .map(
       (t) =>
@@ -1337,6 +1448,15 @@ function tree() {
       );
     }
 
+    (doc.datums || []).forEach((ref, i) => {
+      const name = ref.direction ? "Reference Axis" : "Reference Point";
+      html += makeRow(
+        (ref.hidden ? "(Hidden) " : "") + name + " " + (i + 1),
+        name,
+        "datum:" + i,
+        { indent: 1 },
+      );
+    });
     html += makeRow("Origin", "Origin", "Isometric", { indent: 1 });
 
     doc.items.forEach((f, i) => {
@@ -1394,10 +1514,16 @@ function tree() {
         }
         (f.ops || []).forEach((op, oi) => {
           const editable =
-            op.item.type === "Sketch" && op.item.depth && !op.item.revolve;
+            op.item.type === "Sketch" && (op.item.depth || op.item.revolve);
           html += makeRow(
             op.item.name || (op.cut ? "Cut-Extrude" : "Combine") + (oi + 1),
-            op.cut ? "Extruded Cut" : "Combine",
+            op.item.revolve
+              ? op.cut
+                ? "Revolved Cut"
+                : "Revolved Boss/Base"
+              : op.cut
+                ? "Extruded Cut"
+                : "Combine",
             editable ? "operation:" + i + ":" + oi : "id" + i,
             { indent: 2 },
           );
@@ -2388,6 +2514,14 @@ function endSketch(discardEmpty = true, cancel = false) {
     notice("A solid needs a profile. Draw a contour or cancel your edits.");
     return false;
   }
+  if (!cancel && sk?.revolve && sk.axisKind != null) {
+    try {
+      geometry({ ...sk, ops: [] }).dispose();
+    } catch (e) {
+      notice(e.message);
+      return false;
+    }
+  }
   const { doc: before, sel: original, rollbackIdx: rb } = sketchStart;
   if (cancel || (discardEmpty && !sk?.entities?.length)) {
     doc = JSON.parse(before);
@@ -2534,6 +2668,7 @@ function updateDimensionPanel(d) {
     const index = activeSketch()?.entities.findIndex((e) => e.id === r.id);
     const type = {
       vertex: "Endpoint",
+      width: "Slot width",
       round: "Curve",
       edge: "Edge",
       center: "Center",
@@ -2550,6 +2685,8 @@ function updateDimensionPanel(d) {
       radius: "Radius",
       diameter: "Diameter",
       rectWidth: "Width",
+      slotWidth: "Slot width",
+      ellipseRadius: "Ellipse radius",
       rectHeight: "Height",
     }[d.kind] ||
       name ||
@@ -2711,9 +2848,169 @@ function draw(cur) {
   });
 }
 
+function sketchEdit(cmd, corner) {
+  if (!inSketchMode) {
+    if (line(item())) enterSketchMode(sel);
+    else if (cmd === "Sketch Text") enterSketchMode();
+    else return notice("Edit a sketch and select entities first.");
+  }
+  if (propOpen) closePropertyManager();
+  closeModifyDim();
+  tool = "";
+  points = [];
+  dimPick = null;
+  const source = activeSketch() || {
+    type: "Sketch",
+    entities: [],
+    relations: [],
+    dimensions: [],
+  };
+  let panel;
+  try {
+    panel = editPanel(cmd, source, sketchSel, activeUnit(), corner);
+  } catch (e) {
+    return notice(e.message);
+  }
+  const apply = (v) => {
+    const result = panel.plan(v);
+    sketchSel = [];
+    commitSketchMutation((sk) => {
+      for (const key of ["entities", "dimensions", "relations", "_nextId"])
+        sk[key] = result[key];
+    });
+  };
+  openPropertyManager(
+    cmd,
+    [{ title: "Parameters", fields: panel.fields }],
+    apply,
+    {
+      icon: cmd,
+      info: panel.info,
+      status: true,
+      onPreview(v) {
+        const msg = propForm.querySelector(".work-status"),
+          ok = propForm.querySelector(".pm-ok");
+        try {
+          if (!propForm.checkValidity()) throw Error("Check input values.");
+          dimPreviewSketch = panel.plan(v);
+          msg.textContent =
+            dimPreviewSketch.entities.length +
+            " entities · " +
+            dimPreviewSketch.relations.length +
+            " relations";
+          ok.disabled = false;
+        } catch (e) {
+          dimPreviewSketch = null;
+          ok.disabled = true;
+          msg.textContent = e.message;
+        }
+        msg.classList.toggle("invalid", ok.disabled);
+        draw();
+      },
+      onCleanup() {
+        dimPreviewSketch = null;
+        draw();
+      },
+    },
+  );
+}
+
+let lastTrim;
+function modifyEdge(p) {
+  const sk = activeSketch();
+  if (!sk) return;
+  const hit = hitTestSketchEntity(sk, p, 8 / scale);
+  if (!hit) {
+    lastTrim = null;
+    return;
+  }
+  const e = hit.entity;
+  if (lastTrim && dist(lastTrim, p) < 12 / scale) return;
+  try {
+    const pieces = editEdge(e, p, sk.entities, tool);
+    lastTrim = p;
+    sketchSel = [];
+    commitSketchMutation((s) =>
+      replaceEdges(
+        s,
+        [e.id],
+        pieces.map((x) => ({ ...x, construction: e.construction })),
+      ),
+    );
+  } catch (err) {
+    notice(err.message);
+  }
+}
+function drawEntity(p) {
+  const spline = tool === "Spline",
+    first = points[0];
+  const closed = spline && points.length >= 3 && dist(p, first) < 8 / scale;
+  if (!closed && points.length && dist(p, points.at(-1)) < 1e-6) return;
+  if (!closed) points.push(p);
+  if (!closed && (spline || points.length < sketchTools[tool].length))
+    return draw(p);
+  try {
+    const entity = construct(tool, points, activeSketch(), closed);
+    points = [];
+    if (tool === "Regular Polygon") {
+      const pair = [first, p];
+      return openPropertyManager(
+        "Polygon",
+        [
+          {
+            title: "Parameters",
+            fields: {
+              sides: {
+                label: "Number of sides",
+                value: 6,
+                min: 3,
+                max: 200,
+                step: 1,
+              },
+            },
+          },
+        ],
+        (v) =>
+          commitSketchMutation((s) =>
+            s.entities.push({
+              ...construct("Regular Polygon", pair, s, false, v.sides),
+              id: nextEntId(s),
+            }),
+          ),
+        {
+          icon: "Polygon",
+          onPreview: (v) => {
+            if (!propForm.checkValidity()) return;
+            const sk = structuredClone(
+              activeSketch() || { entities: [], relations: [], dimensions: [] },
+            );
+            sk.entities.push({
+              ...construct("Regular Polygon", pair, sk, false, v.sides),
+              id: nextEntId(sk),
+            });
+            dimPreviewSketch = sk;
+            draw();
+          },
+          onCleanup() {
+            dimPreviewSketch = null;
+            draw();
+          },
+        },
+      );
+    }
+    commitSketchMutation((s) =>
+      s.entities.push({ ...entity, id: nextEntId(s) }),
+    );
+  } catch (e) {
+    points.pop();
+    notice(e.message);
+  }
+}
+
 let powerTrimActive = false, ignoreDimensionClick = false;
 
 draft.onpointerdown = (e) => {
+  if (propOpen) return;
   ignoreDimensionClick = false;
   dismissSize();
   if (!modifyDimEl.hidden && e.button === 0) {
@@ -2742,21 +3039,13 @@ draft.onpointerdown = (e) => {
   lastSketchCursor = p;
   const sk = activeSketch();
 
-  if (tool === "Trim Entities" && sk) {
-    powerTrimActive = true;
-    const hit = hitTestSketchEntity(sk, p, 8 / scale);
-    if (hit) {
-      commitSketchMutation((s) => {
-        s.entities = s.entities.filter((x) => x.id !== hit.entity.id);
-        s.dimensions = s.dimensions.filter(
-          (d) => d.entityId !== hit.entity.id && d.entityB !== hit.entity.id,
-        );
-        s.relations = s.relations.filter(
-          (r) => r.a !== hit.entity.id && r.b !== hit.entity.id,
-        );
-      });
-    }
-    return;
+  if (
+    ["Trim Entities", "Extend Entities", "Split Entities"].includes(tool) &&
+    sk
+  ) {
+    powerTrimActive = tool === "Trim Entities";
+    lastTrim = null;
+    return modifyEdge(p);
   }
 
   // Live entity dragging when in Select mode inside active sketch (under-defined blue entities move smoothly!)
@@ -2765,6 +3054,7 @@ draft.onpointerdown = (e) => {
     if (hit) {
       if (e.shiftKey || e.ctrlKey) {
         if (!sketchSel.includes(hit.entity.id)) sketchSel.push(hit.entity.id);
+        else sketchSel = sketchSel.filter((id) => id !== hit.entity.id);
       } else {
         sketchSel = [hit.entity.id];
       }
@@ -2809,17 +3099,7 @@ draft.onpointermove = (e) => {
   lastSketchCursor = p;
   $("#coords").textContent = `X: ${fmtLen(p[0])}  Y: ${fmtLen(p[1])}  Z: ${fmtLen(planeOffset)}`;
 
-  // Power Trim drag across entities (classic SolidWorks 2014 Power Trim!)
-  if (powerTrimActive && tool === "Trim Entities" && activeSketch()) {
-    const sk = activeSketch();
-    const hit = hitTestSketchEntity(sk, p, 8 / scale);
-    if (hit) {
-      commitSketchMutation((s) => {
-        s.entities = s.entities.filter((x) => x.id !== hit.entity.id);
-        s.dimensions = s.dimensions.filter((d) => d.entityId !== hit.entity.id);
-      });
-    }
-  }
+  if (powerTrimActive && tool === "Trim Entities") modifyEdge(p);
 
   // Drag under-defined sketch entity live
   if (sketchDrag && activeSketch()) {
@@ -2827,17 +3107,10 @@ draft.onpointermove = (e) => {
     const dy = p[1] - sketchDrag.start[1];
     const o = sketchDrag.orig;
     const ent = sketchDrag.entity;
-    if (ent.kind === "circle") {
-      ent.cx = o.cx + dx;
-      ent.cy = o.cy + dy;
-    } else if (ent.kind === "rect" || ent.kind === "line" || ent.kind === "centerline" || ent.kind === "slot") {
-      ent.x1 = o.x1 + dx;
-      ent.y1 = o.y1 + dy;
-      ent.x2 = o.x2 + dx;
-      ent.y2 = o.y2 + dy;
-    } else if (ent.kind === "polygon") {
-      ent.points = o.points.map((pt) => [pt[0] + dx, pt[1] + dy]);
-    }
+    Object.assign(
+      ent,
+      transformEntity(o, ([x, y]) => [x + dx, y + dy]),
+    );
     solveSketch(activeSketch());
     draw(p);
     return;
@@ -2856,11 +3129,20 @@ draft.onpointermove = (e) => {
     return;
   }
   if (tool === "Smart Dimension") {
-    notice(!dimPick
-      ? "Smart Dimension · Select a point, edge, arc or circle. Drag a dimension to move it."
-      : dimPick.length === 1
-        ? "Select another reference or click to place. Hold Shift for aligned length or to switch radius and diameter."
-        : "Move to choose the dimension direction. Click to place. Shift locks aligned length.");
+    notice(
+      !dimPick
+        ? "Smart Dimension · Select a point, edge, arc or circle. Drag a dimension to move it."
+        : dimPick.length === 1
+          ? "Select another reference or click to place. Hold Shift for aligned length or to switch radius and diameter."
+          : "Move to choose the dimension direction. Click to place. Shift locks aligned length.",
+    );
+  } else if (sketchTools[tool]) {
+    notice(
+      tool +
+        " · " +
+        (sketchTools[tool][points.length] || sketchTools[tool][0]) +
+        " · Esc to Select",
+    );
   } else if (tool) {
     notice(
       `Editing ${activeSketch()?.name || "Sketch"} (${plane} Plane) · Tool: ${tool} · (${fmtLen(p[0])}, ${fmtLen(p[1])}) ${activeUnit().len} · Esc to Select · Exit Sketch or Extrude when ready`,
@@ -2905,68 +3187,47 @@ draft.onwheel = (e) => {
 
 draft.ondblclick = (e) => {
   if (!modifyDimEl.hidden) return;
-  if (["Line", "Centerline", "Polygon"].includes(tool) && points.length >= 2) {
+  if (
+    ["Line", "Centerline", "Polygon", "Spline"].includes(tool) &&
+    points.length >= 2
+  ) {
     finish();
   }
 };
 
 draft.onclick = (e) => {
+  if (propOpen) return;
   if (ignoreDimensionClick || !modifyDimEl.hidden) return;
   const p = sketchCursor(e);
   lastSketchCursor = p;
 
-  if (!tool || tool === "Trim Entities") return;
-
-  // Sketch Fillet click on rectangle/corner
-  if (tool === "Sketch Fillet") {
+  if (
+    !tool ||
+    ["Trim Entities", "Split Entities", "Extend Entities"].includes(tool)
+  )
+    return;
+  if (sketchTools[tool]) return drawEntity(p);
+  if (tool === "Sketch Fillet" || tool === "Sketch Chamfer") {
     const sk = activeSketch();
-    if (!sk) return;
-    const hit = hitTestSketchEntity(sk, p, 10 / scale);
-    if (hit && hit.entity.kind === "rect") {
-      openPropertyManager(
-        "Sketch Fillet",
-        [
-          {
-            title: "Fillet Parameters",
-            fields: {
-              radius: { label: "Fillet Radius", value: 6, min: 0.5, max: 100, step: 0.5 },
-            },
-          },
-        ],
-        (v) => commitSketchMutation((s) => applySketchFillet(s, v.radius, hit.entity.id)),
-        { icon: "Sketch Fillet" },
+    const e = sk && hitTestSketchEntity(sk, p, 10 / scale)?.entity;
+    if (e?.kind === "rect") {
+      const corners = trace(e).slice(0, 4);
+      const index = corners.reduce(
+        (a, q, i) => (dist(q, p) < dist(corners[a], p) ? i : a),
+        0,
       );
-    } else {
-      notice("Click a rectangle contour in the sketch to apply Sketch Fillet");
+      sketchSel = [e.id];
+      return sketchEdit(tool, { rect: e, index });
     }
-    return;
-  }
-
-  if (tool === "Smart Dimension") return dimensionClick(p, e);
-
-  // 3 Point Arc (3 clicks)
-  if (tool === "3 Point Arc") {
-    points.push(p);
-    if (points.length === 3) {
-      const [p1, p2, p3] = points;
-      points = [];
-      commitSketchMutation((sk) => {
-        sk.entities.push({
-          id: nextEntId(sk),
-          kind: "arc",
-          x1: p1[0],
-          y1: p1[1],
-          x2: p2[0],
-          y2: p2[1],
-          x3: p3[0],
-          y3: p3[1],
-        });
-      });
-    } else {
+    if (e?.kind === "line") {
+      if (!sketchSel.includes(e.id)) sketchSel.push(e.id);
+      if (sketchSel.length === 2) return sketchEdit(tool, {});
       draw(p);
+      return notice("Select the adjoining line.");
     }
-    return;
+    return notice("Pick a rectangle corner or two adjoining lines.");
   }
+  if (tool === "Smart Dimension") return dimensionClick(p, e);
 
   // Polygon (multi-click until clicking first point or Enter)
   if (tool === "Polygon") {
@@ -3017,12 +3278,12 @@ draft.onclick = (e) => {
     return;
   }
 
-  // 2-Click Sketch Entities (Rectangle, Center Rectangle, Circle, Straight Slot)
+  // Two-click entities
   if (points.length && dist(points.at(-1), p) < 0.001) return;
   points.push(p);
   if (
     points.length === 2 &&
-    ["Circle", "Rectangle", "Center Rectangle", "Straight Slot"].includes(tool)
+    ["Circle", "Rectangle", "Center Rectangle"].includes(tool)
   ) {
     finish();
   } else {
@@ -3121,6 +3382,14 @@ function typeSize(key) {
 }
 
 function finish(dimensioned = false) {
+  if (tool === "Spline" && points.length >= 2) {
+    const entity = construct(tool, points);
+    points = [];
+    return commitSketchMutation((s) =>
+      s.entities.push({ ...entity, id: nextEntId(s) }),
+    );
+  }
+  if (sketchTools[tool]) return;
   if (points.length < (tool === "Polygon" ? 3 : 2)) return;
   const [a, b] = points;
   if (
@@ -3178,16 +3447,6 @@ function finish(dimensioned = false) {
       if (Math.hypot(a[0], a[1]) < 0.05) {
         sk.relations.push({ type: "Coincident", a: ent.id, toOrigin: true });
       }
-    } else if (curTool === "Straight Slot") {
-      ent = {
-        id: nextEntId(sk),
-        kind: "slot",
-        x1: a[0],
-        y1: a[1],
-        x2: b[0],
-        y2: b[1],
-        r: 8,
-      };
     } else if (curTool === "Polygon") {
       ent = {
         id: nextEntId(sk),
@@ -4519,6 +4778,146 @@ function showStartupPicker() {
 // ============================================================================
 // MAIN COMMAND DISPATCHER (`act`)
 // ============================================================================
+function editRevolve(f, cut, editing = false, opIndex = -1) {
+  const index = sel;
+  const targets = doc.items
+    .map((_, i) => i)
+    .filter(
+      (i) =>
+        i !== index &&
+        !doc.items[i].hidden &&
+        !line(doc.items[i]) &&
+        !isSurface(doc.items[i]),
+    );
+  if (!editing && cut && !targets.length)
+    return notice("Create a target body for the revolved cut.");
+  const box = getSketchBoundsX(f);
+  if (!box) return notice("Select a closed sketch to revolve.");
+  const axes = f.entities.filter((e) => e.kind === "centerline");
+  const u = activeUnit(),
+    axisX = editing ? f.axisX : box.minX - 10;
+  const canMerge = !editing && !cut && targets.length;
+  const fields = {
+    axis: {
+      label: "Axis",
+      options: [
+        "Vertical",
+        "Horizontal",
+        ...axes.map((e, i) => "Centerline " + (i + 1)),
+      ],
+      value: editing
+        ? f.axisKind === 2
+          ? 2 + f.axisIndex
+          : f.axisKind || 0
+        : axes.length
+          ? 2
+          : 0,
+    },
+    axisX: {
+      label: "Axis offset (" + u.len + ")",
+      value: +(axisX * u.factor).toFixed(6),
+    },
+    angle: { label: "Angle (°)", value: f.angle || 360, min: 0.1, max: 360 },
+    reverse: {
+      label: "Reverse direction",
+      type: "checkbox",
+      value: !!f.reverse,
+    },
+    midTurn: { label: "Mid plane", type: "checkbox", value: !!f.midTurn },
+    ...(canMerge
+      ? { merge: { label: "Merge result", type: "checkbox", value: false } }
+      : {}),
+    ...(!editing && targets.length
+      ? {
+          target: {
+            label: "Target body",
+            options: targets.map((i) => doc.items[i].name),
+            value: 0,
+          },
+        }
+      : {}),
+  };
+  const params = (v) => ({
+    revolve: true,
+    axisX: v.axisX / u.factor,
+    axisKind: Math.min(v.axis, 2),
+    axisIndex: Math.max(0, v.axis - 2),
+    angle: v.angle,
+    reverse: v.reverse,
+    midTurn: v.midTurn,
+  });
+  if (!editing) fit("Isometric");
+  const source = model.children.find((o) => o.userData.id === index);
+  if (editing && source && opIndex < 0) source.visible = false;
+  const mat = new T.MeshPhongMaterial({
+    color: 0xffc824,
+    transparent: true,
+    opacity: 0.68,
+    side: T.DoubleSide,
+    depthTest: !cut,
+  });
+  const clear = () => {
+    previewGroup.traverse((o) => o.geometry?.dispose());
+    previewGroup.clear();
+  };
+  openPropertyManager(
+    cut ? "Cut-Revolve" : "Revolve",
+    [{ title: "Axis of Revolution and Direction", fields }],
+    (v) => {
+      const values = params(v);
+      if (editing) change(() => Object.assign(f, values), true);
+      else {
+        const profile = {
+          ...f,
+          ...values,
+          sketchName: f.name,
+          name: nextFeatureName(cut ? "Cut-Revolve" : "Revolve"),
+        };
+        if (cut || v.merge) combine(targets[v.target], index, cut, profile);
+        else change(() => Object.assign(f, profile), true);
+      }
+      tab = "Features";
+      ui();
+      fit();
+    },
+    {
+      icon: cut ? "Revolved Cut" : "Revolved Boss/Base",
+      status: true,
+      onPreview(v) {
+        clear();
+        const msg = propForm.querySelector(".work-status"),
+          ok = propForm.querySelector(".pm-ok");
+        propForm.elements.axisX.disabled = v.axis >= 2;
+        propForm.elements.reverse.disabled = v.midTurn;
+        if (canMerge) propForm.elements.target.disabled = !v.merge;
+        try {
+          if (!propForm.checkValidity())
+            throw Error("Check the axis and angle.");
+          previewGroup.add(
+            new T.Mesh(geometry({ ...f, ...params(v), ops: [] }), mat),
+          );
+          ok.disabled = false;
+          msg.textContent =
+            v.angle +
+            "° · " +
+            (v.angle === 360 ? "Full revolution" : "Closed end faces");
+        } catch (e) {
+          ok.disabled = true;
+          msg.textContent = e.message;
+        }
+        msg.classList.toggle("invalid", ok.disabled);
+        render();
+      },
+      onCleanup() {
+        clear();
+        mat.dispose();
+        if (source) source.visible = true;
+        render();
+      },
+    },
+  );
+}
+
 function editExtrusion(f, cut, editing = false, opIndex = -1) {
   const sourceIndex = sel;
   const embedded = opIndex >= 0;
@@ -4563,7 +4962,7 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
     previewGroup.clear();
   };
   const conditions = cut
-    ? ["Blind", "Mid Plane", "Through All"]
+    ? ["Blind", "Mid Plane", "Through All", "Through All - Both"]
     : ["Blind", "Mid Plane"];
   const groups = [
     {
@@ -4608,7 +5007,11 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
     {
       title: "Direction 2 & Thin Feature",
       fields: {
-        depth2: { label: "D2 (mm)", value: f.depth2 || 0, min: 0 },
+        depth2: {
+          label: "D2 (mm)",
+          value: f.endCondition === "Through All - Both" ? 0 : f.depth2 || 0,
+          min: 0,
+        },
         thin: {
           label: "Thin Feature",
           type: "checkbox",
@@ -4626,14 +5029,19 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
     const target = editing ? sourceIndex : targets[v.target];
     const endCondition = conditions[v.endCondition];
     const mesh = model.children.find((o) => o.userData.id === target);
-    const depth =
-      endCondition === "Through All"
+    const both = endCondition === "Through All - Both";
+    const depth = both
+      ? Math.max(
+          throughDepth(mesh, frame, false, v.offset),
+          throughDepth(mesh, frame, true, v.offset),
+        )
+      : endCondition === "Through All"
         ? throughDepth(mesh, frame, v.reverse, v.offset)
         : v.depth;
     return {
       endCondition,
       depth,
-      depth2: v.depth2,
+      depth2: both ? depth : v.depth2,
       draft: v.draft,
       thin: v.thin,
       thinWall: v.thinWall,
@@ -4679,11 +5087,13 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
       onPreview: (v) => {
         clear();
         const params = parameters(v);
-        const through = params.endCondition === "Through All";
+        const both = params.endCondition === "Through All - Both";
+        const through = both || params.endCondition === "Through All";
+        fields.depth2.disabled = both;
         const mid = params.endCondition === "Mid Plane";
         fields.depth.disabled = through;
         fields.thinWall.disabled = !v.thin;
-        fields.reverse.disabled = mid;
+        fields.reverse.disabled = mid || both;
         if (canMerge) fields.target.disabled = !v.merge;
         if (!depthHandle)
           depthHandle = createHandle(
@@ -4712,7 +5122,9 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
             ? "Select a closed contour or an open line with Thin Feature."
             : "No depth in this direction. Reverse the arrow or change the offset."
           : through
-            ? "Through All · Click the arrow to reverse."
+            ? both
+              ? "Through All in both directions."
+              : "Through All · Click the arrow to reverse."
             : "Drag the arrow to set depth. Click it to reverse.";
         if (valid) {
           const g = geometry({ ...f, ...params, ops: [] });
@@ -4844,6 +5256,12 @@ function act(n) {
   startupPicker.hidden = true;
   closePopups();
 
+  if (
+    inSketchMode &&
+    propOpen &&
+    !["Finish", "Select", "Cancel Sketch"].includes(n)
+  )
+    return notice("Finish or cancel the current command first.");
   if (inSketchMode && n === "Zoom to Fit") return fit();
   if (
     inSketchMode &&
@@ -4981,6 +5399,7 @@ function act(n) {
     sel = +idx;
     if (kind === "profile") return enterSketchMode(sel, "", +k);
     const op = item().ops[+k];
+    if (op.item.revolve) return editRevolve(op.item, op.cut, true, +k);
     return editExtrusion(op.item, op.cut, true, +k);
   }
   if (n.startsWith("id") && inSketchMode)
@@ -4991,6 +5410,12 @@ function act(n) {
     sel = +n.slice(2);
     rebuild();
     return;
+  }
+  if (n.startsWith("datum:")) {
+    if (inSketchMode || propOpen)
+      return notice("Finish the active command first.");
+    const index = +n.slice(6);
+    return editDatum(!!doc.datums[index].direction, index);
   }
   if (n.startsWith("plane:")) {
     const cp = (doc.planes || []).find((p) => p.name === n.slice(6));
@@ -5196,6 +5621,10 @@ function act(n) {
     "Straight Slot",
     "3 Point Arc",
     "Polygon",
+    ...Object.keys(sketchTools),
+    "Extend Entities",
+    "Split Entities",
+    "Sketch Chamfer",
     "Trim Entities",
     "Sketch Fillet",
   ];
@@ -5207,6 +5636,15 @@ function act(n) {
       const existing = sel >= 0 && line(doc.items[sel]) ? sel : -1;
       enterSketchMode(existing, n);
     } else {
+      if (
+        ["Sketch Fillet", "Sketch Chamfer"].includes(n) &&
+        sketchSel.length === 2 &&
+        activeSketch()?.entities.filter(
+          (e) => sketchSel.includes(e.id) && e.kind === "line",
+        ).length === 2
+      )
+        return sketchEdit(n, {});
+      sketchSel = [];
       tool = tool === n ? "" : n;
       if (tool === "Smart Dimension") {
         sketchSel = [];
@@ -5221,71 +5659,57 @@ function act(n) {
     return;
   }
 
-  // Offset Entities inside active sketch
-  if (n === "Offset Entities") {
-    if (!inSketchMode || !activeSketch()?.entities?.length) {
-      return notice("Enter Sketch mode and draw a sketch contour first");
-    }
-    return openPropertyManager(
-      "Offset Entities",
-      [
-        {
-          title: "Parameters",
-          fields: {
-            distance: { label: "Offset Distance", value: 8, min: 0.5, max: 200, step: 1 },
-            reverse: { label: "Reverse (Inward)", type: "checkbox", value: false },
-            bi: { label: "Bi-directional", type: "checkbox", value: false },
-          },
-        },
-      ],
-      (v) =>
-        commitSketchMutation((sk) =>
-          offsetSketchEntity(
-            sk,
-            sketchSel[0] || sk.entities[0]?.id,
-            v.reverse ? -v.distance : v.distance,
-            v.bi,
-          ),
-        ),
-      { icon: "Offset Entities", info: "Offsets selected sketch contour inward or outward." },
-    );
+  if (edits.includes(n)) return sketchEdit(n);
+  if (n === "Construction Geometry") {
+    if (!inSketchMode || !sketchSel.length)
+      return notice("Select the entities to toggle construction geometry.");
+    return commitSketchMutation((s) => {
+      for (const e of s.entities)
+        if (sketchSel.includes(e.id)) {
+          if (e.kind === "centerline") e.kind = "line";
+          else if (e.kind === "line") e.kind = "centerline";
+          else e.construction = !e.construction;
+        }
+    });
   }
-
-  // Mirror Entities inside active sketch (uses Centerline automatically if present!)
-  if (n === "Mirror Entities") {
-    if (!inSketchMode || !activeSketch()?.entities?.length) {
-      return notice("Enter Sketch mode and draw entities to mirror first");
-    }
-    const hasCl = activeSketch().entities.some((e) => e.kind === "centerline");
-    return openPropertyManager(
-      "Mirror",
-      [
-        {
-          title: "Mirror About",
-          fields: {
-            axis: {
-              label: "Mirror Axis",
-              options: hasCl
-                ? ["Sketch Centerline (Auto)", "Y Axis (Vertical)", "X Axis (Horizontal)"]
-                : ["Y Axis (Vertical)", "X Axis (Horizontal)"],
-              value: 0,
-            },
-          },
-        },
-      ],
-      (v) =>
-        commitSketchMutation((sk) => {
-          const ax = hasCl
-            ? [null, "Y", "X"][v.axis]
-            : ["Y", "X"][v.axis];
-          mirrorSketchEntities(sk, sketchSel, ax || "Y");
-        }),
-      {
-        icon: "Mirror Entities",
-        info: hasCl
-          ? "Centerline detected! Entities will mirror cleanly across your Centerline."
-          : "Mirrors selected sketch entities across the chosen axis.",
-      },
+  if (n === "Check Sketch for Feature") {
+    const s = inSketchMode ? activeSketch() : item();
+    if (!s || s.type !== "Sketch") return notice("Choose a sketch first.");
+    const contours = extractSketchShapes(s);
+    const holes = contours.reduce((n, c) => n + c.holes.length, 0);
+    const ends = s.entities
+      .filter(
+        (e) =>
+          !e.construction &&
+          !e.closed &&
+          ["line", "arc", "spline"].includes(e.kind),
+      )
+      .flatMap((e) => {
+        const a = trace(e);
+        return [a[0], a.at(-1)];
+      });
+    const gaps = ends.filter(
+      (a) => ends.filter((b) => dist(a, b) < 1e-5).length === 1,
+    );
+    return openModal(
+      n,
+      "<p>" +
+        contours.length +
+        " closed profiles · " +
+        holes +
+        " inner loops · " +
+        gaps.length +
+        " open endpoints</p><p>" +
+        (gaps.length
+          ? "Open ends (mm) " +
+            gaps
+              .slice(0, 12)
+              .map((a) => a.map((x) => x.toFixed(2)).join(", "))
+              .join(" / ")
+          : "No isolated endpoints detected.") +
+        "</p><p>Check for crossing contours before creating a solid.</p>",
+      null,
+      { okText: "Close", cancelText: "" },
     );
   }
 
@@ -5296,12 +5720,32 @@ function act(n) {
     }
     const sk = activeSketch();
     const targetIds = sketchSel.length
-      ? sketchSel
-      : sk.entities.slice(-2).map((e) => e.id);
-    const relOptions =
-      targetIds.length >= 2
-        ? ["Equal", "Concentric", "Parallel", "Perpendicular", "Tangent", "Coincident"]
-        : ["Horizontal", "Vertical", "Coincident to Origin", "Fix"];
+      ? [...sketchSel]
+      : [sk.entities.at(-1).id];
+    if (targetIds.length > 2)
+      return notice("Choose one or two sketch entities.");
+    const types = targetIds.map(
+      (id) => sk.entities.find((e) => e.id === id)?.kind,
+    );
+    let relOptions = ["Fix"];
+    if (types.length === 2) {
+      if (types[1] === "line" && types[0] !== "line") {
+        types.reverse();
+        targetIds.reverse();
+      }
+      if (types.every((t) => t === "line"))
+        relOptions = ["Equal", "Parallel", "Perpendicular", "Coincident"];
+      else if (types.every((t) => t === "circle"))
+        relOptions = ["Equal", "Concentric", "Tangent"];
+      else if (types[0] === "line" && types[1] === "circle")
+        relOptions = ["Tangent", "Midpoint"];
+      else if (types[0] === "line" && types[1] === "point")
+        relOptions = ["Midpoint"];
+      else return notice("No relation available for this pair.");
+    } else if (["line", "centerline"].includes(types[0]))
+      relOptions = ["Horizontal", "Vertical", "Coincident to Origin", "Fix"];
+    else if (["circle", "point", "rect"].includes(types[0]))
+      relOptions = ["Coincident to Origin", "Fix"];
     return openPropertyManager(
       "Add Relations",
       [
@@ -5352,7 +5796,17 @@ function act(n) {
     ].includes(n)
   )
     return notice("Thicken the surface before applying a solid feature.");
+  const placement = ["Sketch Driven Pattern", "Curve Driven Pattern"].includes(
+    n,
+  );
+  const pattern =
+    placement || ["Linear Pattern", "Circular Pattern", "Mirror"].includes(n);
+  const modifier = ["Fillet", "Chamfer", "Shell"].includes(n);
+  if ((pattern || modifier) && (!f || line(f)))
+    return notice("Select a solid body first.");
   if (
+    modifier ||
+    pattern ||
     specialtyCommands.has(n) ||
     (n === "Edit Feature" && specialtyCommands.has(f?.command))
   ) {
@@ -5364,6 +5818,13 @@ function act(n) {
     const index = sel;
     try {
       return openWorkshop(command, {
+        panel: placement
+          ? placementPanel(n, f, doc.items.slice(0, limit), bounds(f))
+          : modifier
+            ? modifierPanel(n, f, selectedFace)
+            : pattern
+              ? patternPanel(n, f, size(f), doc.datums)
+              : null,
         item: f,
         items: doc.items.slice(0, limit),
         doc,
@@ -5383,7 +5844,15 @@ function act(n) {
         setEdgePicker: (fn) => {
           pickSheetEdge = fn;
         },
-        fitPreview: () => fit(undefined, previewGroup),
+        fitPreview: () => {
+          if (!pattern) return fit(undefined, previewGroup);
+          const group = new T.Group();
+          group.children = [
+            ...previewGroup.children,
+            ...model.children.filter((o) => o.visible),
+          ];
+          fit(undefined, group);
+        },
         openPropertyManager,
         openModal,
         download,
@@ -5397,6 +5866,8 @@ function act(n) {
               f.analysis = result.inspect;
               sel = index;
               expandedNodes.add("feat-" + sel);
+            } else if (result.copies) {
+              for (const part of result.items) sel = doc.items.push(part) - 1;
             } else if (edit || result.replace) {
               doc.items[index] = result.items[0];
               sel = index;
@@ -5412,7 +5883,7 @@ function act(n) {
                       : "Core"
                     : part.command === "Base Flange/Tab"
                       ? "Base-Flange"
-                      : part.command.replaceAll(" ", "-");
+                      : part.command.replace("/Base", "").replaceAll(" ", "-");
                 part.name = nextFeatureName(prefix);
                 if (isSurface(part)) part.color = "#87c5dc";
                 if (part.upper) part.color = "#96bbce";
@@ -5684,6 +6155,9 @@ function act(n) {
     case "Edit Section":
       return editSection();
 
+    case "Reference Axis":
+    case "Reference Point":
+      return editDatum(n === "Reference Axis");
     case "Reference Plane":
       return openPropertyManager(
         "Plane",
@@ -5696,7 +6170,7 @@ function act(n) {
                 options: ["Front", "Top", "Right"],
                 value: ["Front", "Top", "Right"].indexOf(plane),
               },
-              offset: { label: "Offset Distance", value: 25, step: 5 },
+              offset: { label: "Offset (mm)", value: 25 },
             },
           },
         ],
@@ -5786,72 +6260,6 @@ function act(n) {
       return;
     }
 
-    case "Swept Boss/Base":
-      return openPropertyManager(
-        "Sweep",
-        [
-          {
-            title: "Profile and Path (Circular Profile)",
-            fields: {
-              radius: { label: "Profile Radius", value: 9, min: 1, max: 60 },
-              span: { label: "Path Span (X)", value: 75, min: 10, max: 300 },
-              height: { label: "Path Rise (Y)", value: 55, min: 10, max: 300 },
-            },
-          },
-        ],
-        (v) =>
-          add({
-            type: "Sweep",
-            name: "Sweep" + (doc.items.length + 1),
-            radius: v.radius,
-            span: v.span,
-            height: v.height,
-          }),
-        {
-          icon: "Swept Boss/Base",
-          info: "Sweeps a circular profile smoothly along a 3D spline path.",
-        },
-      );
-
-    case "Lofted Boss/Base":
-      return openPropertyManager(
-        "Loft",
-        [
-          {
-            title: "Profiles",
-            fields: {
-              bottomKind: {
-                label: "Bottom Profile",
-                options: ["Square", "Circle"],
-                value: 0,
-              },
-              bottomSize: { label: "Bottom Size", value: 60, min: 5, max: 250 },
-              topKind: {
-                label: "Top Profile",
-                options: ["Circle", "Square"],
-                value: 0,
-              },
-              topSize: { label: "Top Size", value: 34, min: 5, max: 250 },
-              height: { label: "Loft Height", value: 55, min: 5, max: 300 },
-            },
-          },
-        ],
-        (v) =>
-          add({
-            type: "Loft",
-            name: "Loft" + (doc.items.length + 1),
-            bottomKind: ["Square", "Circle"][v.bottomKind],
-            bottomSize: v.bottomSize,
-            topKind: ["Circle", "Square"][v.topKind],
-            topSize: v.topSize,
-            height: v.height,
-          }),
-        {
-          icon: "Lofted Boss/Base",
-          info: "Creates a smooth transitional solid lofted between two cross-section profiles.",
-        },
-      );
-
     case "Hole Wizard": {
       if (!f || line(f)) return notice("Select a solid body for Hole Wizard");
       const box = bounds(f);
@@ -5878,7 +6286,8 @@ function act(n) {
         return {
           dia: preset[1] ?? v.diameter,
           cbDia: preset[2] ?? v.cboreDia,
-          cbDepth: preset[3] ?? v.cboreDepth,
+          cbDepth:
+            v.holeType === 3 ? v.cboreDepth : (preset[3] ?? v.cboreDepth),
         };
       };
       const host = selectedFace?.support;
@@ -5895,7 +6304,14 @@ function act(n) {
             0,
           )
         : sz.y + 1;
+      const positions = [];
       function holeTools(v) {
+        const locations = v.multi
+          ? [...positions, { x: v.x, z: v.z }]
+          : [{ x: v.x, z: v.z }];
+        return locations.flatMap((pt) => holeAt({ ...v, ...pt }));
+      }
+      function holeAt(v) {
         const { dia, cbDia, cbDepth } = resolveHoleDims(v);
         const make = (name, diameter, depth, flared = false) => {
           // Cylinders run along local Y. Map it onto the picked face normal,
@@ -5906,7 +6322,9 @@ function act(n) {
           const obj = { type: "Cylinder", name, height, radius: diameter / 2 };
           if (flared)
             Object.assign(obj, {
-              radiusTop: Math.max(cbDia, dia + 0.01) / 2,
+              radiusTop:
+                cbDia / 2 +
+                lift * Math.tan(T.MathUtils.degToRad(v.sinkAngle / 2)),
               radiusBottom: dia / 2,
             });
           if (host) {
@@ -5930,7 +6348,15 @@ function act(n) {
         if (v.holeType === 1)
           tools.push(make("Counterbore Head", Math.max(cbDia, dia), cbDepth));
         if (v.holeType === 2)
-          tools.push(make("Countersink Cone", dia, cbDepth, true));
+          tools.push(
+            make(
+              "Countersink Cone",
+              dia,
+              (cbDia - dia) /
+                (2 * Math.tan(T.MathUtils.degToRad(v.sinkAngle / 2))),
+              true,
+            ),
+          );
         return tools;
       }
       if (host)
@@ -5939,6 +6365,14 @@ function act(n) {
           if (!next || facePatch(next) !== selectedFace?.patch)
             return notice("Click on the original face to position this hole");
           const p = next.point.clone().applyMatrix4(local);
+          if (propForm.elements.multi.checked) {
+            if (positions.length >= 31)
+              return notice("Accept these positions before adding more holes.");
+            positions.push({
+              x: +propForm.elements.x.value,
+              z: +propForm.elements.z.value,
+            });
+          }
           propForm.elements.x.value = p.x.toFixed(2);
           propForm.elements.z.value = p.y.toFixed(2);
           propForm.elements.x.dispatchEvent(
@@ -5949,7 +6383,7 @@ function act(n) {
         "Hole Specification",
         [
           {
-            title: "Hole Type & Standard (ANSI Metric)",
+            title: "Hole type and metric presets",
             fields: {
               holeType: {
                 label: "Type",
@@ -5966,7 +6400,13 @@ function act(n) {
                 options: ISO_SIZES.map((s) => s[0]),
                 value: 0,
               },
-              diameter: { label: "Diameter", value: 10, min: 0.5 },
+              diameter: { label: "Diameter (mm)", value: 10, min: 0.5 },
+              sinkAngle: {
+                label: "Included angle (°)",
+                value: 90,
+                min: 10,
+                max: 170,
+              },
               cboreDia: { label: "Head Dia (CB/CS)", value: 16, min: 1 },
               cboreDepth: { label: "Head / Blind Depth", value: 6, min: 0.5 },
             },
@@ -5974,6 +6414,15 @@ function act(n) {
           {
             title: "Positions",
             fields: {
+              ...(host
+                ? {
+                    multi: {
+                      label: "Keep previous positions",
+                      type: "checkbox",
+                      value: false,
+                    },
+                  }
+                : {}),
               x: {
                 label: host ? "Face X (mm)" : "X Position",
                 value: +(initial?.x ?? c.x).toFixed(2),
@@ -5991,12 +6440,41 @@ function act(n) {
           }),
         {
           icon: "Hole Wizard",
+          status: true,
           info: host
             ? "Click on the highlighted face to position the hole or enter local coordinates."
             : "Select a size or enter custom dimensions. The hole starts on the top plane.",
           onPreview: (v) => {
             previewGroup.traverse((o) => o.geometry?.dispose());
             previewGroup.clear();
+            const controls = propForm.elements;
+            const { dia, cbDia, cbDepth } = resolveHoleDims(v);
+            const sink = v.holeType === 2,
+              head = sink || v.holeType === 1;
+            controls.diameter.disabled = !!v.isoSize;
+            controls.cboreDia.disabled = !!v.isoSize || !head;
+            controls.cboreDepth.disabled =
+              v.holeType !== 3 && (v.holeType !== 1 || !!v.isoSize);
+            controls.sinkAngle.disabled = !sink;
+            const msg = propForm.querySelector(".work-status");
+            const valid = propForm.checkValidity() && (!head || cbDia > dia);
+            propForm.querySelector(".pm-ok").disabled = !valid;
+            msg.classList.toggle("invalid", !valid);
+            if (!valid) {
+              msg.textContent =
+                "Check dimensions. The head must be wider than the bore.";
+              return render();
+            }
+            msg.textContent =
+              (v.multi ? positions.length : 0) +
+              1 +
+              " × Ø" +
+              dia +
+              " mm" +
+              (head ? " · head Ø" + cbDia + " mm" : "") +
+              (v.holeType === 1 || v.holeType === 3
+                ? " · depth " + cbDepth + " mm"
+                : "");
             previewMat.depthTest = false;
             previewMat.opacity = 0.48;
             for (const op of holeTools(v)) {
@@ -6019,88 +6497,9 @@ function act(n) {
     }
 
     case "Revolved Cut":
-    case "Revolved Boss/Base": {
-      if (!f || !line(f))
-        return notice("Select a closed sketch to revolve");
-      const isCut = n === "Revolved Cut";
-      if (isCut && !names.length) return notice("Revolved Cut requires a target solid body");
-      const bx = getSketchBoundsX(f);
-      const left = bx ? bx.minX : Math.min(...(f.points || [[0, 0]]).map((p) => p[0])) - (f.radius || 0);
-      const clAxis = getSketchCenterlineAxisX(f);
-      const defaultAxisX =
-        clAxis !== null && clAxis <= left ? clAxis : +(left - 10).toFixed(2);
-      const previewMat = new T.MeshPhongMaterial({
-        color: 0xffc824,
-        transparent: true,
-        opacity: 0.56,
-        side: T.DoubleSide,
-      });
-      fit("Isometric");
-
-      return openPropertyManager(
-        isCut ? "Cut-Revolve" : "Revolve",
-        [
-          {
-            title: "Axis of Revolution & Direction 1",
-            fields: {
-              axisX: { label: "Axis of Revolution (X)", value: +defaultAxisX.toFixed(2) },
-              angle: { label: "Revolution Angle (°)", value: 360, min: 10, max: 360 },
-              ...(isCut ? { target: { label: "Target Body", options: names, value: 0 } } : {}),
-            },
-          },
-        ],
-        (v) => {
-          if (v.axisX > left + 0.01)
-            return notice("Choose an axis at or left of the sketch profile");
-          if (isCut) {
-            combine(others[v.target], sel, true, {
-              ...f,
-              revolve: true,
-              axisX: v.axisX,
-              angle: v.angle,
-              name: "Cut-Revolve" + (sel + 1),
-            });
-          } else {
-            change(
-              () =>
-                Object.assign(f, {
-                  revolve: true,
-                  axisX: v.axisX,
-                  angle: v.angle,
-                  sketchName: f.name,
-                  name: "Revolve" + (sel + 1),
-                }),
-              true,
-            );
-          }
-          tab = "Features";
-          ui();
-          fit("Isometric");
-        },
-        {
-          icon: n,
-          info:
-            clAxis !== null
-              ? `Centerline auto-detected at X = ${clAxis.toFixed(1)} mm. Max axis X = ${left.toFixed(1)} mm.`
-              : `Revolve closed contour around vertical axis (Max X = ${left.toFixed(1)} mm).`,
-          onPreview: (v) => {
-            previewGroup.traverse((o) => o.geometry?.dispose());
-            previewGroup.clear();
-            if (v.axisX <= left + 0.01 && v.angle >= 5) {
-              const g = geometry({ ...f, revolve: true, axisX: v.axisX, angle: v.angle });
-              previewGroup.add(new T.Mesh(g, previewMat));
-            }
-            render();
-          },
-          onCleanup: () => {
-            previewGroup.traverse((o) => o.geometry?.dispose());
-            previewGroup.clear();
-            previewMat.dispose();
-            render();
-          },
-        },
-      );
-    }
+    case "Revolved Boss/Base":
+      if (!line(f)) return chooseSupport(n);
+      return editRevolve(f, n === "Revolved Cut");
 
     case "Extruded Cut":
     case "Extruded Boss/Base": {
@@ -6184,62 +6583,10 @@ function act(n) {
     case "Hide/Show":
       return change(() => (f.hidden = !f.hidden));
 
-    case "Fillet":
-    case "Chamfer":
-      if (line(f)) return notice(`Select a solid body to apply ${n}`);
-      return openPropertyManager(
-        n,
-        [
-          {
-            title: `${n} Parameters`,
-            fields: {
-              radius: {
-                label: n === "Fillet" ? "Radius" : "Distance",
-                value: (n === "Fillet" ? f.fillet : f.chamfer) || 2.5,
-                min: 0,
-                max: 25,
-                step: 0.5,
-              },
-            },
-          },
-        ],
-        (v) =>
-          change(() => {
-            if (n === "Fillet") {
-              f.fillet = v.radius;
-              f.chamfer = 0;
-            } else {
-              f.chamfer = v.radius;
-              f.fillet = 0;
-            }
-          }),
-        { icon: n, info: `Applies constant-size ${n.toLowerCase()} to edges of ${f.name}.` },
-      );
-
-    case "Shell":
-      if (line(f)) return notice("Select a solid body to shell");
-      return openPropertyManager(
-        "Shell",
-        [
-          {
-            title: "Parameters",
-            fields: {
-              thickness: {
-                label: "Wall Thickness (D1)",
-                value: f.shell || 3,
-                min: 0,
-                max: 50,
-                step: 0.5,
-              },
-            },
-          },
-        ],
-        (v) => change(() => (f.shell = v.thickness)),
-        { icon: "Shell", info: "Hollows out the selected solid leaving thin walls (0 removes shell)." },
-      );
-
     case "Edit Feature":
     case "Smart Dimension": {
+      if (f.type === "Sketch" && f.revolve && n === "Edit Feature")
+        return editRevolve(f, false, true);
       if (f.type === "Sketch" && f.depth && !f.revolve && n === "Edit Feature")
         return editExtrusion(f, false, true);
       if (f.type === "Sketch")
@@ -6318,89 +6665,12 @@ function act(n) {
     }
 
     case "Duplicate":
-    case "Linear Pattern":
-    case "Circular Pattern":
-    case "Mirror": {
-      const clone = (axis, delta) => {
-        const c = structuredClone(f);
-        c.name += "-" + (doc.items.length + 1);
-        move(c, axis, delta);
-        sel = doc.items.push(c) - 1;
-        return c;
-      };
-      if (n === "Duplicate")
-        return change(() => clone("x", size(f).x + 10), true);
-      if (n === "Mirror")
-        return openPropertyManager(
-          "Mirror",
-          [
-            {
-              title: "Mirror Face / Plane",
-              fields: {
-                plane: {
-                  label: "Mirror Plane",
-                  options: ["Right Plane", "Top Plane", "Front Plane"],
-                  value: 0,
-                },
-              },
-            },
-          ],
-          (v) =>
-            change(() => {
-              const c = clone("x", 0);
-              c.flip = v.plane;
-            }, true),
-          { icon: "Mirror" },
-        );
-      if (n === "Circular Pattern")
-        return openPropertyManager(
-          "Circular Pattern",
-          [
-            {
-              title: "Parameters",
-              fields: {
-                axis: { label: "Pattern Axis", options: ["Y", "Z", "X"], value: 0 },
-                count: { label: "Instances", value: 4, min: 2, max: 36 },
-                angle: { label: "Total Angle (°)", value: 360, min: 15, max: 360 },
-              },
-            },
-          ],
-          (v) =>
-            change(() => {
-              const cnt = Math.min(36, Math.max(2, Math.floor(v.count)));
-              const step = v.angle / cnt;
-              const rotKey = ["ry", "rz", "rx"][v.axis];
-              for (let i = 1; i < cnt; i++) {
-                const c = structuredClone(f);
-                c.name += "-CP" + i;
-                c[rotKey] = (c[rotKey] || 0) + step * i;
-                sel = doc.items.push(c) - 1;
-              }
-            }, true),
-          { icon: "Circular Pattern" },
-        );
-
-      return openPropertyManager(
-        "Linear Pattern",
-        [
-          {
-            title: "Direction 1",
-            fields: {
-              axis: { label: "Direction Axis", options: ["X", "Y", "Z"], value: 0 },
-              spacing: { label: "Spacing", value: +(size(f).x + 5).toFixed(1) },
-              count: { label: "Number of Instances", value: 3, min: 2, max: 50 },
-            },
-          },
-        ],
-        (v) =>
-          change(() => {
-            for (let i = 1; i < Math.min(50, Math.floor(v.count)); i++) {
-              clone("xyz"[v.axis], v.spacing * i);
-            }
-          }, true),
-        { icon: "Linear Pattern" },
-      );
-    }
+      return change(() => {
+        const copy = structuredClone(f);
+        copy.name += "-" + (doc.items.length + 1);
+        move(copy, "x", size(f).x + 10);
+        sel = doc.items.push(copy) - 1;
+      }, true);
 
     case "Combine":
     case "Subtract":
@@ -6468,6 +6738,17 @@ function act(n) {
 // GLOBAL CLICK DELEGATION, FILE IO & KEYBOARD SHORTCUTS
 // ============================================================================
 document.addEventListener("click", (e) => {
+  const more = e.target.closest("[data-tools]");
+  if (more) {
+    const name = more.dataset.tools;
+    if ($("#menu")?.dataset.group === name) return closePopups();
+    const menu = openMenuPopover(
+      flyouts[name],
+      more.parentElement.getBoundingClientRect(),
+    );
+    menu.dataset.group = name;
+    return;
+  }
   const menuBtn = e.target.closest("[data-menu]");
   if (menuBtn) {
     e.stopPropagation();

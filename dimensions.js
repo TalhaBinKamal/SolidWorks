@@ -45,6 +45,8 @@ export function arcPath(e, pt, scale) {
 }
 
 function vertices(e) {
+  if (e.kind === "point") return [[e.cx, e.cy]];
+  if (e.controls) return e.controls;
   if (e.points) return e.points;
   if (e.kind === "rect")
     return [
@@ -67,6 +69,12 @@ function resolve(sk, ref) {
     const g = e.kind === "arc" ? arcGeometry(e) : { a: [e.cx, e.cy], r: e.r };
     if (!g) return null;
     return ref.type === "center" ? { a: g.a, e } : { ...g, e };
+  }
+  if (ref.type === "width") {
+    const u = unit([e.x2 - e.x1, e.y2 - e.y1]),
+      normal = [-u[1], u[0]];
+    const c = [(e.x1 + e.x2) / 2, (e.y1 + e.y2) / 2];
+    return { a: add(c, normal, e.r), b: add(c, normal, -e.r), e };
   }
   const pts = vertices(e),
     i = ref.i || 0;
@@ -105,6 +113,21 @@ export function pickReference(sk, p, tol, support = []) {
   consider({ type: "origin", a: [0, 0] });
   for (const e of sk.entities) {
     const id = e.id;
+    if (e.kind === "point" || e.controls) {
+      vertices(e).forEach((_, i) => consider({ type: "vertex", id, i }));
+      continue;
+    }
+    if (e.kind === "slot") {
+      const d = length(sub(p, projected(p, [e.x1, e.y1], [e.x2, e.y2], true)));
+      if (
+        Math.abs(d - e.r) <= tol &&
+        Math.abs(d - e.r) < d &&
+        Math.abs(d - e.r) < score
+      ) {
+        score = Math.abs(d - e.r);
+        best = { type: "width", id };
+      }
+    }
     if (e.kind === "circle" || e.kind === "arc") {
       consider({ type: "center", id });
       consider({ type: "round", id });
@@ -208,8 +231,11 @@ export function proposeDimension(sk, refs, p, shift = false, mode = "auto") {
       );
   }
   const d = { entityId: r.id || s?.id, tx: p[0], ty: p[1], refs: [r] };
-  if (s) {
-    if (!b) return null;
+  if (r.type === "width") {
+    if (s) return null;
+    Object.assign(d, { kind: "slotWidth", orient: "A", value: a.e.r * 2 });
+  } else if (s) {
+    if (!b || s.type === "width") return null;
     if (a.b && b.b) {
       const c = intersection(a, b);
       if (c) {
@@ -250,7 +276,12 @@ export function proposeDimension(sk, refs, p, shift = false, mode = "auto") {
           d.kind = Math.abs(u[0] - v[0]) < eps ? "rectHeight" : "rectWidth";
         else if (["line", "centerline"].includes(a.e.kind) && !a.b && !b.b)
           d.kind = "lineLength";
-        else d.readOnly = true;
+        else if (a.e.kind === "ellipse" && (r.i === 0 || s.i === 0)) {
+          d.kind = "ellipseRadius";
+          d.index = r.i || s.i;
+          d.orient = "A";
+          d.value = length(sub(u, v));
+        } else d.readOnly = true;
       }
     }
     d.refs = [r, s];
@@ -316,6 +347,8 @@ function geometry(sk, d) {
         : Math.min(e.x1, e.x2);
     return { a: [x, e.y1], b: [x, e.y2], orient: "V" };
   }
+  if (d.kind === "ellipseRadius")
+    return { a: e.controls[0], b: e.controls[d.index], orient: "A" };
   if (d.kind === "spacing") {
     if (!a || !b) return null;
     const [p, q] = spacing(a, b);
@@ -365,7 +398,8 @@ export function driveDimension(sk, d, val) {
     if (d.orient === "V") v[0] = 0;
     const [dx, dy] = add([0, 0], unit(v), val - length(v));
     const e = b.e;
-    if (e.kind === "circle") {
+    if (e.controls) e.controls = e.controls.map((p) => add(p, [dx, dy]));
+    else if (e.kind === "circle" || e.kind === "point") {
       e.cx += dx;
       e.cy += dy;
     } else if (e.kind === "polygon")
@@ -398,6 +432,7 @@ export function sameDimension(d, q) {
     return (
       d.orient === q.orient && JSON.stringify(d.refs) === JSON.stringify(q.refs)
     );
+  if (d.kind === "ellipseRadius") return d.index === q.index;
   if (d.kind === "lineLength") return (d.orient || "A") === (q.orient || "A");
   return true;
 }

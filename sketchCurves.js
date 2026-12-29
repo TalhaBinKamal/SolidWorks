@@ -1,0 +1,379 @@
+import * as T from "three";
+import { arcGeometry } from "./dimensions";
+
+const tau = 2 * Math.PI,
+  eps = 1e-6;
+export const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
+const add = (a, b, k = 1) => [a[0] + k * b[0], a[1] + k * b[1]];
+const cross = (u, v) => u[0] * v[1] - u[1] * v[0];
+const polar = (a, r, t) => add(a, [Math.cos(t), Math.sin(t)], r);
+const angle = (a, b) => Math.atan2(b[1] - a[1], b[0] - a[0]);
+const unit = (a, b) => sub(b, a).map((x) => x / distance(a, b));
+const normal = ([x, y]) => [-y, x];
+const seq = (n, fn) => Array.from({ length: n + 1 }, (_, i) => fn(i / n));
+export const segment = (a, b, kind = "line") => ({
+  kind,
+  x1: a[0],
+  y1: a[1],
+  x2: b[0],
+  y2: b[1],
+});
+export function arc(a, r, start, delta) {
+  const end = polar(a, r, start + delta),
+    mid = polar(a, r, start + delta / 2);
+  return { ...segment(polar(a, r, start), end, "arc"), x3: mid[0], y3: mid[1] };
+}
+export function trace(e) {
+  if (e.kind === "point") return [[e.cx, e.cy]];
+  if (e.kind === "circle")
+    return seq(96, (t) => polar([e.cx, e.cy], e.r, t * tau));
+  if (e.kind === "arc") {
+    const g = arcGeometry(e);
+    if (g)
+      return seq(Math.max(6, Math.ceil((Math.abs(g.delta) * 96) / tau)), (t) =>
+        polar(g.a, g.r, g.start + t * g.delta),
+      );
+  }
+  if (e.kind === "ellipse") {
+    const [a, b, c] = e.controls,
+      u = sub(b, a),
+      v = sub(c, a);
+    return seq(96, (t) =>
+      add(add(a, u, Math.cos(t * tau)), v, Math.sin(t * tau)),
+    );
+  }
+  if (e.kind === "spline") {
+    const curve = new T.CatmullRomCurve3(
+      e.controls.map((p) => new T.Vector3(...p, 0)),
+      !!e.closed,
+    );
+    return curve
+      .getPoints(Math.max(16, 16 * e.controls.length))
+      .map((p) => [p.x, p.y]);
+  }
+  if (e.kind === "polygon") return [...e.points, e.points[0]];
+  const a = [e.x1, e.y1],
+    b = [e.x2, e.y2];
+  if (e.kind === "rect") return [a, [e.x2, e.y1], b, [e.x1, e.y2], a];
+  if (e.kind === "slot") {
+    const t = angle(a, b);
+    const half = (p, t) => seq(48, (u) => polar(p, e.r, t + Math.PI * u));
+    const start = half(a, t + Math.PI / 2);
+    return [...start, ...half(b, t - Math.PI / 2), start[0]];
+  }
+  return [a, b];
+}
+export const sketchTools = {
+  "Midpoint Line": ["Midpoint", "End"],
+  Point: ["Position"],
+  "3 Point Corner Rectangle": ["First corner", "End of side", "Opposite side"],
+  "3 Point Center Rectangle": ["Center", "Midpoint of side", "Corner"],
+  Parallelogram: ["First corner", "End of side", "Third corner"],
+  "Perimeter Circle": ["First point", "Second point", "Third point"],
+  "3 Point Arc": ["Start", "End", "Point on arc"],
+  "Centerpoint Arc": ["Center", "Start", "End direction"],
+  "Tangent Arc": ["Line or arc endpoint", "End"],
+  Ellipse: ["Center", "First radius", "Second radius"],
+  Spline: [
+    "Fit points · Enter or double-click to finish · Click the start to close",
+  ],
+  "Straight Slot": ["Start center", "End center", "Width"],
+  "Centerpoint Straight Slot": ["Midpoint", "End center", "Width"],
+  "3 Point Arc Slot": ["Start", "End", "Point on arc", "Width"],
+  "Centerpoint Arc Slot": ["Center", "Start", "End direction", "Width"],
+  "Regular Polygon": ["Center", "Vertex"],
+};
+export function construct(tool, p, sk, closed = false, sides = 6) {
+  const [a, b, c, d] = p;
+  const fail = (msg) => {
+    throw Error(msg);
+  };
+  if (tool === "Point") return { kind: "point", cx: a[0], cy: a[1] };
+  if (!b || distance(a, b) < eps) fail("Pick distinct points.");
+  if (tool === "Spline") return { kind: "spline", controls: p, closed };
+  if (tool === "Midpoint Line") return segment(add(a, sub(a, b)), b);
+  const u = unit(a, b),
+    v = normal(u),
+    r = distance(a, b);
+  const polygon = (points) => ({ kind: "polygon", points });
+  if (tool === "Regular Polygon")
+    return polygon(
+      seq(sides, (t) => polar(a, r, angle(a, b) + t * tau)).slice(0, -1),
+    );
+  if (tool === "Tangent Arc") {
+    let tangent;
+    for (const e of sk?.entities || []) {
+      if (!["line", "arc", "centerline"].includes(e.kind)) continue;
+      for (const [end, other, k] of [
+        [[e.x1, e.y1], [e.x2, e.y2], -1],
+        [[e.x2, e.y2], [e.x1, e.y1], 1],
+      ]) {
+        if (distance(end, a) > eps) continue;
+        const g = e.kind === "arc" && arcGeometry(e);
+        tangent = g
+          ? normal(unit(g.a, a)).map((x) => x * k * Math.sign(g.delta))
+          : unit(other, end);
+      }
+    }
+    if (!tangent) fail("Snap to the end of a line or arc.");
+    const h = 2 * cross(tangent, sub(b, a));
+    if (Math.abs(h) < eps) fail("Move the end off the tangent.");
+    const center = add(a, normal(tangent), (r * r) / h);
+    const t = angle(center, a),
+      delta = angle(center, b) - t;
+    return arc(
+      center,
+      distance(center, a),
+      t,
+      delta * h < 0 ? delta + Math.sign(h) * tau : delta,
+    );
+  }
+  if (!c) fail("Pick the next point.");
+  const w = cross(u, sub(c, a));
+  if (tool.includes("Straight Slot")) {
+    if (Math.abs(w) < 0.01) fail("Pick a nonzero slot width.");
+    return {
+      ...segment(
+        tool.startsWith("Centerpoint") ? add(a, sub(a, b)) : a,
+        b,
+        "slot",
+      ),
+      r: Math.abs(w),
+    };
+  }
+  if (
+    tool.includes("Rectangle") ||
+    tool === "Parallelogram" ||
+    tool === "Ellipse"
+  ) {
+    if (Math.abs(w) < 0.001) fail("Pick a nonzero height.");
+    if (tool === "Ellipse")
+      return { kind: "ellipse", controls: [a, b, add(a, v, w)] };
+    const shift = tool === "Parallelogram" ? sub(c, b) : v.map((x) => x * w);
+    if (tool === "3 Point Center Rectangle") {
+      const q = add(a, sub(a, b));
+      return polygon([
+        add(q, shift, -1),
+        add(b, shift, -1),
+        add(b, shift),
+        add(q, shift),
+      ]);
+    }
+    return polygon([a, b, add(b, shift), add(a, shift)]);
+  }
+  const delta = wrap(angle(a, c) - angle(a, b) + Math.PI) - Math.PI;
+  const g = tool.startsWith("Centerpoint")
+    ? { a, r, start: angle(a, b), delta }
+    : arcGeometry({ ...segment(a, b), x3: c[0], y3: c[1] });
+  if (!g || Math.abs(g.delta) < eps || distance(a, c) < eps)
+    fail("Choose three distinct points defining a curve.");
+  if (tool === "Perimeter Circle")
+    return { kind: "circle", cx: g.a[0], cy: g.a[1], r: g.r };
+  if (!tool.endsWith("Slot")) return arc(g.a, g.r, g.start, g.delta);
+  if (!d) return arc(g.a, g.r, g.start, g.delta);
+  const thickness = Math.abs(distance(g.a, d) - g.r);
+  if (thickness < 0.01 || thickness >= g.r)
+    fail("Choose a half width smaller than the arc radius.");
+  const path = (rad) => seq(96, (t) => polar(g.a, rad, g.start + t * g.delta));
+  const end = g.start + g.delta,
+    sign = Math.sign(g.delta);
+  const cap = (t, s) =>
+    seq(32, (x) =>
+      polar(polar(g.a, g.r, t), thickness, t + s + sign * x * Math.PI),
+    ).slice(1, -1);
+  if (
+    Math.abs(g.delta) > Math.PI &&
+    distance(path(g.r)[0], path(g.r).at(-1)) <= 2 * thickness
+  )
+    fail("Reduce the slot width to separate its ends.");
+  return polygon([
+    ...path(g.r + thickness),
+    ...cap(end, 0),
+    ...path(g.r - thickness).reverse(),
+    ...cap(g.start, Math.PI),
+  ]);
+}
+
+// Parameterize the picked edge so only the interval between intersections
+// is removed. Keep the surviving circular portions as dimensionable arcs.
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
+const wrap = (t) => ((t % tau) + tau) % tau;
+function edge(e) {
+  const g =
+    e.kind === "circle"
+      ? { a: [e.cx, e.cy], r: e.r, start: 0, delta: tau }
+      : e.kind === "arc" && arcGeometry(e);
+  if (g)
+    return {
+      g,
+      at: (t) => polar(g.a, g.r, g.start + g.delta * t),
+      param: (p) => {
+        const raw = wrap((angle(g.a, p) - g.start) * Math.sign(g.delta));
+        return (tau - raw < eps ? 0 : raw) / Math.abs(g.delta);
+      },
+      part: (t, u) => arc(g.a, g.r, g.start + g.delta * t, g.delta * (u - t)),
+    };
+  const a = [e.x1, e.y1],
+    d = sub([e.x2, e.y2], a);
+  const at = (t) => add(a, d, t);
+  return {
+    a,
+    d,
+    at,
+    param: (p) => dot(sub(p, a), d) / dot(d, d),
+    part: (t, u) => segment(at(t), at(u), e.kind),
+  };
+}
+function intersections(l, m) {
+  if (!l.g && !m.g) {
+    const det = cross(l.d, m.d);
+    return Math.abs(det) < eps ? [] : [l.at(cross(sub(m.a, l.a), m.d) / det)];
+  }
+  if (!l.g) return intersections(m, l);
+  const { a, r } = l.g;
+  if (!m.g) {
+    const t = m.param(a),
+      q = m.at(t),
+      hh = r * r - distance(q, a) ** 2;
+    if (hh < -eps) return [];
+    const dt = Math.sqrt(Math.max(0, hh) / dot(m.d, m.d));
+    return [m.at(t - dt), m.at(t + dt)];
+  }
+  const d = distance(a, m.g.a);
+  if (d < eps) return [];
+  const x = (r * r - m.g.r * m.g.r + d * d) / (2 * d),
+    hh = r * r - x * x;
+  if (hh < -eps) return [];
+  const u = unit(a, m.g.a),
+    p = add(a, u, x),
+    v = normal(u);
+  return [1, -1].map((k) => add(p, v, k * Math.sqrt(Math.max(0, hh))));
+}
+function edges(e) {
+  if (["circle", "line", "centerline", "arc"].includes(e.kind)) return [e];
+  const pts = trace(e);
+  return pts.slice(1).map((p, i) => segment(pts[i], p));
+}
+export function editEdge(e, pt, entities, action) {
+  const parts = edges(e);
+  if (!parts.length) return [];
+  if (
+    !["circle", "line", "centerline", "rect", "polygon", "arc"].includes(
+      e.kind,
+    ) ||
+    e.fillets?.[0]
+  )
+    throw Error("Pick a line, arc, circle or straight contour.");
+  const gap = (s) => {
+    const l = edge(s);
+    return distance(l.at(T.MathUtils.clamp(l.param(pt), 0, 1)), pt);
+  };
+  const pick = parts.reduce((a, b) => (gap(a) < gap(b) ? a : b));
+  const l = edge(pick),
+    t = l.param(pt),
+    hits = [];
+  const others = parts.filter((s) => s !== pick);
+  if (action === "Split Entities") {
+    if (pick.kind === "circle")
+      return [l.part(t, t + 0.5), l.part(t + 0.5, t + 1)];
+    if (!(t > eps && t < 1 - eps)) throw Error("Click inside the segment.");
+    return [...others, l.part(0, t), l.part(t, 1)];
+  }
+  for (const x of entities) {
+    if (x === e) continue;
+    for (const m of edges(x).map(edge)) {
+      for (const p of intersections(l, m)) {
+        const u = m.param(p);
+        if (u >= -eps && u <= 1 + eps) hits.push(l.param(p));
+      }
+    }
+  }
+  hits.sort((x, y) => x - y);
+  if (action === "Extend Entities") {
+    if (l.g || parts.length > 1)
+      throw Error("Pick the end of a straight line.");
+    const u =
+      t < 0.5 ? hits.findLast((v) => v < -eps) : hits.find((v) => v > 1 + eps);
+    if (u == null) throw Error("No intersecting boundary in that direction.");
+    return [t < 0.5 ? l.part(u, 1) : l.part(0, u)];
+  }
+  const inner = hits.filter((v) => v > eps && v < 1 - eps);
+  if (pick.kind === "circle" && hits.length) {
+    const a = hits.findLast((v) => v < t) ?? hits.at(-1) - 1,
+      b = hits.find((v) => v >= t) ?? hits[0] + 1;
+    if (a + 1 - b < eps)
+      throw Error("Two intersections are needed to trim a circle.");
+    return [l.part(b, a + 1)];
+  }
+  const a = inner.findLast((v) => v < t) ?? 0,
+    b = inner.find((v) => v >= t) ?? 1;
+  if (a > eps) others.push(l.part(0, a));
+  if (b < 1 - eps) others.push(l.part(b, 1));
+  return others;
+}
+
+export function transformEntity(e, fn, k = 1) {
+  const out = { ...e };
+  if (e.kind === "rect") {
+    const pts = trace(e).slice(0, 4).map(fn);
+    if (Math.abs(pts[0][1] - pts[1][1]) > eps) {
+      if (e.fillets?.[0])
+        throw Error("Rotate a rectangle before rounding its corners.");
+      return {
+        id: e.id,
+        kind: "polygon",
+        points: pts,
+        construction: e.construction,
+      };
+    }
+    [out.x1, out.y1] = pts[0];
+    [out.x2, out.y2] = pts[2];
+    if (e.fillets) out.fillets = e.fillets.map((x) => x * k);
+  } else if (e.controls) out.controls = e.controls.map(fn);
+  else if (e.points) out.points = e.points.map(fn);
+  else if (e.cx != null) [out.cx, out.cy] = fn([e.cx, e.cy]);
+  else
+    for (const i of [1, 2, 3]) {
+      if (e["x" + i] != null)
+        [out["x" + i], out["y" + i]] = fn([e["x" + i], e["y" + i]]);
+    }
+  if (e.r) out.r = e.r * k;
+  return out;
+}
+
+export function cornerPieces(segments, amount, round) {
+  const [one, two] = segments;
+  let origin, a, b;
+  for (const [p, q] of [trace(one), trace(one).reverse()]) {
+    for (const [s, t] of [trace(two), trace(two).reverse()]) {
+      if (distance(p, s) < eps) {
+        origin = p;
+        a = q;
+        b = t;
+      }
+    }
+  }
+  if (!origin) throw Error("Select two straight lines sharing an endpoint.");
+  const u = unit(origin, a),
+    v = unit(origin, b);
+  const half = Math.acos(T.MathUtils.clamp(dot(u, v), -1, 1)) / 2;
+  const trim = round ? amount / Math.tan(half) : amount;
+  if (
+    Math.abs(cross(u, v)) < eps ||
+    trim >= Math.min(distance(origin, a), distance(origin, b))
+  )
+    throw Error("Choose a smaller size or a different corner.");
+  const p = add(origin, u, trim),
+    q = add(origin, v, trim);
+  let join = segment(p, q);
+  if (round) {
+    const mid = add(
+      origin,
+      unit([0, 0], add(u, v)),
+      amount * (1 / Math.sin(half) - 1),
+    );
+    join = { ...join, kind: "arc", x3: mid[0], y3: mid[1] };
+  }
+  return [segment(a, p), join, segment(q, b)];
+}

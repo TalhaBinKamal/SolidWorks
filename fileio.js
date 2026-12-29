@@ -1,3 +1,5 @@
+import { wirePoints } from "./sketcher";
+import { arcGeometry } from "./dimensions";
 // SOLIDWORKS 2014 Multi-Format CAD File I/O Engine
 // Exports verified standards-compliant CAD formats that open directly in desktop Windows SOLIDWORKS:
 // - 3D CAD Exchange: STEP AP214/AP203 (ISO 10303-21 ADVANCED_BREP), IGES 5.3 (Type 128), ACIS SAT v7.0 B-Rep
@@ -1491,15 +1493,58 @@ function exportDXF(doc, meshes, unitKey = "mm") {
     if (sketches.length && !meshes.length) {
       for (const sk of sketches) {
         for (const e of sk.entities) {
-          if (e.kind === "line" || e.kind === "centerline") {
-            addLine(e.x1, e.y1, e.x2, e.y2, e.kind === "centerline" ? "CENTER" : "VISIBLE");
-          } else if (e.kind === "rect") {
-            addLine(e.x1, e.y1, e.x2, e.y1);
-            addLine(e.x2, e.y1, e.x2, e.y2);
-            addLine(e.x2, e.y2, e.x1, e.y2);
-            addLine(e.x1, e.y2, e.x1, e.y1);
-          } else if (e.kind === "circle") {
-            addCircle(e.cx, e.cy, e.r);
+          const layer =
+            e.kind === "centerline" || e.construction ? "CENTER" : "VISIBLE";
+          if (e.kind === "circle") addCircle(e.cx, e.cy, e.r, layer);
+          else if (e.kind === "point") {
+            trackPt(e.cx * scale, e.cy * scale);
+            pe(0, "POINT");
+            pe(8, layer);
+            pe(10, r4(e.cx * scale));
+            pe(20, r4(e.cy * scale));
+          } else if (e.kind === "arc" && arcGeometry(e)) {
+            const { a, r, start, delta } = arcGeometry(e);
+            const deg = (t) => ((t * 180) / Math.PI + 720) % 360;
+            addArc(
+              ...a,
+              r,
+              deg(start + Math.min(delta, 0)),
+              deg(start + Math.max(delta, 0)),
+              layer,
+            );
+          } else if (e.kind === "slot") {
+            const angle = Math.atan2(e.y2 - e.y1, e.x2 - e.x1);
+            const deg = (angle * 180) / Math.PI;
+            const x = -Math.sin(angle) * e.r,
+              y = Math.cos(angle) * e.r;
+            for (const s of [-1, 1])
+              addLine(
+                e.x1 + s * x,
+                e.y1 + s * y,
+                e.x2 + s * x,
+                e.y2 + s * y,
+                layer,
+              );
+            addArc(
+              e.x1,
+              e.y1,
+              e.r,
+              (deg + 450) % 360,
+              (deg + 630) % 360,
+              layer,
+            );
+            addArc(
+              e.x2,
+              e.y2,
+              e.r,
+              (deg + 630) % 360,
+              (deg + 450) % 360,
+              layer,
+            );
+          } else {
+            const pts = wirePoints(e);
+            for (let i = 1; i < pts.length; i++)
+              addLine(...pts[i - 1], ...pts[i], layer);
           }
         }
       }

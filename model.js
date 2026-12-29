@@ -1,3 +1,6 @@
+import { blockBlend, cavityTool } from "./modifiers";
+import { formGeometry, revolveGeometry } from "./solidFeatures";
+import { wirePoints } from "./sketcher";
 import { sheetGeometry } from "./sheetMetal";
 import { memberGeometry, boxFrame } from "./members";
 import { surfaceGeometry } from "./surfaces";
@@ -342,7 +345,7 @@ function addHole(s, x, y, r) {
   s.holes.push(p);
 }
 
-function extrudeShape(s, d, b = 0, chamfer = 0, draftDeg = 0) {
+function extrudeShape(s, d, b = 0, chamfer = 0, draftDeg = 0, inset = false) {
   const bevel = Math.min(Math.max(b, chamfer), Math.max(0, d / 2 - 0.05));
   const segs = chamfer > b ? 1 : 3;
   const g = new T.ExtrudeGeometry(s, {
@@ -350,6 +353,7 @@ function extrudeShape(s, d, b = 0, chamfer = 0, draftDeg = 0) {
     bevelEnabled: bevel > 0.001,
     bevelThickness: bevel,
     bevelSize: bevel,
+    bevelOffset: inset ? -bevel : 0,
     bevelSegments: segs,
     curveSegments: 48,
   });
@@ -420,6 +424,8 @@ function shape(f) {
   let s = new T.Shape();
   const { width: w, height: h, radius: r, length: l, depth: d } = f;
   switch (f.type) {
+    case "Form":
+      return formGeometry(f, geometry);
     case "SheetMetal":
       return sheetGeometry(f);
     case "Surface":
@@ -543,11 +549,12 @@ function shape(f) {
         -l / 2,
       );
     case "Block":
+      if (f.blend && (f.fillet || f.chamfer)) return blockBlend(f);
       return makeRoundedBox(w, h, d, f.fillet || 0, f.chamfer || 0);
     case "Cylinder": {
       if (f.fillet || f.chamfer) {
         s.absarc(0, 0, r, 0, tau);
-        return extrudeShape(s, h, f.fillet || 0, f.chamfer || 0)
+        return extrudeShape(s, h, f.fillet || 0, f.chamfer || 0, 0, f.blend)
           .translate(0, 0, -h / 2)
           .rotateX(-tau / 4);
       }
@@ -586,7 +593,14 @@ function shape(f) {
               new T.Vector3(f.span || 70, f.height || 55, 0),
             ];
       const curve = new T.CatmullRomCurve3(pathPts);
-      return new T.TubeGeometry(curve, 64, f.radius || 8, 32, false);
+      const circle = new T.Shape();
+      circle.absarc(0, 0, f.radius || 8, 0, tau);
+      return new T.ExtrudeGeometry(circle, {
+        steps: 64,
+        extrudePath: curve,
+        bevelEnabled: false,
+        curveSegments: 16,
+      });
     }
     case "Loft": {
       const hLoft = f.height || 50;
@@ -680,6 +694,7 @@ function shape(f) {
         ? extractThinFeatureShapes(f, f.thinWall || 3)
         : extractSketchShapes(f);
 
+      if (f.revolve && f.axisKind != null) return revolveGeometry(shapes, f);
       if (f.revolve) {
         const mainShape = shapes[0];
         if (!mainShape) return new T.BufferGeometry();
@@ -700,25 +715,22 @@ function shape(f) {
       if (!d) {
         // Un-extruded 3D sketch preview wire
         const allPts = [];
-        for (const sh of shapes) {
-          const loop = sh.getPoints(48);
-          for (let i = 0; i < loop.length; i++) {
-            allPts.push(new T.Vector3(loop[i].x, loop[i].y, 0));
+        for (const e of f.entities) {
+          const pts = wirePoints(e);
+          if (e.kind === "point") {
+            const [x, y] = pts[0];
+            allPts.push(
+              new T.Vector3(x - 1, y, 0),
+              new T.Vector3(x + 1, y, 0),
+              new T.Vector3(x, y - 1, 0),
+              new T.Vector3(x, y + 1, 0),
+            );
           }
-          for (const hp of sh.holes) {
-            const hl = hp.getPoints(36);
-            for (const p of hl) allPts.push(new T.Vector3(p.x, p.y, 0));
-          }
-        }
-        if (!allPts.length && f.entities?.length) {
-          for (const e of f.entities) {
-            if (e.kind === "line" || e.kind === "centerline") {
-              allPts.push(
-                new T.Vector3(e.x1, e.y1, 0),
-                new T.Vector3(e.x2, e.y2, 0),
-              );
-            }
-          }
+          for (let i = 1; i < pts.length; i++)
+            allPts.push(
+              new T.Vector3(...pts[i - 1], 0),
+              new T.Vector3(...pts[i], 0),
+            );
         }
         return new T.BufferGeometry().setFromPoints(
           allPts.length ? allPts : [new T.Vector3(0, 0, 0)],
@@ -734,6 +746,7 @@ function shape(f) {
           f.fillet || 0,
           f.chamfer || 0,
           f.draft || 0,
+          f.blend,
         );
         if (f.endCondition === "Mid Plane") g.translate(0, 0, -totalDepth / 2);
         else if (f.reverse) g.translate(0, 0, -d);
@@ -754,6 +767,16 @@ function shape(f) {
 
 export function geometry(f) {
   let g = shape(f);
+  if (f.shell > 0 && f.opening != null) {
+    const ev = new Evaluator();
+    ev.useCDTClipping = true;
+    ev.useGroups = false;
+    g = ev.evaluate(
+      new Brush(g),
+      new Brush(cavityTool(f)),
+      SUBTRACTION,
+    ).geometry;
+  }
   if (f.type === "Surface" || f.command === "Parting Surfaces") g.userData.surface = true;
   if (f.faceOffset) g.translate(0, 0, f.faceOffset);
   if (f.support) {
@@ -770,7 +793,7 @@ export function geometry(f) {
   ev.useCDTClipping = true;
   ev.useGroups = false;
 
-  if (f.shell && f.shell > 0 && g.index !== undefined) {
+  if (f.shell && f.shell > 0 && f.opening == null && g.index !== undefined) {
     const box = new T.Box3().setFromBufferAttribute(g.attributes.position);
     const sz = box.getSize(new T.Vector3());
     const ctr = box.getCenter(new T.Vector3());
@@ -799,6 +822,14 @@ export function geometry(f) {
     const a = [1, 1, 1];
     a[f.flip] = -1;
     g.scale(...a);
+    // Reflections invert the winding. Preserve outward normals for further booleans.
+    if (!g.index)
+      g.setIndex(
+        Array.from({ length: g.attributes.position.count }, (_, i) => i),
+      );
+    const idx = g.index.array;
+    for (let i = 0; i + 2 < idx.length; i += 3)
+      [idx[i], idx[i + 1]] = [idx[i + 1], idx[i]];
   }
   return g;
 }
