@@ -67,10 +67,17 @@ import {
   extractThinFeatureShapes,
   solveSketch,
   getSketchBoundsX,
+  getSketchLoops2D,
   hitTestSketchEntity,
   collectSketchSnaps,
   renderSketchSvg,
 } from "./sketcher";
+import {
+  evaluateInterference,
+  buildCurvatureAnalysisOverlay,
+  checkGeometry,
+  computeSectionProperties,
+} from "./evaluate.js";
 import {
   SAVE_FORMATS,
   UNIT_SCALES,
@@ -283,7 +290,65 @@ const model = new T.Group();
 const helpers = new T.Group();
 const previewGroup = new T.Group();
 const explodeLines = new T.Group();
-scene.add(model, helpers, previewGroup, explodeLines);
+const evalGroup = new T.Group();
+const comMarkerGroup = new T.Group();
+scene.add(model, helpers, previewGroup, explodeLines, evalGroup, comMarkerGroup);
+
+let evalMode = "";
+let showComMarker = false;
+let rebuildTimings = [];
+let totalRebuildMs = 0;
+
+function clearEvalOverlay() {
+  evalGroup.traverse((o) => {
+    o.geometry?.dispose();
+    if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+    else o.material?.dispose();
+  });
+  evalGroup.clear();
+  evalMode = "";
+}
+
+function updateComMarker() {
+  comMarkerGroup.traverse((o) => {
+    o.geometry?.dispose();
+    o.material?.dispose();
+  });
+  comMarkerGroup.clear();
+  if (!showComMarker) return;
+  const solidMeshes = model.children.filter(
+    (o) => o.isMesh && !o.geometry?.userData?.surface,
+  );
+  if (!solidMeshes.length) return;
+  const mp = massProperties(solidMeshes, doc.material);
+  if (mp.volumeMm3 < 1e-4) return;
+  const c = mp.centerOfMass;
+  const box = new T.Box3().setFromObject(model);
+  const span = box.isEmpty() ? 40 : box.getSize(new T.Vector3()).length();
+  const r = Math.max(2.2, Math.min(8, span * 0.028));
+  const arm = r * 3.4;
+  const sphere = new T.Mesh(
+    new T.SphereGeometry(r, 20, 14),
+    new T.MeshBasicMaterial({ color: 0xe91e78, depthTest: false }),
+  );
+  sphere.position.copy(c);
+  sphere.renderOrder = 100;
+  const lineMat = new T.LineBasicMaterial({ color: 0xe91e78, depthTest: false });
+  const axesPts = [
+    new T.Vector3(c.x - arm, c.y, c.z),
+    new T.Vector3(c.x + arm, c.y, c.z),
+    new T.Vector3(c.x, c.y - arm, c.z),
+    new T.Vector3(c.x, c.y + arm, c.z),
+    new T.Vector3(c.x, c.y, c.z - arm),
+    new T.Vector3(c.x, c.y, c.z + arm),
+  ];
+  const cross = new T.LineSegments(
+    new T.BufferGeometry().setFromPoints(axesPts),
+    lineMat,
+  );
+  cross.renderOrder = 100;
+  comMarkerGroup.add(sphere, cross);
+}
 
 // Studio 3-point lighting matching SolidWorks 2014 RealView / 3 Point Faded
 const hemiLight = new T.HemisphereLight(0xf6f9ff, 0x99adc7, 1.25);
@@ -777,6 +842,9 @@ function rebuildHelpers() {
 }
 
 function rebuild() {
+  const tRebuildStart = performance.now();
+  rebuildTimings = [];
+  clearEvalOverlay();
   stopMeasure();
   clearFace();
   model.traverse((o) => {
@@ -800,7 +868,21 @@ function rebuild() {
     if (i >= limit || f.hidden) return;
     if (line(f) && !showSketches) return;
 
+    const tItem0 = performance.now();
     const g = geometry(f);
+    const tItemMs = performance.now() - tItem0;
+    const triCount = line(f)
+      ? 0
+      : g.index
+        ? Math.floor(g.index.count / 3)
+        : Math.floor((g.attributes?.position?.count || 0) / 3);
+    rebuildTimings.push({
+      name: f.name || f.type,
+      type: f.command || (line(f) ? "Sketch" : f.type),
+      ms: tItemMs,
+      triangles: triCount,
+      vertices: g.attributes?.position?.count || 0,
+    });
     const isSel = i === sel;
     const itemDisplay = f.displayStyle || displayStyle;
     const isWire = itemDisplay === "Wireframe";
@@ -900,6 +982,8 @@ function rebuild() {
   if (!box.isEmpty()) shadowFloor.position.y = box.min.y - 0.35;
 
   rebuildHelpers();
+  updateComMarker();
+  totalRebuildMs = performance.now() - tRebuildStart;
   if (sectionEditor) sectionEditor.refresh();
   else sectionLayer.update(sectionState);
   refreshSensors();
@@ -959,7 +1043,7 @@ const ribbons = {
   Features: partTabs.Features.flat().join(","),
   Sketch: partTabs.Sketch.flat().join(","),
   Evaluate:
-    "Measure,Mass Properties,|,Zebra Stripes,Section View,|,Zoom to Fit,Wireframe,Edges,|,Export STL",
+    "Measure,Mass Properties,Section Properties,|,Interference Detection,Draft Analysis,Curvature,Zebra Stripes,Check,Performance Evaluation,|,Section View,Zoom to Fit,Wireframe,Edges,|,Export STL",
   ...specialtyTabs,
   DimXpert: "Smart Dimension,Measure,Mass Properties,|,Make Drawing",
   Assembly:
@@ -988,7 +1072,7 @@ const menus = {
   Insert:
     "Sketch,|,Extruded Boss/Base,Revolved Boss/Base,Extruded Cut,Hole Wizard,|,Fillet,Chamfer,Shell,|,Sheet Metal:Base Flange/Tab,Surfaces:Planar Surface,Mold Tools:Tooling Split,Structure System:Frame,Weldments:Structural Member,|,Reference Plane,|,Block,Cylinder,Sphere,Insert Part",
   Tools:
-    "Measure,Mass Properties,Zebra Stripes,|,Appearance,Edit Material,Options",
+    "Measure,Mass Properties,Section Properties,|,Interference Detection,Draft Analysis,Curvature,Zebra Stripes,Check,Performance Evaluation,|,Appearance,Edit Material,Options",
   Window: "Tile View:Isometric,Feature Tree,Collapse Tree",
   Help: "Quick Help",
 };
@@ -1012,6 +1096,8 @@ function renderButtons(list, mode = "") {
         (actName === "Measure" && !!measuring) ||
         (actName === "Section View" && sectionState.active) ||
         (actName === "Zebra Stripes" && zebraMode) ||
+        (actName === "Curvature" && evalMode === "curvature") ||
+        (actName === "Interference Detection" && evalMode === "interference") ||
         (actName === "Exploded View" && exploded) ||
         (actName === "Zoom to Area" && zoomAreaActive);
       const label =
@@ -6054,7 +6140,7 @@ function act(n) {
   }
 
   // Exiting sketch cleanly when invoking a 3D Feature command (Extrude / Revolve / Exit Sketch)
-  if (inSketchMode) {
+  if (inSketchMode && n !== "Section Properties") {
     if (points.length >= 2 && tool && tool !== "Smart Dimension") finish();
     if (!endSketch()) return;
   }
@@ -6456,12 +6542,201 @@ function act(n) {
       return rebuild();
     case "Zebra Stripes":
       zebraMode = !zebraMode;
+      if (zebraMode) clearEvalOverlay();
       notice(
         zebraMode
-          ? "Zebra Stripes curvature evaluation enabled"
+          ? "Zebra Stripes curvature evaluation enabled (click again to turn off)"
           : "Zebra Stripes disabled",
       );
       return rebuild();
+
+    case "Curvature": {
+      const targetMeshes = model.children.filter((o) => o.isMesh);
+      if (!targetMeshes.length)
+        return notice("Create or show a 3D solid or surface body for Curvature Analysis");
+      if (evalMode === "curvature") {
+        clearEvalOverlay();
+        render();
+        ui();
+        return notice("Curvature Analysis disabled");
+      }
+      clearEvalOverlay();
+      const { group, stats } = buildCurvatureAnalysisOverlay(targetMeshes);
+      evalGroup.add(group);
+      evalMode = "curvature";
+      render();
+      ui();
+      notice(
+        `Curvature Analysis active — Min Radius: ${stats.minRadius ? fmtLen(stats.minRadius) + " " + activeUnit().len : "Flat (∞)"} · Navy = Flat, Blue → Green → Yellow → Red = Tightest Curvature (click Curvature again to clear)`,
+      );
+      return;
+    }
+
+    case "Interference Detection": {
+      const solidMeshes = model.children.filter(
+        (o) => o.isMesh && !o.geometry?.userData?.surface,
+      );
+      if (solidMeshes.length < 2) {
+        return openModal(
+          "Interference Detection",
+          `<p>At least <b>2 visible solid bodies</b> are required to evaluate interference.</p>`,
+          null,
+          { okText: "Close", cancelText: "" },
+        );
+      }
+      clearEvalOverlay();
+      const hits = evaluateInterference(solidMeshes, doc.items);
+      const checkedPairs = (solidMeshes.length * (solidMeshes.length - 1)) / 2;
+      if (hits.length) {
+        const redMat = new T.MeshPhongMaterial({
+          color: 0xe61919,
+          emissive: 0x660808,
+          transparent: true,
+          opacity: 0.78,
+          side: T.DoubleSide,
+          depthTest: false,
+        });
+        for (const hit of hits) {
+          const m = new T.Mesh(hit.geometry, redMat.clone());
+          m.renderOrder = 80;
+          evalGroup.add(m);
+        }
+        redMat.dispose();
+        evalMode = "interference";
+        render();
+        ui();
+      }
+      const u = activeUnit();
+      const vScale = Math.pow(u.factor, 3);
+      const rows = hits.length
+        ? hits
+            .map(
+              (hit, idx) =>
+                `<tr><td>Interference ${idx + 1}</td><td><b>${escape(hit.nameA)} ∩ ${escape(hit.nameB)}</b></td><td style="color:#c91818;font-weight:bold">${(hit.volumeMm3 * vScale).toFixed(2)} ${u.len}³</td></tr>`,
+            )
+            .join("")
+        : `<tr><td colspan="3" style="color:#1b7e34;font-weight:bold;text-align:center">✓ No Interferences Found (${checkedPairs} body pair${checkedPairs === 1 ? "" : "s"} checked)</td></tr>`;
+      return openModal(
+        "Interference Detection",
+        `<p style="margin:0 0 8px;font-size:11.5px">Checked <b>${solidMeshes.length}</b> solid bodies (${checkedPairs} pair${checkedPairs === 1 ? "" : "s"}).${hits.length ? " Interfering volumes are highlighted in <b>bright red</b> in the viewport." : ""}</p>
+         <table class="mp-table">
+           <tr><th>#</th><th>Interfering Bodies</th><th>Overlap Volume</th></tr>
+           ${rows}
+         </table>`,
+        null,
+        { okText: "Close", cancelText: "" },
+      );
+    }
+
+    case "Check": {
+      const solidMeshes = model.children.filter(
+        (o) => o.isMesh && !o.geometry?.userData?.surface,
+      );
+      if (!solidMeshes.length)
+        return notice("Create or show a 3D solid body before running Check");
+      const reports = checkGeometry(solidMeshes, doc.items);
+      const allValid = reports.every((r) => r.valid);
+      const rows = reports
+        .map(
+          (r) =>
+            `<tr>
+              <td><b>${escape(r.name)}</b></td>
+              <td style="color:${r.valid ? "#1b7e34" : "#b85c00"};font-weight:bold">${r.valid ? "✓ Valid Solid" : "⚠ Open / Check"}</td>
+              <td>${r.triangles.toLocaleString()}</td>
+              <td>${r.openEdges}</td>
+              <td>${r.nonManifoldEdges}</td>
+              <td>${r.degenerateFaces}</td>
+              <td>${fmtLen(r.minEdge)} ${activeUnit().len}</td>
+            </tr>`,
+        )
+        .join("");
+      return openModal(
+        "Check Entity — Geometry Analysis",
+        `<p style="margin:0 0 8px;font-size:11.5px;color:${allValid ? "#1b7e34" : "#9c4a00"}"><b>${allValid ? "✓ All solid bodies succeeded geometry check (0 invalid faces, 0 open edges)." : "⚠ Some bodies have open edges or degenerate facets — inspect table below."}</b></p>
+         <table class="mp-table">
+           <tr><th>Body</th><th>Status</th><th>Faces</th><th>Open Edges</th><th>Non-Manifold</th><th>Degenerate</th><th>Min Edge</th></tr>
+           ${rows}
+         </table>`,
+        null,
+        { okText: "Close", cancelText: "" },
+      );
+    }
+
+    case "Section Properties": {
+      const u = activeUnit();
+      let loops = [];
+      let label = "";
+      if (inSketchMode && activeSketch()) {
+        loops = getSketchLoops2D(activeSketch());
+        label = `Active Sketch (${activeSketch().name})`;
+      } else if (selectedFace?.support?.loops?.length) {
+        loops = selectedFace.support.loops;
+        label = `Selected Planar Face (${doc.items[sel]?.name || "Body"})`;
+      } else if (f && line(f)) {
+        loops = getSketchLoops2D(f);
+        label = `Sketch (${f.name})`;
+      } else {
+        const firstSk = doc.items.find(line);
+        if (firstSk) {
+          loops = getSketchLoops2D(firstSk);
+          label = `Sketch (${firstSk.name})`;
+        }
+      }
+      const sp = computeSectionProperties(loops);
+      if (!sp) {
+        return openModal(
+          "Section Properties",
+          `<p>Select a <b>planar face</b> on a 3D solid, or enter/select a <b>closed 2D sketch</b>, then click <b>Section Properties</b>.</p>`,
+          null,
+          { okText: "Close", cancelText: "" },
+        );
+      }
+      const f2 = Math.pow(u.factor, 2);
+      const f4 = Math.pow(u.factor, 4);
+      return openModal(
+        "Section Properties",
+        `<table class="mp-table">
+          <tr><th>Target</th><td><b>${escape(label)}</b> (${sp.loopCount} contour${sp.loopCount > 1 ? "s" : ""})</td></tr>
+          <tr><th>Area</th><td><b>${(sp.areaMm2 * f2).toFixed(3)} ${u.len}²</b></td></tr>
+          <tr><th>Perimeter</th><td>${(sp.perimeterMm * u.factor).toFixed(3)} ${u.len}</td></tr>
+          <tr><th>Centroid (X, Y)</th><td>X: ${fmtLen(sp.centroid.x)}, Y: ${fmtLen(sp.centroid.y)} ${u.len}</td></tr>
+          <tr><th>Moments of Inertia (Ixx, Iyy)</th><td>Ix: ${(sp.Ix * f4).toFixed(2)} · Iy: ${(sp.Iy * f4).toFixed(2)} ${u.len}⁴</td></tr>
+          <tr><th>Product of Inertia (Ixy)</th><td>${(sp.Ixy * f4).toFixed(2)} ${u.len}⁴</td></tr>
+          <tr><th>Polar Moment of Inertia (J)</th><td><b>${(sp.polarJ * f4).toFixed(2)} ${u.len}⁴</b></td></tr>
+        </table>`,
+        null,
+        { okText: "Close", cancelText: "" },
+      );
+    }
+
+    case "Performance Evaluation": {
+      const sorted = [...rebuildTimings].sort((a, b) => b.ms - a.ms);
+      const totalTris = sorted.reduce((s, r) => s + r.triangles, 0);
+      const totalVerts = sorted.reduce((s, r) => s + r.vertices, 0);
+      const rows = sorted.length
+        ? sorted
+            .map((r) => {
+              const pct = totalRebuildMs > 0 ? (r.ms / totalRebuildMs) * 100 : 0;
+              return `<tr><td><b>${escape(r.name)}</b></td><td>${escape(r.type)}</td><td>${r.ms.toFixed(2)} ms</td><td>${pct.toFixed(1)}%</td><td>${r.triangles.toLocaleString()}</td></tr>`;
+            })
+            .join("")
+        : `<tr><td colspan="5" style="text-align:center">No features in model.</td></tr>`;
+      return openModal(
+        "Performance Evaluation — Feature Statistics",
+        `<div style="display:flex;gap:14px;margin-bottom:8px;font-size:11.5px;background:#eef4fb;border:1px solid #c2d4ea;padding:6px 10px;border-radius:3px">
+           <span>Total Rebuild Time: <b>${totalRebuildMs.toFixed(2)} ms</b></span>
+           <span>Bodies / Features: <b>${sorted.length}</b></span>
+           <span>Graphics Triangles: <b>${totalTris.toLocaleString()}</b></span>
+           <span>Vertices: <b>${totalVerts.toLocaleString()}</b></span>
+         </div>
+         <table class="mp-table">
+           <tr><th>Feature</th><th>Type</th><th>Rebuild Time</th><th>% Time</th><th>Triangles</th></tr>
+           ${rows}
+         </table>`,
+        null,
+        { okText: "Close", cancelText: "" },
+      );
+    }
     case "Exploded View":
       exploded = !exploded;
       notice(exploded ? "Exploded View active" : "Collapsed to normal view");
@@ -6771,9 +7046,17 @@ function act(n) {
 
     case "Mass Properties":
     case "Properties": {
-      const targetMeshes = f && !line(f)
-        ? model.children.filter((o) => o.isMesh && o.userData.id === sel)
-        : model.children.filter((o) => o.isMesh);
+      const targetMeshes =
+        f && !line(f)
+          ? model.children.filter(
+              (o) =>
+                o.isMesh &&
+                !o.geometry?.userData?.surface &&
+                o.userData.id === sel,
+            )
+          : model.children.filter(
+              (o) => o.isMesh && !o.geometry?.userData?.surface,
+            );
       const box = f ? bounds(f) : new T.Box3().setFromObject(model);
       const s = box.isEmpty() ? new T.Vector3() : box.getSize(new T.Vector3());
       const mp = massProperties(targetMeshes, doc.material);
@@ -6781,7 +7064,25 @@ function act(n) {
       const vol = mp.volumeMm3 * Math.pow(u.factor, 3);
       const areaVal = mp.surfaceAreaMm2 * Math.pow(u.factor, 2);
       const massVal = mp.massGrams * u.massFactor;
-      return openModal(
+      const iScale = u.massFactor * Math.pow(u.factor, 2);
+      const iUnit = `${u.mass}·${u.len}²`;
+      const fmtI = (v) => ((v || 0) * iScale).toFixed(2);
+      const inn = mp.inertia || {
+        atOrigin: { Ixx: 0, Iyy: 0, Izz: 0, Ixy: 0, Ixz: 0, Iyz: 0 },
+        atCom: { Ixx: 0, Iyy: 0, Izz: 0, Ixy: 0, Ixz: 0, Iyz: 0 },
+        principal: { Px: 0, Py: 0, Pz: 0 },
+      };
+      const copySummary = [
+        `Mass properties of ${f?.name || doc.name}`,
+        `Material: ${mp.material} (${mp.density} g/cm³)`,
+        `Mass = ${massVal.toFixed(2)} ${u.mass}`,
+        `Volume = ${vol.toFixed(2)} ${u.len}³`,
+        `Surface area = ${areaVal.toFixed(2)} ${u.len}²`,
+        `Center of mass (${u.len}): X = ${fmtLen(mp.centerOfMass.x)}, Y = ${fmtLen(mp.centerOfMass.y)}, Z = ${fmtLen(mp.centerOfMass.z)}`,
+        `Principal moments of inertia (${iUnit}): Px = ${fmtI(inn.principal.Px)}, Py = ${fmtI(inn.principal.Py)}, Pz = ${fmtI(inn.principal.Pz)}`,
+        `Moments of inertia at Center of Mass (${iUnit}): Lxx = ${fmtI(inn.atCom.Ixx)}, Lyy = ${fmtI(inn.atCom.Iyy)}, Lzz = ${fmtI(inn.atCom.Izz)}, Lxy = ${fmtI(inn.atCom.Ixy)}, Lxz = ${fmtI(inn.atCom.Ixz)}, Lyz = ${fmtI(inn.atCom.Iyz)}`,
+      ].join("\n");
+      openModal(
         "Mass Properties",
         `<table class="mp-table">
           <tr><th>Target</th><td><b>${escape(f?.name || doc.name)}</b></td></tr>
@@ -6791,10 +7092,36 @@ function act(n) {
           <tr><th>Surface Area</th><td>${areaVal.toFixed(2)} ${u.len}²</td></tr>
           <tr><th>Center of Mass</th><td>X: ${fmtLen(mp.centerOfMass.x)}, Y: ${fmtLen(mp.centerOfMass.y)}, Z: ${fmtLen(mp.centerOfMass.z)} ${u.len}</td></tr>
           <tr><th>Bounding Box (X × Y × Z)</th><td>${fmtLen(s.x)} × ${fmtLen(s.y)} × ${fmtLen(s.z)} ${u.len}</td></tr>
-        </table>`,
+          <tr><th>Principal Moments (${iUnit})</th><td><b>Px:</b> ${fmtI(inn.principal.Px)} · <b>Py:</b> ${fmtI(inn.principal.Py)} · <b>Pz:</b> ${fmtI(inn.principal.Pz)}</td></tr>
+          <tr><th>Inertia at CoM (${iUnit})</th><td>Lxx: ${fmtI(inn.atCom.Ixx)}, Lyy: ${fmtI(inn.atCom.Iyy)}, Lzz: ${fmtI(inn.atCom.Izz)}<br>Lxy: ${fmtI(inn.atCom.Ixy)}, Lxz: ${fmtI(inn.atCom.Ixz)}, Lyz: ${fmtI(inn.atCom.Iyz)}</td></tr>
+          <tr><th>Inertia at Origin (${iUnit})</th><td>Ixx: ${fmtI(inn.atOrigin.Ixx)}, Iyy: ${fmtI(inn.atOrigin.Iyy)}, Izz: ${fmtI(inn.atOrigin.Izz)}</td></tr>
+        </table>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px;gap:10px">
+          <label style="display:flex;align-items:center;gap:5px;font-size:11.5px;cursor:pointer">
+            <input type="checkbox" id="mp-show-com" ${showComMarker ? "checked" : ""}/> Show Center of Mass Marker in 3D
+          </label>
+          <button type="button" id="mp-copy-btn" style="padding:3px 9px;font-size:11px;cursor:pointer">Copy to Clipboard</button>
+        </div>`,
         null,
         { okText: "Close", cancelText: "" },
       );
+      const comCb = $("#mp-show-com");
+      if (comCb) {
+        comCb.onchange = () => {
+          showComMarker = comCb.checked;
+          updateComMarker();
+          render();
+        };
+      }
+      const copyBtn = $("#mp-copy-btn");
+      if (copyBtn) {
+        copyBtn.onclick = () => {
+          navigator.clipboard?.writeText(copySummary).catch(() => {});
+          copyBtn.textContent = "✓ Copied";
+          notice("Mass Properties copied to clipboard");
+        };
+      }
+      return;
     }
 
     case "Appearance":

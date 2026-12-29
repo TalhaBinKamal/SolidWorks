@@ -14,6 +14,7 @@ import {
   extractSketchShapes,
   extractThinFeatureShapes,
 } from "./sketcher";
+import { computeInertiaTensor } from "./evaluate.js";
 
 const tau = Math.PI * 2;
 
@@ -897,6 +898,7 @@ export function massProperties(meshes, materialName) {
   if (totalVol > 1e-6) com.divideScalar(totalVol);
   const volumeCm3 = totalVol / 1000;
   const massGrams = volumeCm3 * mat.density;
+  const inertia = computeInertiaTensor(meshes, mat.density);
   return {
     material: mat.name,
     density: mat.density,
@@ -904,5 +906,6 @@ export function massProperties(meshes, materialName) {
     surfaceAreaMm2: totalArea,
     massGrams,
     centerOfMass: com,
+    inertia,
   };
 }
