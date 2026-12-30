@@ -96,7 +96,15 @@ export function solidWorksDocument({ name, assembly, items, warnings }) {
   return {
     kind: "document",
     format: "SOLIDWORKS",
-    doc: { docType: assembly ? "Assembly" : "Part", name, items: features },
+    doc: {
+      docType: assembly ? "Assembly" : "Part",
+      name,
+      items: features,
+      customProps: {
+        Description: "Imported SOLIDWORKS display geometry",
+        PartNo: name,
+      },
+    },
     summary,
     warning: [
       summary,

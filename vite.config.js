@@ -12,6 +12,10 @@ const files = [
 
 // Keep the unmodified OpenCascade loader and its WASM together, outside the initial bundle.
 export default {
+  // SSR geometry checks create short-lived Vite servers with configFile:false.
+  // Avoid invalidating a running dev server's worker imports during tests.
+  cacheDir: "node_modules/.vite-cad",
+  optimizeDeps: { include: ["cfb", "saxes"] },
   // cfb 1.2.2 wraps its CommonJS export in a runtime require check that
   // fails in a bundled browser worker. Keep the export in that bundle.
   worker: {

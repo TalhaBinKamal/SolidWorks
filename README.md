@@ -2,7 +2,7 @@
 
 An interactive browser-based 3D CAD application styled and organized like **SOLIDWORKS 2014**, built with Three.js and `three-bvh-csg`. Requires WebGL 2 and a modern desktop browser. No server or login required.
 
-Run `npm ci` and `npm run dev`. Run `npm test` with the dev server running and Chromium/Chrome available (or set `CHROMIUM=/usr/bin/google-chrome`). Build static files with `npm run build`.
+Use Node.js 22.13+ or 24+. Run `npm ci` and `npm run dev`. Run `npm test` with the dev server running and Chromium/Chrome available (or set `CHROMIUM=/usr/bin/google-chrome`). Build static files with `npm run build`.
 
 ## SOLIDWORKS 2014 Interface & Features
 
@@ -23,14 +23,21 @@ The part CommandManager uses stacked tools and split buttons. Click the small ar
 
 ### Sketch workflows
 
+- In **Select**, drag a window from left to right for enclosed entities or from right to left to include crossing entities. Drag a selected group to move it. Double-click an entity to change its coordinates, radius or control points. Driving dimensions and fixed relations can restrict those edits.
+- Start a line, centerline, circle or rectangle, place its first point and type a number. Use Tab to move between length and angle or width and height. A circle takes a diameter. Enter accepts the final value. Esc discards the input.
+- Use **Convert Selected Edges** on a face sketch to project a subset of its boundary. Mirror about a sketch line or coordinate axis. Offset can join the corners of a closed straight-sided contour.
+
 - **Line**, **Rectangle**, **Circle**, **Slot**, **Arc** and **Polygon** have dropdowns. For a straight slot, pick two points on the centerline, then pick a third point to set the half-width. For an arc slot, set the arc first, then pick its width. Centerpoint arcs use the shorter sweep. Use **3 Point Arc** for a longer sweep.
 - **Ellipse** uses a center, the end of one radius and a point defining the perpendicular radius. For **Spline**, click through the fit points and press Enter or double-click to finish. Click the first point to close a loop. Connected lines, arcs and splines can form an extrusion profile.
 - **Smart Dimension** can size a straight slot across its sides or along the centerline. Pick the ellipse center and a radius handle to set that radius. Use **Sketch Text** to place letters as outline polygons. Glyphs use a Latin subset of DejaVu Sans, with licensing in [sketch-glyphs.txt](public/licenses/sketch-glyphs.txt).
 - In **Select**, use Ctrl or Shift to build a selection before editing. With no selection, Move, Copy, Rotate, Scale, Mirror, Offset and sketch patterns initially use the entire sketch. Click the original geometry while the panel is open to narrow that selection. Pick more entities to add them or click a selected row to remove it. **Move Entities** and **Linear Sketch Pattern** have dropdowns. Review the preview and choose OK or Cancel. **Construction Geometry** excludes selected geometry from solid contours.
 - **Trim Entities** removes a picked interval between intersections. Its dropdown has **Extend Entities** for straight lines and **Split Entities**. Start **Sketch Fillet** or **Sketch Chamfer**, then pick a vertex or two adjoining straight sides. Rectangles, polygons and connected lines support multiple corners in one operation. Change the radius or distance to preview all selected corners. Fillets create three-point arcs. Trimming replaces the affected sketch entities and removes their attached dimensions and relations. Use Undo to restore them.
-- Open **Add Relation** and click one or two entities. The list updates with compatible relations. Choose one to preview the change, then accept or cancel. **Display/Delete Relations** manages existing constraints. **Check Sketch for Feature** reports closed contours, holes and unmatched endpoints. It does not check every constraint conflict, overlap or self-intersection.
+- Open **Add Relation** and click one or two entities. The list updates with compatible relations. Choose one to preview the change, then accept or cancel. **Display/Delete Relations** manages existing constraints. **Check Sketch for Feature** reports contours, holes, open endpoints, branches, crossings and overlaps. It checks sampled geometry and can miss small intersections or constraint conflicts.
 
 ### Features workflows
+
+- Press **=** in a numeric PropertyManager field or click the adjacent **=** button to calculate a value. Length fields accept expressions such as `(5+1)cm`. The field stores the evaluated result.
+- Edit a primitive, shell or grouped Hole Wizard positions from the feature tree. New through cuts adjust to changes in body depth. Review the preview and accept or cancel the edit.
 
 - Start a feature before selecting geometry, or preselect its input. Click in the graphics area or expand the flyout tree for commands that accept bodies and sketches. With several bodies visible, select the body to modify first. Drag to rotate without adding a selection. Use **Esc** to discard a preview.
 - **Extruded Boss/Base**, **Extruded Cut**, **Revolved Boss/Base** and **Revolved Cut** can start from an existing sketch in the tree. For separate closed regions, use **Selected Contours** to pick inside the sketch or toggle individual contours. A nested hole stays with its outer contour. Clear **Pick in view** to pick a target body under the profile.
@@ -50,7 +57,7 @@ The part CommandManager uses stacked tools and split buttons. Click the small ar
 - **Block**, **Cylinder** and **Sphere** preview at the origin or at a clicked face location. Use **Move/Copy** to preview a body and its cuts in a new pose. **Combine** and **Subtract** take a main body and a tool body. Select **Keep tool body** to retain the original tool.
 - In **Mate**, pick a flat face on the moving component and a second flat face on the target. The preview aligns their normals in opposite directions with an optional distance offset. The result is a one-time placement. The assembly will not maintain a mate during later moves.
 
-This is a mesh-based implementation. Save a `.scadweb` project to keep editable parameters. Sketch copies, pattern instances, reference placements and derived forms store snapshots of their inputs. Changes to the original do not automatically propagate through a desktop-style feature history. Check wall thickness, clearance, self-intersections and exported geometry before manufacturing. The software does not implement the complete desktop SOLIDWORKS constraint solver or Parasolid modeling kernel.
+This is a mesh-based implementation. Save a `.scadweb` project to keep editable parameters. New linked pattern and mirror instances follow edits to the seed body. Editing an individual instance detaches it. Supported derived features track their source sketches or bodies when rebuilt. Sketch copies, reference placements and older projects can still contain independent snapshots. Check wall thickness, clearance, self-intersections and exported geometry before manufacturing. The software does not implement the complete desktop SOLIDWORKS constraint solver or Parasolid modeling kernel.
 
 ## Sheet metal, surfaces, molds and structural parts
 
@@ -80,6 +87,14 @@ Select the pattern solid. **Draft Analysis** colors triangles by their angle to 
 ### Structure System and Weldments
 
 Create a **Primary Member** or **Structural Member** from endpoints or straight sketch segments. Choose rectangular tube, pipe, angle, channel, I beam, solid bar or round bar. **Frame** creates separate posts and rails. **Secondary Member** spans aligned parallel members. Use **Trim/Extend** to move the cut planes and **Corner Management** to miter either end. Add a **Gusset** or **End Cap** on a selected member. **Cut List** groups members and downloads CSV with centerline cut lengths in millimeters. Check miters, allowances, cope geometry and joint fit separately. Structure System uses the classic UI styling for a workflow introduced after the 2014 desktop release.
+
+## Evaluate
+
+- **Mass Properties** shows mass, volume, area, center of mass, bounding box, inertia at the center and origin, and principal moments and axes. The marker uses all visible solids. Choose a target, units and precision in the report. Overlapping bodies are counted separately.
+- **Section Properties** measures a planar face, sketch or active section plane. Results include holes, centroid, perimeter and second moments of area in local coordinates. With several cutting planes, select one plane at a time.
+- **Check Geometry** counts unmatched and non-manifold mesh edges and degenerate triangles. Check the source model separately for self-intersections. Copy results or save a CSV from these reports or Measurement History.
+- Use **Interference Detection** to highlight overlapping volumes. **Curvature** estimates curvature from triangle geometry. **Draft Analysis** uses the selected body's pull direction. **Performance Evaluation** lists rebuild times and mesh sizes.
+- Choose **Zebra Settings** in the Zebra Stripes menu to preview stripe count, direction, width and inversion. **Export Selected STL** limits the mesh export to the selected body.
 
 ## Measure
 
@@ -122,14 +137,26 @@ The sketch solver supports common dimensions and relations. Complex coupled cons
 1. Hover over a body for the orange preselection highlight. Left-click a planar face to select it in blue. The small toolbar beside the pointer offers Sketch, Normal To, Extruded Boss/Base, Extruded Cut and Hole Wizard. You can also start a feature first and select a plane or face when prompted.
 2. Choose a sketch tool. The camera faces the sketch squarely. The local origin is at the center of the face's bounding rectangle. Use Convert Entities to copy the face's boundary loops. Hold Alt to bypass grid and point snapping.
 3. For a circle, click the center and type the diameter, then press Enter. For a rectangle, choose the first point, type width, press Tab, type height and press Enter. Expressions and unit suffixes like 1in work. Click a dimension to modify it. Alternatively use a second click to size the profile.
-4. Click Exit Sketch to continue a pending feature, or choose an extrusion command. Drag the blue depth arrow, click it to reverse, or enter a depth in mm. Cuts start inward from selected faces. Through All uses the selected body's extent. Clear Merge result to create a separate boss.
+4. Click Exit Sketch to continue a pending feature, or choose an extrusion command. Drag the blue depth arrow, click it to reverse, or enter a depth in the displayed units. Cuts start inward from selected faces. Through All uses the selected body's extent. Clear Merge result to create a separate boss.
 5. Accept with the green check. Expand the body in the tree to edit a cut or merged boss or its underlying sketch.
 
 In 3D, hold the left mouse or trackpad button and drag over the model or background to rotate. Click without dragging to select. You can also use the middle button to rotate, Ctrl + middle button to pan, and the wheel to zoom around the pointer. In a sketch, middle-drag pans. L, C, R and D pick Line, Circle, Rectangle and Smart Dimension. Ctrl+Z and Ctrl+Y work within the sketch. The red X discards changes back to sketch entry.
 
-The app stores editable projects as .scadweb JSON. The document type labels describe the workspace. Native SOLIDWORKS file formats are unsupported. Face sketches record the selected plane and projected edges at creation. They do not automatically reattach to a different surface after a parent feature changes. Curved surfaces require a separate sketch plane. Check geometry before fabrication.
+The app stores editable projects as .scadweb JSON. The document type labels describe the workspace. Native part and assembly files have limited display import support. Face sketches record the selected plane and projected edges at creation. They do not automatically reattach to a different surface after a parent feature changes. Curved surfaces require a separate sketch plane. Check geometry before fabrication.
 
 Run `npm test` against a running dev server or set `URL` to the served build. The geometry checks use known dimensions and volumes, and the browser checks exercise the toolbars and canvas in Chromium.
+
+## Opening Windows SOLIDWORKS assemblies and parts
+
+1. Choose **File → Open** and select the top-level `.SLDASM`, or drop it onto the workspace. Try that file by itself first. **Insert Part** appends components to the current model.
+2. If components are missing, select the assembly and its referenced `.SLDPRT` files together, or open a **Pack and Go ZIP** containing one top-level assembly. Use unique part filenames. If the ZIP contains several unrelated assemblies, extract it and choose the desired assembly and its parts together.
+3. Check the import summary and component positions. Save work with **File → Save** to download a `.scadweb` project. Large assemblies can exceed the browser's autosave quota. The downloaded project can be much larger than the source.
+
+The app reads supported modern and legacy OLE files on the device in a cancellable worker. It reads saved display triangles and the most recent configuration's component table when available. Repeated components use separate placements. Nested assemblies are flattened, suppressed instances are skipped and hidden components stay hidden. A standalone `.SLDPRT` can also open from its saved mesh.
+
+Display caches can be stale or incomplete. Measurements on triangles are approximate. Desktop mates, feature history, exact solid geometry, native drawings and writing native Windows files are unsupported. If the saved data is missing, rebuild with all parts resolved in SOLIDWORKS and save a STEP export. File selection and extracted CAD data are limited to 512 MiB each, with up to 5,000 displayed meshes or three million triangles. Available device memory can impose smaller limits.
+
+The reader uses the per-stream decoder from [@wintaru/part-viewer](https://www.npmjs.com/package/@wintaru/part-viewer), pako, cfb, saxes, xmlchars and fflate. See [licenses](public/licenses/). Run `node assembly-check.js` against the app for the generated modern, OLE and ZIP fixtures.
 
 ## Opening IGES on iPad
 
@@ -158,4 +185,4 @@ Use **File → Save As** (`Ctrl+Shift+S`) or the **Save As** toolbar button to c
 - **3D CAD Exchange** includes **STEP AP214 & AP203** (`.step`/`.stp` — full ISO-10303-21 `ADVANCED_BREP_SHAPE_REPRESENTATION` with planes, edges, colors & units), **IGES 5.3** (`.igs`/`.iges` — strict 80-column Manifold Solid B-Rep Type 186/514/510/508/504/502), **ACIS SAT v7.0** (`.sat` — full B-Rep `body → lump → shell → face → loop → coedge → edge → vertex → point` topology), and **BREP** (`.brep`, OpenCascade import). STEP/IGES/BREP import uses OpenCascade WASM (`occt-import-js`) with an automatic pure-JS fallback.
 - **3D Printing, Mesh & Visualization**: **STL** (Binary & ASCII), **3MF**, **AMF**, **VRML 2.0** (`.wrl`), **Wavefront OBJ**, **PLY** (Binary & ASCII), **glTF / GLB**, **COLLADA** (`.dae`), **USDZ**, **FBX** (import), **OFF**, and **ScanTo3D XYZ**.
 - **2D CAD, Documents & Images**: **AutoCAD R12 DXF** (`LTYPE` + `LAYER` tables + extents, read & write), **SVG** (read & write), **Adobe PDF 1.4**, **PNG**, **JPEG**, **TIFF**, **Windows BMP**, and **eDrawings Web HTML**.
-- **Web Workspace Project**: `.scadweb` (`Ctrl+S`) preserves the full parametric feature tree, sketches, dimensions, and 2D drawings to reopen in this web app. (Proprietary binary Windows `.SLDPRT`/`.SLDASM`/`.SLDDRW` files require licensed desktop kernels; export STEP/IGES/ACIS/STL/3MF/OBJ/DXF to exchange between this app and Windows SOLIDWORKS.)
+- **Web Workspace Project**: `.scadweb` (`Ctrl+S`) preserves the full parametric feature tree, sketches, dimensions, and 2D drawings to reopen in this web app.

@@ -84,6 +84,7 @@ import {
   SAVE_FORMATS,
   UNIT_SCALES,
   exportDocument,
+  webProject,
   importFile,
 } from "./fileio";
 
@@ -6944,17 +6945,7 @@ function act(n) {
     case "Redo":
       return historyStep(redo, undo);
     case "Save": {
-      const payload = JSON.stringify(
-        {
-          swFormat: "SOLIDWORKS 2014",
-          formatExt: "scadweb",
-          savedAt: new Date().toISOString(),
-          ...doc,
-        },
-        null,
-        2,
-      );
-      download(payload, "scadweb");
+      download(webProject(doc), "scadweb");
       notice(`Saved ${doc.name}.scadweb — use File → Save As (STEP / IGES / STL) to open in Windows SOLIDWORKS`);
       return;
     }
@@ -8204,14 +8195,16 @@ async function handleImportFile(selection, mode = "Open") {
             doc.items.push(...(v.items || []));
           }
         }
-      }, true);
+      }, res.format !== "SOLIDWORKS" && res.format !== "Parasolid");
       if (!success) throw Error("Could not display this document. Your previous model is still open.");
       if (isDrawingDoc()) fitSheet2d();
       else if (res.format === "Parasolid" || res.format === "SOLIDWORKS") fit("Isometric");
       notice(res.summary);
-      if (autosaveFailed && res.format === "SOLIDWORKS")
-        res.warning += " This model exceeds browser autosave capacity. Use File → Save to download a .scadweb project before closing.";
-      if (res.warning) openModal(res.format + " Import", `<p>${escape(res.warning)}</p>`, null, { cancelText: "" });
+      const storageWarning = autosaveFailed
+        ? "Browser autosave is unavailable for this model. Use File → Save to download a .scadweb project before closing."
+        : "";
+      const warning = [res.warning, storageWarning].filter(Boolean).join(" ");
+      if (warning) openModal((res.format || "SOLIDWORKS") + " Import", `<p>${escape(warning)}</p>`, null, { cancelText: "" });
       return;
     }
 

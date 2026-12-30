@@ -1890,6 +1890,23 @@ function exportEDrawingsHTML(doc, previewDataUrl, massInfo) {
 // ============================================================================
 // MAIN EXPORT DISPATCHER
 // ============================================================================
+// Serialize meshes separately to keep large assemblies below the browser's
+// string limit. The on-disk document is still ordinary, backward-compatible JSON.
+export function webProject(doc, name = doc.name) {
+  const { items = [], ...rest } = doc;
+  const header = JSON.stringify({
+    ...rest, name, docType: doc.docType || "Part",
+    swFormat: "SOLIDWORKS 2014", formatExt: "scadweb", savedAt: new Date().toISOString(),
+  });
+  const chunks = [header.slice(0, -1), ',"items":['];
+  for (const item of items) {
+    if (chunks.length > 2) chunks.push(",");
+    chunks.push(new Blob([JSON.stringify(item)]));
+  }
+  chunks.push("]}");
+  return new Blob(chunks, { type: "application/json" });
+}
+
 export async function exportDocument({
   formatId,
   fileName,
@@ -1911,20 +1928,7 @@ export async function exportDocument({
 
   // 1. Web Workspace Parametric Project (.scadweb JSON — preserves full sketches & feature tree here)
   if (formatId === "scadweb") {
-    const outDoc = {
-      swFormat: "SOLIDWORKS 2014",
-      formatExt: ext,
-      savedAt: new Date().toISOString(),
-      ...doc,
-      name: baseName,
-      docType: doc.docType || "Part",
-    };
-    return {
-      fileName: fullFileName,
-      blob: new Blob([JSON.stringify(outDoc, null, 2)], {
-        type: "application/json",
-      }),
-    };
+    return {fileName: fullFileName, blob: webProject(doc, baseName)};
   }
 
   // 2. 2D CAD & Vector formats
@@ -3238,6 +3242,7 @@ export async function importFile(file, files = [file]) {
   let ext = name.includes(".") ? (name.split(".").pop() || "").toLowerCase() : "";
   // Only a text project can use the old web-document reader. Native
   // SOLIDWORKS files can start with arbitrary bytes, including a literal "{".
+  let nativeError;
   if (ext === "zip") return openSolidWorks([file]);
   if (ext === "sldasm" || ext === "sldprt") {
     const head = new Uint8Array(await file.slice(0, 512).arrayBuffer());
@@ -3247,15 +3252,8 @@ export async function importFile(file, files = [file]) {
         return await openSolidWorks(files);
       } catch (error) {
         if (error.name === "AbortError" || head[0] !== 0xd0 || head[1] !== 0xcf) throw error;
-        // Preserve legacy OLE files with an embedded ASCII Parasolid stream.
-        const latin = new TextDecoder("latin1").decode(await file.arrayBuffer());
-        const offset = latin.indexOf("**ABCDEFGHIJKLMNOPQRSTUVWXYZ");
-        if (offset < 0) throw error;
-        try {
-          const positions = legacyFacets(latin.slice(offset));
-          return {kind:"mesh",name:baseName,format:ext.toUpperCase(),positions,
-            summary:"Opened embedded Parasolid mesh from " + name};
-        } catch {throw error;}
+        // Preserve the old OLE fallback for uncompressed Parasolid streams.
+        nativeError = error;
       }
     }
   }
@@ -3292,10 +3290,13 @@ export async function importFile(file, files = [file]) {
         // Fall through to helpful diagnostic below
       }
     }
+    if (nativeError) throw nativeError;
     throw new Error(
       `Binary Windows SOLIDWORKS file (${name}) uses proprietary compressed Parasolid OLE2 streams. In Windows SOLIDWORKS, use File → Save As → STEP (.step), IGES (.igs), STL (.stl), 3MF (.3mf), OBJ (.obj), or DXF (.dxf) to open it here with full geometry.`,
     );
   }
+
+  if (nativeError) throw nativeError;
 
   // Content-based sniffing when filename has no known CAD extension
   const knownExts = new Set([
