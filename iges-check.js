@@ -2,12 +2,13 @@ import { chromium, devices } from "playwright";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 const browser = await chromium.launch({
-  executablePath: "/usr/bin/chromium",
+  executablePath: process.env.CHROMIUM || "/usr/bin/chromium",
   args: ["--no-sandbox", "--enable-unsafe-swiftshader"],
 });
 try {
   const page = await browser.newPage({ ...devices["iPad Pro 11"] });
-  page.on("pageerror", (e) => console.error(e));
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
   page.on("dialog", (d) => {
     console.log(d.message());
     d.accept();
@@ -39,6 +40,7 @@ try {
     }
     console.log(name, "passed");
   }
+  assert.deepEqual(errors, []);
 } finally {
   await browser.close();
 }
