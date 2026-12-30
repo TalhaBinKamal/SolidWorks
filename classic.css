@@ -1144,6 +1144,7 @@ footer#statusbar {
   padding-right: 10px;
 }
 
+#import-info:not([hidden]),
 #coords,
 #status,
 #disk-btn,
@@ -1168,6 +1169,7 @@ footer#statusbar {
   font-weight: 500;
 }
 
+#import-info,
 #disk-btn,
 #unit-btn {
   border-radius: 0;
@@ -1183,6 +1185,7 @@ footer#statusbar {
   color: #1d5734;
 }
 
+#import-info:hover,
 #disk-btn:hover,
 #unit-btn:hover,
 #tags-btn:hover {

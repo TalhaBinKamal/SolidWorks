@@ -97,14 +97,7 @@ export function solidWorksDocument({ name, assembly, items, warnings }) {
       hidden,
     };
   });
-  const summary =
-    "Opened " +
-    name +
-    " with " +
-    features.length +
-    " cached mesh" +
-    (features.length === 1 ? "" : "es") +
-    ".";
+  const summary = `Opened ${name} · ${features.length} display mesh${features.length === 1 ? "" : "es"} · Approximate measurements`;
   return {
     kind: "document",
     format: "SOLIDWORKS",
@@ -119,11 +112,7 @@ export function solidWorksDocument({ name, assembly, items, warnings }) {
       },
     },
     summary,
-    warning: [
-      summary,
-      ...warnings,
-      "Physical material is unspecified. Assign a material before relying on mass estimates. This preview uses saved display triangles. Measurements are approximate. Native features and mates are unavailable. Verify the model before use.",
-    ].join(" "),
+    warning: warnings.join(" "),
   };
 }
 

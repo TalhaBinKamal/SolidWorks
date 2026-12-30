@@ -173,7 +173,11 @@ try {
     [input("Plate.SLDPRT", part), input("Rig.sldasm", references)],
   ]) {
     const message = await open(files);
-    assert.match(message, /SOLIDWORKS Import/);
+    assert.equal(message, "");
+    assert.match(await page.innerText("#hint"), /Approximate measurements/);
+    await page.tap("#import-info");
+    assert.match(await page.innerText("#modal"), /Physical material is unspecified/);
+    await page.tap("#modal .primary");
     verify(await saved());
     assert.equal(await page.innerText("#tabs .active"), "Assembly");
   }
@@ -200,8 +204,14 @@ try {
   assert.equal(await open(input("Legacy.SLDASM", legacy)), "");
   assert.equal((await saved()).name, "Recovered");
   assert.equal((await saved()).docType, "Assembly");
-  assert.match(await open(input("Plate.sldprt", part)), /SOLIDWORKS Import/);
+  assert.equal(await page.isVisible("#import-info"), false);
+  assert.equal(await open(input("Plate.sldprt", part)), "");
+  assert.equal(await page.isVisible("#import-info"), true);
   assert.equal((await saved()).docType, "Part");
+  const stale = Buffer.concat([header, chunk(treeName, Buffer.from(
+    xml.toString().replace("<swConfiguration ", '<swConfiguration swConfigurationNeedsUpdate="YES" '),
+  )), chunk(displayName, display)]);
+  assert.match(await open(input("Rig.SLDASM", stale)), /needs a rebuild/);
   assert.deepEqual(errors, []);
   console.log(
     "Assembly caches, legacy OLE, ZIP, part resolution, instance transforms, failure recovery and web projects passed.",

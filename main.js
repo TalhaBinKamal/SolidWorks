@@ -1526,7 +1526,22 @@ function renderHeadsUp() {
     .join("");
 }
 
+function isSolidWorksMesh(f) {
+  return f.type === "Imported" && (f.format === "SLDASM" || f.format === "SLDPRT");
+}
+
+$("#import-info").onclick = () => {
+  const count = doc.items.filter(isSolidWorksMesh).length;
+  const material = doc.material === "Unspecified"
+    ? "<p>Physical material is unspecified. Use Edit Material to assign a density before relying on mass estimates.</p>"
+    : "";
+  openModal("SOLIDWORKS Import", `<p>${count} imported display mesh${count === 1 ? "" : "es"}.</p>
+    <p>Measurements are approximate because the viewer uses saved display triangles. Native features and mates are unavailable.</p>${material}`,
+    null, { cancelText: "" });
+};
+
 function ui() {
+  $("#import-info").hidden = !doc.items.some(isSolidWorksMesh);
   const fullTitle = `SOLIDWORKS 2014 - [${doc.name}${docExt()}]`;
   document.title = fullTitle;
   $("#title").textContent = fullTitle;
