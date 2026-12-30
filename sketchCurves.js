@@ -24,6 +24,100 @@ export function arc(a, r, start, delta) {
     mid = polar(a, r, start + delta / 2);
   return { ...segment(polar(a, r, start), end, "arc"), x3: mid[0], y3: mid[1] };
 }
+function splineCurve(e) {
+  return new T.CatmullRomCurve3(
+    e.controls.map(([x, y]) => new T.Vector3(x, y, 0)),
+    !!e.closed,
+  );
+}
+
+// The parallel of a cubic is generally not a cubic. Sample the normal
+// field, then fit one editable spline with extra points at tight bends.
+export function offsetSpline(e, d) {
+  const closed = !!e.closed;
+  const spans = e.controls.length - (closed ? 0 : 1);
+  if (spans < (closed ? 3 : 1) || !Number.isFinite(d) || !d)
+    throw Error("Choose a valid spline and a nonzero distance.");
+  const curve = splineCurve(e);
+  const side =
+    closed && T.ShapeUtils.area(curve.getPoints(spans * 8)) > 0 ? -1 : 1;
+  const fail = () => {
+    throw Error(
+      "The spline offset folds or crosses itself. Reduce the distance or reverse direction.",
+    );
+  };
+  const samples = [];
+  let prev;
+  const steps = Math.max(8, Math.ceil(240 / spans));
+  const count = steps * spans;
+  const h = 0.0001 / spans;
+  for (let i = 0; i <= count; i++) {
+    const t = i / count;
+    const p = curve.getPoint(t);
+    const a = curve.getPoint(closed && t === 0 ? 1 - h : Math.max(0, t - h));
+    const b = curve.getPoint(closed && t === 1 ? h : Math.min(1, t + h));
+    const tangent = b.sub(a).normalize();
+    if (!tangent.lengthSq()) fail();
+    const q = new T.Vector2(
+      p.x - side * d * tangent.y,
+      p.y + side * d * tangent.x,
+    );
+    if (prev) {
+      const step = q.clone().sub(samples.at(-1));
+      if (step.x * (p.x - prev.x) + step.y * (p.y - prev.y) <= 0) fail();
+    }
+    samples.push(q);
+    prev = p;
+  }
+
+  // Subdivide where a chord misses the offset by more than 0.01 mm.
+  const controls = [samples[0]];
+  const refine = (i, j) => {
+    const a = samples[i],
+      b = samples[j];
+    const chord = b.clone().sub(a);
+    let max = 0.01,
+      split;
+    for (let k = i + 1; k < j; k++) {
+      const v = samples[k].clone().sub(a);
+      const t = T.MathUtils.clamp(v.dot(chord) / (chord.lengthSq() || 1), 0, 1);
+      const error = v.addScaledVector(chord, -t).length();
+      if (error > max) {
+        max = error;
+        split = k;
+      }
+    }
+    if (split) {
+      refine(i, split);
+      refine(split, j);
+    } else controls.push(b);
+  };
+  for (let i = 0; i < count; i += steps) refine(i, i + steps);
+  const orientation = (a, b, p) =>
+    (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+  for (let i = 1; i < controls.length; i++) {
+    const a = controls[i - 1],
+      b = controls[i];
+    for (let j = i + 2; j < controls.length; j++) {
+      if (closed && i === 1 && j === controls.length - 1) continue;
+      const c = controls[j - 1],
+        f = controls[j];
+      if (
+        orientation(a, b, c) * orientation(a, b, f) < 0 &&
+        orientation(c, f, a) * orientation(c, f, b) < 0
+      )
+        fail();
+    }
+  }
+  if (closed) controls.pop();
+  return {
+    kind: "spline",
+    closed,
+    controls: controls.map((p) => p.toArray()),
+    fitted: true,
+  };
+}
+
 export function trace(e) {
   if (e.kind === "point") return [[e.cx, e.cy]];
   if (e.kind === "circle")
@@ -31,8 +125,9 @@ export function trace(e) {
   if (e.kind === "arc") {
     const g = arcGeometry(e);
     if (g)
-      return seq(Math.max(6, Math.ceil((Math.abs(g.delta) * 96) / tau - 1e-9)), (t) =>
-        polar(g.a, g.r, g.start + t * g.delta),
+      return seq(
+        Math.max(6, Math.ceil((Math.abs(g.delta) * 96) / tau - 1e-9)),
+        (t) => polar(g.a, g.r, g.start + t * g.delta),
       );
   }
   if (e.kind === "ellipse") {
@@ -44,12 +139,8 @@ export function trace(e) {
     );
   }
   if (e.kind === "spline") {
-    const curve = new T.CatmullRomCurve3(
-      e.controls.map((p) => new T.Vector3(...p, 0)),
-      !!e.closed,
-    );
-    return curve
-      .getPoints(Math.max(16, 16 * e.controls.length))
+    return splineCurve(e)
+      .getPoints(Math.max(16, (e.fitted ? 4 : 16) * e.controls.length))
       .map((p) => [p.x, p.y]);
   }
   if (e.kind === "polygon") return [...e.points, e.points[0]];

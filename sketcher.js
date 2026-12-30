@@ -1,4 +1,5 @@
 import {
+  offsetSpline,
   construct,
   sketchTools,
   trace,
@@ -543,6 +544,13 @@ export function offsetSketchEntity(sketch, targetId, distance = 8, bidirectional
   const src = sketch.entities.find((e) => e.id === targetId) || sketch.entities[0];
   if (!src) return false;
   const dirs = bidirectional ? [1, -1] : [1];
+  if (src.kind === "spline") {
+    // Validate both sides before changing the sketch.
+    const copies = dirs.map(sign => offsetSpline(src, sign * distance));
+    for (const e of copies) sketch.entities.push({ ...e, id: nextEntId(sketch) });
+    solveSketch(sketch);
+    return true;
+  }
   for (const sgn of dirs) {
     const d = distance * sgn;
     if (src.kind === "rect") {
@@ -949,6 +957,12 @@ export function hitTestSketchEntity(sketch, pt, tol = 2.5) {
   return null;
 }
 
+// Internal samples of a fitted offset are not user-placed snap targets.
+function visibleControls(e) {
+  if (!e.fitted) return e.controls;
+  return e.closed ? [] : [e.controls[0], e.controls.at(-1)];
+}
+
 export function collectSketchSnaps(sketch) {
   const snaps = [{ pt: [0, 0], kind: "origin" }];
   if (!sketch?.entities) return snaps;
@@ -963,7 +977,7 @@ export function collectSketchSnaps(sketch) {
     } else if (e.kind === "point")
       snaps.push({ pt: [e.cx, e.cy], kind: "endpoint" });
     else if (e.controls) {
-      for (const p of e.controls) snaps.push({ pt: p, kind: "endpoint" });
+      for (const p of visibleControls(e)) snaps.push({ pt: p, kind: "endpoint" });
     } else if (
       e.kind === "line" ||
       e.kind === "centerline" ||
@@ -1084,14 +1098,14 @@ export function renderSketchSvg({
       return `<path d="M${x - 4} ${y - 4}l8 8m0 -8l-8 8" stroke="${color}" stroke-width="${sw}"/>`;
     }
     if (e.controls) {
-      const markers = e.controls
+      const markers = visibleControls(e)
         .map((q) => {
           const [x, y] = pt(q);
           return `<circle cx="${x}" cy="${y}" r="2.5" fill="${color}"/>`;
         })
         .join("");
       return (
-        `<polyline fill="${fill}" stroke="${color}" stroke-width="${sw}" points="${trace(e).map(pt).join(" ")}"/>` +
+        `<polyline data-sk-ent="${e.id}" fill="${fill}" stroke="${color}" stroke-width="${sw}" points="${trace(e).map(pt).join(" ")}"/>` +
         markers
       );
     }
