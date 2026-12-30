@@ -1146,6 +1146,7 @@ footer#statusbar {
 
 #coords,
 #status,
+#disk-btn,
 #unit-btn,
 #tags-btn {
   height: 100%;
@@ -1167,6 +1168,7 @@ footer#statusbar {
   font-weight: 500;
 }
 
+#disk-btn,
 #unit-btn {
   border-radius: 0;
   border-top: 0;
@@ -1176,6 +1178,12 @@ footer#statusbar {
   color: #19355c;
 }
 
+#disk-btn {
+  font-weight: 600;
+  color: #1d5734;
+}
+
+#disk-btn:hover,
 #unit-btn:hover,
 #tags-btn:hover {
   background: #ffe8a3;

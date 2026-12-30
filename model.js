@@ -7,6 +7,7 @@ import { sheetGeometry } from "./sheetMetal";
 import { memberGeometry, boxFrame } from "./members";
 import { surfaceGeometry } from "./surfaces";
 import { moldGeometry } from "./molds";
+import { resolveMeshSync } from "./diskStore.js";
 import * as T from "three";
 import { Brush, Evaluator, SUBTRACTION, ADDITION } from "three-bvh-csg";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
@@ -468,20 +469,31 @@ function shape(f) {
       return moldGeometry(f, geometry);
     case "Imported": {
       const g = new T.BufferGeometry();
-      const raw = f.positions?.length >= 9 ? f.positions : [0, 0, 0, 10, 0, 0, 0, 10, 0];
-      g.setAttribute("position", new T.Float32BufferAttribute(raw, 3));
-      if (f.indices?.length) g.setIndex(f.indices);
+      const cached = !f.positions?.length && f.meshRef ? resolveMeshSync(f.meshRef) : null;
+      const srcPos = f.positions?.length >= 9 ? f.positions : cached?.positions;
+      const srcNorm = f.normals?.length ? f.normals : cached?.normals;
+      const srcIdx = f.indices?.length ? f.indices : cached?.indices;
+      const srcEnds = f.faceEnds?.length ? f.faceEnds : cached?.faceEnds;
+      const raw = srcPos?.length >= 9 ? srcPos : [0, 0, 0, 10, 0, 0, 0, 10, 0];
+      g.setAttribute("position", new T.BufferAttribute(new Float32Array(raw), 3));
+      if (srcIdx?.length) {
+        if (srcIdx instanceof Uint32Array || srcIdx instanceof Uint16Array) {
+          g.setIndex(new T.BufferAttribute(srcIdx, 1));
+        } else {
+          g.setIndex(srcIdx);
+        }
+      }
       // Booleans retessellate the body, invalidating import triangle IDs.
       if (g.index && !f.ops?.length && !f.shell) {
-        const ends = f.faceEnds;
+        const ends = srcEnds ? Array.from(srcEnds) : null;
         if (
           Array.isArray(ends) && ends.at(-1) === g.index.count / 3 &&
           ends.every((end, i) => Number.isInteger(end) && end > (ends[i-1] ?? 0))
         ) g.userData.faceEnds = ends;
         else if (f.format === "Parasolid") g.userData.legacyParasolid = true;
       }
-      if (f.normals?.length === raw.length)
-        g.setAttribute("normal", new T.Float32BufferAttribute(f.normals, 3));
+      if (srcNorm?.length === raw.length)
+        g.setAttribute("normal", new T.BufferAttribute(new Float32Array(srcNorm), 3));
       else g.computeVertexNormals();
       g.setAttribute("uv", new T.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
       if (f.scale && Math.abs(f.scale - 1) > 1e-4) {

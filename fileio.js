@@ -1892,16 +1892,30 @@ function exportEDrawingsHTML(doc, previewDataUrl, massInfo) {
 // ============================================================================
 // Serialize meshes separately to keep large assemblies below the browser's
 // string limit. The on-disk document is still ordinary, backward-compatible JSON.
-export function webProject(doc, name = doc.name) {
+export function webProject(doc, name = doc.name, resolveMesh = null) {
   const { items = [], ...rest } = doc;
   const header = JSON.stringify({
     ...rest, name, docType: doc.docType || "Part",
     swFormat: "SOLIDWORKS 2014", formatExt: "scadweb", savedAt: new Date().toISOString(),
   });
+  const replacer = (_, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v);
   const chunks = [header.slice(0, -1), ',"items":['];
   for (const item of items) {
     if (chunks.length > 2) chunks.push(",");
-    chunks.push(new Blob([JSON.stringify(item)]));
+    let target = item;
+    if (item?.meshRef && !item.positions && resolveMesh) {
+      const rec = resolveMesh(item.meshRef);
+      if (rec) {
+        target = {
+          ...item,
+          positions: rec.positions,
+          ...(rec.normals ? { normals: rec.normals } : {}),
+          ...(rec.indices ? { indices: rec.indices } : {}),
+          ...(rec.faceEnds ? { faceEnds: Array.from(rec.faceEnds) } : {}),
+        };
+      }
+    }
+    chunks.push(new Blob([JSON.stringify(target, replacer)]));
   }
   chunks.push("]}");
   return new Blob(chunks, { type: "application/json" });

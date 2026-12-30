@@ -1,4 +1,5 @@
 import { Matrix4 } from "three";
+import { internMeshFromItem } from "./diskStore.js";
 
 // Keep conversion off the UI thread. Terminating the worker also releases
 // its schema, triangulation data and any abandoned import on cancellation.
@@ -81,6 +82,7 @@ export function legacyXT(doc) {
 }
 
 export function rememberXT(items, file, legacy) {
+  for (const item of items) internMeshFromItem(item);
   sources.set(items, {
     legacy,
     file,

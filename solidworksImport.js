@@ -53,20 +53,20 @@ export function solidWorksDocument({ name, assembly, items, warnings }) {
     if (!key[mirror]) {
       const { positions, normals, indices } = mesh;
       const scale = (v, i) => (mirror && i % 3 === 0 ? -v : v);
-      const data = {
-        positions: Array.from(positions, (v, i) => scale(v, i) * 1000),
-        normals: Array.from(normals, scale),
-        indices: Array.from(indices),
-      };
+      const large = positions.length > 3000;
+      const posArr = large ? new Float32Array(positions.length) : new Array(positions.length);
+      for (let i = 0; i < positions.length; i++) posArr[i] = scale(positions[i], i) * 1000;
+      const normArr = large ? new Float32Array(normals.length) : new Array(normals.length);
+      for (let i = 0; i < normals.length; i++) normArr[i] = scale(normals[i], i);
+      const idxArr = large ? new Uint32Array(indices) : Array.from(indices);
       if (mirror) {
-        for (let i = 0; i < data.indices.length; i += 3) {
-          [data.indices[i], data.indices[i + 1]] = [
-            data.indices[i + 1],
-            data.indices[i],
-          ];
+        for (let i = 0; i < idxArr.length; i += 3) {
+          const tmp = idxArr[i];
+          idxArr[i] = idxArr[i + 1];
+          idxArr[i + 1] = tmp;
         }
       }
-      key[mirror] = data;
+      key[mirror] = { positions: posArr, normals: normArr, indices: idxArr };
       cache.set(mesh, key);
     }
     const [rx, ry, rz] = rotation.toArray().slice(0, 3).map(MathUtils.radToDeg);

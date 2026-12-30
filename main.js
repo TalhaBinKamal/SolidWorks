@@ -96,6 +96,22 @@ import {
   applyDrawingEntityParam,
   createDrawingEntityFromValues,
 } from "./sketchParams";
+import {
+  internMeshFromItem,
+  resolveMeshSync,
+  snapshotDoc,
+  restoreSnapshotSync,
+  hydrateDocFromDisk,
+  offloadInactiveMeshes,
+  saveProjectToDisk,
+  loadProjectFromDisk,
+  pushHistoryToDisk,
+  getDiskStats,
+  clearUnusedDiskMeshes,
+  clearAllLocalDisk,
+  requestPersistentStorage,
+  formatBytes,
+} from "./diskStore.js";
 
 injectIconDefs();
 
@@ -177,6 +193,15 @@ const SCENES = {
 
 function loadDoc() {
   const saved = JSON.parse(localStorage.getItem("cad1") || "null");
+  if (saved?._diskBacked) {
+    return {
+      ...example(),
+      name: saved.name || "Restoring…",
+      docType: saved.docType || "Part",
+      items: [],
+      _restoringFromDisk: true,
+    };
+  }
   if (!saved || !Array.isArray(saved.items)) return example();
   return {
     docType: "Part",
@@ -907,6 +932,43 @@ function rebuild() {
   const docMat = getMaterial(doc.material);
   const limit = rollbackIdx === null ? doc.items.length : rollbackIdx;
 
+  // If any visible item's mesh was offloaded to local IndexedDB disk while hidden,
+  // reload it on demand from disk and rebuild once ready.
+  const needsDiskHydrate = doc.items.some(
+    (f, i) =>
+      i < limit &&
+      !f.hidden &&
+      f.meshRef &&
+      !f.positions?.length &&
+      !resolveMeshSync(f.meshRef),
+  );
+  if (needsDiskHydrate) {
+    hydrateDocFromDisk(doc, { includeHidden: false }).then(() => rebuild());
+  }
+
+  // Automatic iPad / Large-Model WebGL memory guard
+  const isTouchDevice =
+    (typeof navigator !== "undefined" &&
+      (navigator.maxTouchPoints > 1 || /iPad|iPhone|Android/i.test(navigator.userAgent))) ||
+    false;
+  const estVisibleTris = doc.items.reduce((sum, f, i) => {
+    if (i >= limit || f.hidden) return sum;
+    if (f.indices?.length) return sum + Math.floor(f.indices.length / 3);
+    if (f.positions?.length) return sum + Math.floor(f.positions.length / 9);
+    const rec = f.meshRef ? resolveMeshSync(f.meshRef) : null;
+    if (rec?.indices?.length) return sum + Math.floor(rec.indices.length / 3);
+    if (rec?.positions?.length) return sum + Math.floor(rec.positions.length / 9);
+    return sum;
+  }, 0);
+  const heavyWebGL = estVisibleTris > 150000 || (isTouchDevice && estVisibleTris > 50000);
+  const ultraDenseWebGL = estVisibleTris > 250000 || (isTouchDevice && estVisibleTris > 100000);
+  const targetPr = heavyWebGL ? 1 : Math.min(devicePixelRatio || 1, 2);
+  if (renderer.getPixelRatio() !== targetPr) {
+    renderer.setPixelRatio(targetPr);
+    resize();
+  }
+  renderer.shadowMap.enabled = showShadows && !ultraDenseWebGL;
+
   // Compute global center for Exploded View offsets
   const solidOffsets = [];
   doc.items.forEach((f, i) => {
@@ -933,8 +995,9 @@ function rebuild() {
     const isWire = itemDisplay === "Wireframe";
     const isHLR = itemDisplay === "HLR";
     const isHLV = itemDisplay === "HLV";
+    const skipHeavyEdges = !isWire && !isHLR && !isHLV && triCount > 120000;
     const showEdges =
-      itemDisplay === "Shaded With Edges" || isHLR || isHLV;
+      !skipHeavyEdges && (itemDisplay === "Shaded With Edges" || isHLR || isHLV);
 
     let obj;
     if (line(f)) {
@@ -967,8 +1030,8 @@ function rebuild() {
         });
       }
       obj = new T.Mesh(g, mat);
-      obj.castShadow = showShadows && !isWire && !isHLR && !isHLV;
-      obj.receiveShadow = showShadows && !isWire && !isHLR && !isHLV;
+      obj.castShadow = showShadows && !ultraDenseWebGL && !isWire && !isHLR && !isHLV;
+      obj.receiveShadow = showShadows && !ultraDenseWebGL && !isWire && !isHLR && !isHLV;
 
       if (showEdges || isWire) {
         const edgeGeom = modelEdges(g);
@@ -1026,7 +1089,8 @@ function rebuild() {
 
   // Position shadow floor just below lowest model Y
   const box = new T.Box3().setFromObject(model);
-  shadowFloor.visible = showShadows && !box.isEmpty() && displayStyle.startsWith("Shaded");
+  shadowFloor.visible =
+    showShadows && !ultraDenseWebGL && !box.isEmpty() && displayStyle.startsWith("Shaded");
   if (!box.isEmpty()) shadowFloor.position.y = box.min.y - 0.35;
 
   rebuildHelpers();
@@ -1040,35 +1104,99 @@ function rebuild() {
 }
 
 let autosaveFailed = false;
+let diskBadgeTimer = null;
+function refreshDiskBadge() {
+  clearTimeout(diskBadgeTimer);
+  diskBadgeTimer = setTimeout(async () => {
+    const btn = $("#disk-btn");
+    if (!btn) return;
+    const st = await getDiskStats();
+    if (!st.available) {
+      btn.textContent = "Local Storage";
+      return;
+    }
+    const diskBytes = st.diskMeshBytes || st.usage || 0;
+    btn.textContent =
+      st.diskMeshes > 0
+        ? `Local Disk: ${formatBytes(diskBytes)} (${st.diskMeshes} mesh${st.diskMeshes === 1 ? "" : "es"})`
+        : "Local Disk: Active";
+  }, 120);
+}
+
 function autosave() {
+  if (doc._restoringFromDisk) return;
+  // Intern large meshes into deduplicated compact binary TypedArrays on IndexedDB
+  for (const it of doc.items || []) internMeshFromItem(it);
+  const totalFloats = (doc.items || []).reduce(
+    (sum, f) => sum + (f.positions?.length || 0),
+    0,
+  );
+  // Always persist the full project (including huge assemblies) to local IndexedDB disk
+  saveProjectToDisk(doc)
+    .then((ok) => {
+      if (ok) {
+        autosaveFailed = false;
+        offloadInactiveMeshes(doc).catch(() => {});
+        refreshDiskBadge();
+      }
+    })
+    .catch(() => {});
+
+  // Keep small documents mirrored in localStorage for instant boot & test compatibility;
+  // large models write only a lightweight disk pointer to localStorage and live on IndexedDB.
   try {
-    // Avoid serializing hundreds of MB for a web storage slot of a few MB.
-    if (doc.items.reduce((sum, f) => sum + (f.positions?.length || 0), 0) > 3000000)
-      throw Error("Large model");
-    localStorage.setItem("cad1", JSON.stringify(doc));
+    if (totalFloats > 150000) {
+      localStorage.setItem(
+        "cad1",
+        JSON.stringify({
+          _diskBacked: true,
+          name: doc.name,
+          docType: doc.docType || "Part",
+          savedAt: Date.now(),
+        }),
+      );
+    } else {
+      localStorage.setItem(
+        "cad1",
+        JSON.stringify(doc, (_, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v)),
+      );
+    }
     autosaveFailed = false;
   } catch {
-    autosaveFailed = true;
-    // A tessellated import can exceed Safari's storage quota.
-    notice("Autosave unavailable. Use File → Save to download this project.");
+    try {
+      localStorage.setItem(
+        "cad1",
+        JSON.stringify({
+          _diskBacked: true,
+          name: doc.name,
+          docType: doc.docType || "Part",
+          savedAt: Date.now(),
+        }),
+      );
+      autosaveFailed = false;
+    } catch {
+      autosaveFailed = true;
+      notice("Local disk autosave active (IndexedDB). Use File → Save for portable backups.");
+    }
   }
 }
 
 function change(fn, zoom = false) {
   const priorDoc = doc;
-  const prev = JSON.stringify(doc);
+  const prev = snapshotDoc(doc);
   try {
     fn();
-    if(doc===priorDoc)updateFeatures(doc,prev);
+    if (doc === priorDoc) updateFeatures(doc, prev);
     rebuild();
     if (zoom) fit();
     autosave();
     undo.push(prev);
+    pushHistoryToDisk(prev);
     if (undo.length > 60) undo.shift();
     redo = [];
     return true;
   } catch (e) {
-    doc = JSON.parse(prev);
+    doc = restoreSnapshotSync(prev);
     sel = -1;
     rebuild();
     notice(
@@ -1080,8 +1208,8 @@ function change(fn, zoom = false) {
 
 function historyStep(a, b) {
   if (!a.length) return;
-  b.push(JSON.stringify(doc));
-  doc = JSON.parse(a.pop());
+  b.push(snapshotDoc(doc));
+  doc = restoreSnapshotSync(a.pop());
   sel = -1;
   rollbackIdx = null;
   autosave();
@@ -2365,6 +2493,62 @@ function openHeadsDropdown(kind, btn) {
   }
 }
 
+async function openLocalDiskDialog() {
+  const st = await getDiskStats();
+  const body = `
+    <div style="font-size:11.5px;line-height:1.6;min-width:340px">
+      <div style="display:grid;grid-template-columns:1fr auto;gap:4px 12px;padding:6px 8px;background:#f4f7fb;border:1px solid #c5d4e6;margin-bottom:8px">
+        <span>Storage Engine</span><b>${st.available ? "IndexedDB (Device Local Disk)" : "Unavailable"}</b>
+        <span>Persistent Storage</span><b>${st.persistent ? "Granted (Protected)" : "Standard Browser Quota"}</b>
+        <span>Deduplicated Meshes on Disk</span><b>${st.diskMeshes} (${formatBytes(st.diskMeshBytes)})</b>
+        <span>Active Mesh RAM Cache</span><b>${st.ramMeshCount} (${formatBytes(st.ramBytes)})</b>
+        <span>Disk Undo Snapshots</span><b>${st.historyCount}</b>
+        ${st.quota ? `<span>Device Browser Storage</span><b>${formatBytes(st.usage)} / ${formatBytes(st.quota)}</b>` : ""}
+      </div>
+      <p style="margin:0 0 8px;color:#3d536c">Large imported meshes, autosaves, and undo history are stored directly on your device's local disk (IndexedDB) instead of duplicating full copies in RAM. Hidden parts are automatically offloaded from RAM and reloaded on demand.</p>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" id="ld-offload" style="padding:4px 9px;border:1px solid #8ea6c1;background:linear-gradient(#fff,#dce6f4);border-radius:2px;cursor:pointer">Offload Hidden Parts to Disk</button>
+        <button type="button" id="ld-prune" style="padding:4px 9px;border:1px solid #8ea6c1;background:linear-gradient(#fff,#dce6f4);border-radius:2px;cursor:pointer">Prune Unused Disk Meshes</button>
+        <button type="button" id="ld-clear" style="padding:4px 9px;border:1px solid #8ea6c1;background:linear-gradient(#fff,#dce6f4);border-radius:2px;cursor:pointer">Clear Local Disk Cache</button>
+      </div>
+    </div>`;
+  openModal("Local Disk Storage (IndexedDB)", body, null, false);
+  const offBtn = $("#ld-offload");
+  if (offBtn) {
+    offBtn.onclick = async () => {
+      const freed = await offloadInactiveMeshes(doc);
+      refreshDiskBadge();
+      notice(
+        freed > 0
+          ? `Offloaded ${formatBytes(freed)} of hidden mesh buffers from RAM to local disk.`
+          : "All hidden parts are already offloaded to local disk.",
+      );
+      modal.close();
+    };
+  }
+  const pruneBtn = $("#ld-prune");
+  if (pruneBtn) {
+    pruneBtn.onclick = async () => {
+      const removed = await clearUnusedDiskMeshes(doc);
+      refreshDiskBadge();
+      notice(`Removed ${removed} unused mesh buffer${removed === 1 ? "" : "s"} from local disk.`);
+      modal.close();
+    };
+  }
+  const clearBtn = $("#ld-clear");
+  if (clearBtn) {
+    clearBtn.onclick = async () => {
+      await clearAllLocalDisk();
+      await saveProjectToDisk(doc);
+      refreshDiskBadge();
+      notice("Local disk cache refreshed for the active document.");
+      modal.close();
+    };
+  }
+}
+
+if ($("#disk-btn")) $("#disk-btn").onclick = () => openLocalDiskDialog();
+
 $("#unit-btn").onclick = (e) => {
   e.stopPropagation();
   if(propOpen)return notice("Finish the command before changing document units.");
@@ -2743,7 +2927,7 @@ function enterSketchMode(existingIdx = -1, initialTool = "", opIndex = -1) {
   if (propOpen) closePropertyManager();
   closeModifyDim();
   sketchStart = {
-    doc: JSON.stringify(doc),
+    doc: snapshotDoc(doc),
     sel,
     existingIdx,
     opIndex,
@@ -2849,13 +3033,13 @@ function endSketch(discardEmpty = true, cancel = false) {
   }
   const { doc: before, sel: original, rollbackIdx: rb } = sketchStart;
   if (cancel || (discardEmpty && !sk?.entities?.length)) {
-    doc = JSON.parse(before);
+    doc = restoreSnapshotSync(before);
     sel = original;
     rollbackIdx = rb;
   } else {
     solveSketch(sk);
     if (doc.items[activeSketchIdx]?.cadId) {
-      const draftState = structuredClone(doc);
+      const draftState = snapshotDoc(doc);
       try {
         for (const child of updateFeatures(doc, before)) {
           const g = geometry(child);
@@ -2864,14 +3048,15 @@ function endSketch(discardEmpty = true, cancel = false) {
           if (empty) throw Error("Edit leaves " + child.name + " empty.");
         }
       } catch (e) {
-        doc = draftState;
+        doc = restoreSnapshotSync(draftState);
         notice("Cannot rebuild dependent feature · " + e.message);
         return false;
       }
     }
     sel = activeSketchIdx;
-    if (JSON.stringify(doc) !== before) {
+    if (snapshotDoc(doc) !== before) {
       undo.push(before);
+      pushHistoryToDisk(before);
       if (undo.length > 60) undo.shift();
       redo = [];
     }
@@ -2899,7 +3084,7 @@ function endSketch(discardEmpty = true, cancel = false) {
   return true;
 }
 function saveSketchStep(prev) {
-  if (!sketchStart || prev === JSON.stringify(doc)) return;
+  if (!sketchStart || prev === snapshotDoc(doc)) return;
   sketchStart.undo.push(prev);
   if (sketchStart.undo.length > 60) sketchStart.undo.shift();
   sketchStart.redo = [];
@@ -2914,8 +3099,8 @@ function stepSketch(back) {
   const a = back ? sketchStart.undo : sketchStart.redo;
   const b = back ? sketchStart.redo : sketchStart.undo;
   if (!a.length) return;
-  b.push(JSON.stringify(doc));
-  doc = JSON.parse(a.pop());
+  b.push(snapshotDoc(doc));
+  doc = restoreSnapshotSync(a.pop());
   activeSketchIdx = sketchStart.existingIdx;
   if (
     activeSketchIdx < 0 &&
@@ -2937,7 +3122,7 @@ function stepSketch(back) {
   ui();
 }
 function commitSketchMutation(fn) {
-  const prev = JSON.stringify(doc);
+  const prev = snapshotDoc(doc);
   const sk = getOrCreateActiveSketch();
   fn(sk);
   solveSketch(sk);
@@ -4107,7 +4292,7 @@ draft.onpointerdown = (e) => {
           start: p,
           parts,
           originals: structuredClone(parts),
-          before: JSON.stringify(doc),
+          before: snapshotDoc(doc),
           single: id,
         };
         draft.setPointerCapture(e.pointerId);
@@ -7895,8 +8080,16 @@ function act(n) {
     case "Redo":
       return historyStep(redo, undo);
     case "Save": {
-      download(webProject(doc), "scadweb");
-      notice(`Saved ${doc.name}.scadweb — use File → Save As (STEP / IGES / STL) to open in Windows SOLIDWORKS`);
+      if (doc.items?.some((f) => f.meshRef && !f.positions && !resolveMeshSync(f.meshRef))) {
+        hydrateDocFromDisk(doc, { includeHidden: true }).then(() => {
+          download(webProject(doc, doc.name, resolveMeshSync), "scadweb");
+          notice(`Saved ${doc.name}.scadweb — use File → Save As (STEP / IGES / STL) to open in Windows SOLIDWORKS`);
+          offloadInactiveMeshes(doc).catch(() => {});
+        });
+      } else {
+        download(webProject(doc, doc.name, resolveMeshSync), "scadweb");
+        notice(`Saved ${doc.name}.scadweb — use File → Save As (STEP / IGES / STL) to open in Windows SOLIDWORKS`);
+      }
       return;
     }
     case "Save As":
@@ -9513,5 +9706,42 @@ resize();
 rebuild();
 if (isDrawingDoc()) fitSheet2d();
 else fit("Isometric");
-showStartupPicker();
+if (!doc._restoringFromDisk) showStartupPicker();
 new ResizeObserver(resize).observe(area);
+
+// Initialize persistent local disk storage (IndexedDB) and restore any large
+// disk-backed project seamlessly across reloads.
+requestPersistentStorage().then(() => refreshDiskBadge());
+if (doc._restoringFromDisk) {
+  loadProjectFromDisk().then((restored) => {
+    if (restored && Array.isArray(restored.items)) {
+      doc = {
+        docType: "Part",
+        material: "Plain Carbon Steel",
+        units: "MMGS",
+        customProps: {
+          Description: "",
+          PartNo: "SW2014-001",
+          DrawnBy: "Engineer",
+          Revision: "A",
+        },
+        planes: [],
+        drawing: createDefaultDrawing("A3 (ISO)"),
+        ...restored,
+      };
+      delete doc._restoringFromDisk;
+      tab = doc.docType === "Drawing" ? "Sketch" : doc.docType === "Assembly" ? "Assembly" : "Features";
+      startupPicker.hidden = true;
+      rebuild();
+      if (isDrawingDoc()) fitSheet2d();
+      else fit("Isometric");
+      notice(`Restored "${doc.name}" directly from local disk storage (IndexedDB).`);
+    } else {
+      doc = example();
+      rebuild();
+      fit("Isometric");
+      showStartupPicker();
+    }
+    refreshDiskBadge();
+  });
+}
