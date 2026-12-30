@@ -15,14 +15,16 @@ export default {
   // cfb 1.2.2 wraps its CommonJS export in a runtime require check that
   // fails in a bundled browser worker. Keep the export in that bundle.
   worker: {
-    plugins: () => [{
-      name: "cfb-worker-export",
-      enforce: "pre",
-      transform(code, id) {
-        if (id.endsWith("/cfb/cfb.js"))
-          return code.replace("typeof require !== 'undefined' && ", "");
+    plugins: () => [
+      {
+        name: "cfb-worker-export",
+        enforce: "pre",
+        transform(code, id) {
+          if (id.endsWith("/cfb/cfb.js"))
+            return code.replace("typeof require !== 'undefined' && ", "");
+        },
       },
-    }],
+    ],
   },
   plugins: [
     {

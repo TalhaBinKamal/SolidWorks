@@ -887,6 +887,20 @@ export function getSketchBoundsX(f) {
   return minX < Infinity ? { minX, maxX } : null;
 }
 
+export function getSketchLoops2D(f) {
+  const shapes = extractSketchShapes(f);
+  const loops = [];
+  for (const s of shapes) {
+    const outer = s.getPoints(64).map((p) => [p.x, p.y]);
+    if (outer.length >= 3) loops.push(outer);
+    for (const h of s.holes || []) {
+      const holePts = h.getPoints(48).map((p) => [p.x, p.y]);
+      if (holePts.length >= 3) loops.push(holePts);
+    }
+  }
+  return loops;
+}
+
 // ============================================================================
 // HIT TESTING & SNAPPING INSIDE ACTIVE SKETCH
 // ============================================================================

@@ -224,6 +224,10 @@ section#cmdmgr {
   color: #1c2430;
   text-align: center;
 }
+#ribbon > button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
 
 #ribbon button .sw-ico {
   width: 28px;

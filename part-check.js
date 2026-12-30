@@ -13,7 +13,7 @@ const server = await createServer({
 try {
   const { massProperties, geometry } = await server.ssrLoadModule("/model.js");
   const { principalMoments, sectionProperties, checkGeometry } =
-    await server.ssrLoadModule("/evaluate.js");
+    await server.ssrLoadModule("/evaluationReports.js");
   const { sliceMesh } = await server.ssrLoadModule("/section.js");
   const { solveSketch, extractSketchShapes } =
     await server.ssrLoadModule("/sketcher.js");

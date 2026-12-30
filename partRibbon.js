@@ -5,8 +5,10 @@ export const partTabs = {
     "Measure",
     "Mass Properties",
     "Section Properties",
-    "Check Geometry",
+    "Interference Detection",
     "|",
+    ["Draft Analysis", "Curvature", "Performance Evaluation"],
+    "Check Geometry",
     "Zebra Stripes",
     "Section View",
     "|",
@@ -62,6 +64,7 @@ export const partTabs = {
   ],
 };
 export const flyouts = {
+  "Check Geometry": ["Check Geometry", "Check"],
   "Zebra Stripes": ["Zebra Stripes", "Zebra Settings"],
   "Section View": ["Section View", "Edit Section"],
   "Export STL": ["Export STL", "Export Selected STL"],

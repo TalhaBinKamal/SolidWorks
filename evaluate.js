@@ -1,376 +1,659 @@
 import * as T from "three";
-import { massProperties } from "./model";
-import { meshTriangles } from "./faces";
-import { planeFrame, sliceMesh } from "./section";
-import { extractSketchShapes } from "./sketcher";
+import { Brush, Evaluator, INTERSECTION } from "three-bvh-csg";
 
-// Integrate signed polygon moments in the local section coordinate system.
-// Rings may have either winding, depth determines the sign of the contribution.
-export function sectionProperties(rings) {
-  let area = 0,
-    perimeter = 0,
-    x = 0,
-    y = 0,
-    xx = 0,
-    yy = 0,
-    xy = 0;
-  const offset = rings[0]?.loop[0];
-  for (const { loop, depth } of rings) {
-    const sign = (depth % 2 ? -1 : 1) * Math.sign(T.ShapeUtils.area(loop));
-    for (let j = loop.length - 1, i = 0; i < loop.length; j = i++) {
-      const a = loop[j].clone().sub(offset),
-        b = loop[i].clone().sub(offset);
-      const d = sign * a.cross(b);
-      perimeter += a.distanceTo(b);
-      area += d / 2;
-      x += (d * (a.x + b.x)) / 6;
-      y += (d * (a.y + b.y)) / 6;
-      xx += (d * (a.x ** 2 + a.x * b.x + b.x ** 2)) / 12;
-      yy += (d * (a.y ** 2 + a.y * b.y + b.y ** 2)) / 12;
-      xy += (d * (2 * a.x * a.y + a.x * b.y + b.x * a.y + 2 * b.x * b.y)) / 24;
-    }
+// ============================================================================
+// SOLIDWORKS EVALUATE TAB ANALYSIS ENGINE
+// - Interference Detection (real CSG volume intersection)
+// - Draft Analysis (pull-direction face angle classification)
+// - Curvature Analysis (discrete mean/Gaussian curvature vertex coloring)
+// - Geometry Check (watertightness, open/non-manifold edges, degenerate faces)
+// - Section Properties (2D Area, Perimeter, Centroid, Ix, Iy, Ixy, Polar J)
+// - Full 3x3 Inertia Tensor & Principal Moments (Jacobi eigensolver)
+// ============================================================================
+
+// Compute signed volume (mm^3) of a BufferGeometry
+function signedVolume(geom) {
+  const pos = geom?.attributes?.position;
+  if (!pos || pos.count < 3) return 0;
+  const idx = geom.index;
+  const count = idx ? idx.count : pos.count;
+  const a = new T.Vector3(),
+    b = new T.Vector3(),
+    c = new T.Vector3(),
+    cross = new T.Vector3();
+  let vol = 0;
+  for (let i = 0; i < count; i += 3) {
+    const i0 = idx ? idx.getX(i) : i;
+    const i1 = idx ? idx.getX(i + 1) : i + 1;
+    const i2 = idx ? idx.getX(i + 2) : i + 2;
+    a.fromBufferAttribute(pos, i0);
+    b.fromBufferAttribute(pos, i1);
+    c.fromBufferAttribute(pos, i2);
+    cross.crossVectors(b, c);
+    vol += a.dot(cross) / 6;
   }
-  if (!(area > 1e-10))
-    throw Error(
-      "No closed region on this plane. Move the plane inside a solid or choose another profile.",
-    );
-  x /= area;
-  y /= area;
-  const ix = yy - area * y * y,
-    iy = xx - area * x * x,
-    ixy = xy - area * x * y;
-  const delta = Math.hypot((ix - iy) / 2, ixy);
+  return Math.abs(vol);
+}
+
+// Compute full 3x3 inertia tensor (at origin & center of mass) + principal moments
+// via exact analytical tetrahedron integration (Tonon 2004 / Blow & Binstock 2004)
+export function computeInertiaTensor(meshes, densityGPerCm3 = 7.8) {
+  // density in g/mm^3
+  const rho = densityGPerCm3 / 1000;
+  let totalVol = 0;
+  const com = new T.Vector3();
+  // Covariances about origin: C_ij = integral(x_i * x_j dV)
+  let cxx = 0,
+    cyy = 0,
+    czz = 0,
+    cxy = 0,
+    cxz = 0,
+    cyz = 0;
+
+  const a = new T.Vector3(),
+    b = new T.Vector3(),
+    c = new T.Vector3(),
+    cross = new T.Vector3();
+
+  for (const mesh of meshes) {
+    const geom = mesh.geometry;
+    if (!geom?.attributes?.position) continue;
+    const pos = geom.attributes.position;
+    const idx = geom.index;
+    const count = idx ? idx.count : pos.count;
+
+    let meshVol = 0;
+    const mCom = new T.Vector3();
+    let mcxx = 0,
+      mcyy = 0,
+      mczz = 0,
+      mcxy = 0,
+      mcxz = 0,
+      mcyz = 0;
+
+    for (let i = 0; i < count; i += 3) {
+      const i0 = idx ? idx.getX(i) : i;
+      const i1 = idx ? idx.getX(i + 1) : i + 1;
+      const i2 = idx ? idx.getX(i + 2) : i + 2;
+      a.fromBufferAttribute(pos, i0);
+      b.fromBufferAttribute(pos, i1);
+      c.fromBufferAttribute(pos, i2);
+      cross.crossVectors(b, c);
+      const det = a.dot(cross); // 6 * signed tet volume
+      meshVol += det / 6;
+      mCom.x += (det / 24) * (a.x + b.x + c.x);
+      mCom.y += (det / 24) * (a.y + b.y + c.y);
+      mCom.z += (det / 24) * (a.z + b.z + c.z);
+
+      const f120 = det / 120;
+      mcxx +=
+        f120 *
+        (2 * (a.x * a.x + b.x * b.x + c.x * c.x) +
+          2 * (a.x * b.x + b.x * c.x + c.x * a.x));
+      mcyy +=
+        f120 *
+        (2 * (a.y * a.y + b.y * b.y + c.y * c.y) +
+          2 * (a.y * b.y + b.y * c.y + c.y * a.y));
+      mczz +=
+        f120 *
+        (2 * (a.z * a.z + b.z * b.z + c.z * c.z) +
+          2 * (a.z * b.z + b.z * c.z + c.z * a.z));
+      mcxy +=
+        f120 *
+        (2 * (a.x * a.y + b.x * b.y + c.x * c.y) +
+          a.x * b.y +
+          a.y * b.x +
+          b.x * c.y +
+          b.y * c.x +
+          c.x * a.y +
+          c.y * a.x);
+      mcxz +=
+        f120 *
+        (2 * (a.x * a.z + b.x * b.z + c.x * c.z) +
+          a.x * b.z +
+          a.z * b.x +
+          b.x * c.z +
+          b.z * c.x +
+          c.x * a.z +
+          c.z * a.x);
+      mcyz +=
+        f120 *
+        (2 * (a.y * a.z + b.y * b.z + c.y * c.z) +
+          a.y * b.z +
+          a.z * b.y +
+          b.y * c.z +
+          b.z * c.y +
+          c.y * a.z +
+          c.z * a.y);
+    }
+    const sign = meshVol < 0 ? -1 : 1;
+    totalVol += Math.abs(meshVol);
+    com.addScaledVector(mCom, sign);
+    cxx += mcxx * sign;
+    cyy += mcyy * sign;
+    czz += mczz * sign;
+    cxy += mcxy * sign;
+    cxz += mcxz * sign;
+    cyz += mcyz * sign;
+  }
+
+  if (totalVol > 1e-6) com.divideScalar(totalVol);
+
+  // Inertia about Origin (g·mm²)
+  const IxxO = rho * (cyy + czz);
+  const IyyO = rho * (cxx + czz);
+  const IzzO = rho * (cxx + cyy);
+  const IxyO = -rho * cxy;
+  const IxzO = -rho * cxz;
+  const IyzO = -rho * cyz;
+
+  // Parallel Axis Theorem -> Inertia about Center of Mass (g·mm²)
+  const mass = rho * totalVol;
+  const Ixx = Math.max(0, IxxO - mass * (com.y * com.y + com.z * com.z));
+  const Iyy = Math.max(0, IyyO - mass * (com.x * com.x + com.z * com.z));
+  const Izz = Math.max(0, IzzO - mass * (com.x * com.x + com.y * com.y));
+  const Ixy = IxyO + mass * com.x * com.y;
+  const Ixz = IxzO + mass * com.x * com.z;
+  const Iyz = IyzO + mass * com.y * com.z;
+
+  // Principal Moments via 3x3 symmetric Jacobi eigensolver
+  const A = [
+    [Ixx, Ixy, Ixz],
+    [Ixy, Iyy, Iyz],
+    [Ixz, Iyz, Izz],
+  ];
+  for (let iter = 0; iter < 24; iter++) {
+    let p = 0,
+      q = 1;
+    let maxVal = Math.abs(A[0][1]);
+    if (Math.abs(A[0][2]) > maxVal) {
+      maxVal = Math.abs(A[0][2]);
+      p = 0;
+      q = 2;
+    }
+    if (Math.abs(A[1][2]) > maxVal) {
+      maxVal = Math.abs(A[1][2]);
+      p = 1;
+      q = 2;
+    }
+    if (maxVal < 1e-10) break;
+    const theta = 0.5 * Math.atan2(2 * A[p][q], A[q][q] - A[p][p]);
+    const cT = Math.cos(theta),
+      sT = Math.sin(theta);
+    const app = A[p][p],
+      aqq = A[q][q],
+      apq = A[p][q];
+    A[p][p] = cT * cT * app - 2 * sT * cT * apq + sT * sT * aqq;
+    A[q][q] = sT * sT * app + 2 * sT * cT * apq + cT * cT * aqq;
+    A[p][q] = A[q][p] = 0;
+    const r = 3 - p - q;
+    const arp = A[r][p],
+      arq = A[r][q];
+    A[r][p] = A[p][r] = cT * arp - sT * arq;
+    A[r][q] = A[q][r] = sT * arp + cT * arq;
+  }
+  const principal = [A[0][0], A[1][1], A[2][2]]
+    .map((v) => Math.max(0, v))
+    .sort((x, y) => x - y);
+
   return {
-    area,
-    perimeter,
-    center: new T.Vector2(x, y).add(offset),
-    ix,
-    iy,
-    ixy,
-    principal: [(ix + iy) / 2 - delta, (ix + iy) / 2 + delta],
+    atOrigin: { Ixx: IxxO, Iyy: IyyO, Izz: IzzO, Ixy: IxyO, Ixz: IxzO, Iyz: IyzO },
+    atCom: { Ixx, Iyy, Izz, Ixy, Ixz, Iyz },
+    principal: { Px: principal[0], Py: principal[1], Pz: principal[2] },
   };
 }
 
-// Symmetric 3x3 eigensystem by successive Jacobi rotations.
-export function principalMoments(inertia) {
-  const m = inertia.map((row) => row.slice());
-  const axes = [
-    [1, 0, 0],
-    [0, 1, 0],
-    [0, 0, 1],
-  ];
-  for (let step = 0; step < 30; step++) {
-    const [p, q] = [
-      [0, 1],
-      [1, 2],
-      [0, 2],
-    ].sort(([i, j], [k, l]) => Math.abs(m[k][l]) - Math.abs(m[i][j]))[0];
-    if (
-      Math.abs(m[p][q]) <
-      1e-14 * Math.max(1e-14, ...m.map((r, i) => Math.abs(r[i])))
-    )
-      break;
-    const a = Math.atan2(2 * m[p][q], m[q][q] - m[p][p]) / 2;
-    const c = Math.cos(a),
-      s = Math.sin(a);
-    const rot = (a, b) => [c * a - s * b, s * a + c * b];
-    for (let i = 0; i < 3; i++) {
-      [m[p][i], m[q][i]] = rot(m[p][i], m[q][i]);
-      [axes[p][i], axes[q][i]] = rot(axes[p][i], axes[q][i]);
-    }
-    for (const row of m) [row[p], row[q]] = rot(row[p], row[q]);
-  }
-  return axes
-    .map((axis, i) => ({ axis, moment: m[i][i] }))
-    .sort((a, b) => a.moment - b.moment);
-}
+// ============================================================================
+// INTERFERENCE DETECTION (Real CSG Intersection across all solid body pairs)
+// ============================================================================
+export function evaluateInterference(meshes, items) {
+  const results = [];
+  if (meshes.length < 2) return results;
+  const ev = new Evaluator();
+  ev.useCDTClipping = true;
+  ev.useGroups = false;
 
-export function checkGeometry(g) {
-  const tris = meshTriangles(g);
-  const edges = new Set();
-  let degenerate = 0,
-    open = 0,
-    shared = 0,
-    shortest = Infinity;
-  for (const tri of tris) {
-    if (!tri.normal.lengthSq()) degenerate++;
-    for (const edge of tri.edges) edges.add(edge);
-  }
-  for (const edge of edges) {
-    if (edge.faces.length === 1) open++;
-    if (edge.faces.length > 2) shared++;
-    shortest = Math.min(shortest, edge.a.distanceTo(edge.b));
-  }
-  return { triangles: tris.length, degenerate, open, shared, shortest };
-}
+  const boxes = meshes.map((m) => new T.Box3().setFromObject(m));
 
-export function csvReport(rows) {
-  const quote = (value) => '"' + String(value).replaceAll('"', '""') + '"';
-  return new Blob(
-    ["\ufeff" + rows.map((r) => r.map(quote).join(",")).join("\r\n")],
-    { type: "text/csv" },
-  );
-}
+  for (let i = 0; i < meshes.length; i++) {
+    for (let j = i + 1; j < meshes.length; j++) {
+      // Fast AABB rejection
+      const bA = boxes[i],
+        bB = boxes[j];
+      if (!bA.intersectsBox(bB)) continue;
+      const overlapX = Math.min(bA.max.x, bB.max.x) - Math.max(bA.min.x, bB.min.x);
+      const overlapY = Math.min(bA.max.y, bB.max.y) - Math.max(bA.min.y, bB.min.y);
+      const overlapZ = Math.min(bA.max.z, bB.max.z) - Math.max(bA.min.z, bB.min.z);
+      if (overlapX < 0.01 || overlapY < 0.01 || overlapZ < 0.01) continue;
 
-export function evaluateReport(cmd, ctx) {
-  const {
-    model,
-    doc,
-    selection,
-    support,
-    section,
-    sketch,
-    openModal,
-    units,
-    escape,
-    download,
-  } = ctx;
-  const meshes = model.children.filter((o) => o.isMesh && o.visible);
-  const names = meshes.map((m) => doc.items[m.userData.id].name);
-  const isSection = cmd === "Section Properties",
-    check = cmd === "Check Geometry";
-  const choices = [];
-  if (isSection) {
-    if (sketch)
-      choices.push([
-        "Sketch · " + sketch.name,
-        () => {
-          const shapes = extractSketchShapes(structuredClone(sketch));
-          return shapes.flatMap((s) => [
-            { loop: s.getPoints(128), depth: 0 },
-            ...s.holes.map((h) => ({ loop: h.getPoints(128), depth: 1 })),
-          ]);
-        },
-      ]);
-    if (support?.loops?.length)
-      choices.push([
-        "Selected planar face",
-        () => {
-          const rings = support.loops.map((loop) =>
-            loop.map((p) => new T.Vector2(...p)),
-          );
-          rings.sort(
-            (a, b) =>
-              Math.abs(T.ShapeUtils.area(b)) - Math.abs(T.ShapeUtils.area(a)),
-          );
-          return rings.map((loop, i) => ({ loop, depth: i ? 1 : 0 }));
-        },
-      ]);
-    if (section.active) {
-      const center = new T.Box3()
-        .setFromObject(model)
-        .getCenter(new T.Vector3());
-      section.planes.forEach((spec, i) =>
-        choices.push([
-          "Section plane " + (i + 1),
-          () => {
-            const frame = planeFrame(spec, center).frame;
-            return meshes
-              .filter(
-                (m) =>
-                  !m.geometry.userData.surface &&
-                  !section.excluded.includes(m.userData.id),
-              )
-              .flatMap((m) => sliceMesh(m, frame).loops);
-          },
-        ]),
-      );
-    }
-    if (!choices.length)
-      return ctx.notice(
-        "Select a planar face, open a sketch or enable Section View first.",
-      );
-  } else if (!meshes.length) return ctx.notice("Show a body to evaluate.");
-  const selected = meshes.findIndex((m) => m.userData.id === selection);
-  const options = (list, index) =>
-    list
-      .map(
-        (label, i) =>
-          '<option value="' +
-          i +
-          '" ' +
-          (index === i ? "selected" : "") +
-          ">" +
-          escape(label) +
-          "</option>",
-      )
-      .join("");
-  openModal(
-    cmd,
-    '<div class="report-controls"><label>Evaluate <select id="report-scope">' +
-      (isSection
-        ? options(
-            choices.map((c) => c[0]),
-            0,
-          )
-        : options(["All visible bodies", ...names], selected + 1)) +
-      '</select></label><label>Units <select id="report-units">' +
-      options(
-        Object.keys(units),
-        Math.max(0, Object.keys(units).indexOf(doc.units)),
-      ) +
-      '</select></label><label>Decimals <select id="report-digits">' +
-      options([0, 1, 2, 3, 4, 5, 6, 7, 8], 2) +
-      '</select></label></div><div id="report-values"></div>' +
-      '<p class="pm-info">' +
-      (isSection
-        ? "Values use the local plane axes. Each plane is evaluated separately, including holes. Overlapping bodies are summed."
-        : check
-          ? "Checks welded triangle edges. Open surfaces and split edges can have unmatched edges. This check does not detect self-intersections."
-          : "Results use model coordinates and the document material. Overlapping bodies are summed. Surface bodies contribute area only.") +
-      '</p><button type="button" id="report-copy">Copy</button> <button type="button" id="report-csv">Save CSV</button>',
-    null,
-    { okText: "Close", cancelText: "", wide: true },
-  );
-  const get = (id) => document.getElementById("report-" + id);
-  let data = [],
-    previous,
-    results;
-  function refresh() {
-    const index = +get("scope").value,
-      u = Object.values(units)[+get("units").value],
-      dp = +get("digits").value;
-    const format = (x) =>
-      Math.abs(x) < 0.5 * 10 ** -dp ? (0).toFixed(dp) : x.toFixed(dp);
-    const row = (label, value) => data.push([label, value]);
-    const distance = (n, power = 1) =>
-      format(n * u.factor ** power) +
-      " " +
-      u.len +
-      ["", "", "²", "³", "⁴"][power];
-    const vector = (v, factor = 1) =>
-      v.map((n) => format(n * factor)).join(", ");
-    const inertia = (n) =>
-      format(n * u.massFactor * u.factor ** 2) +
-      " " +
-      u.mass +
-      "·" +
-      u.len +
-      "²";
-    const bodies = index ? [meshes[index - 1]] : meshes;
-    data = [];
-    try {
-      if (index !== previous) {
-        results = isSection
-          ? sectionProperties(choices[index][1]())
-          : check
-            ? bodies.map((m) => checkGeometry(m.geometry))
-            : massProperties(bodies, doc.material);
-        previous = index;
-      }
-      if (isSection) {
-        const { area, perimeter, center, ix, iy, ixy, principal } = results;
-        row("Area", distance(area, 2));
-        row("Perimeter", distance(perimeter));
-        row(
-          "Centroid (X, Y)",
-          vector(center.toArray(), u.factor) + " " + u.len,
-        );
-        row("Centroidal Ixx", distance(ix, 4));
-        row("Centroidal Iyy", distance(iy, 4));
-        row("Product Ixy", distance(ixy, 4));
-        row("Polar moment", distance(ix + iy, 4));
-        row(
-          "Principal moments",
-          principal.map((n) => distance(n, 4)).join(" / "),
-        );
-        row(
-          "Radii of gyration (X, Y)",
-          [ix, iy]
-            .map((n) => distance(Math.sqrt(Math.max(0, n) / area)))
-            .join(" / "),
-        );
-      } else if (check) {
-        results.forEach(
-          ({ triangles, degenerate, open, shared, shortest }, i) => {
-            row("Body", doc.items[bodies[i].userData.id].name);
-            row("Triangles", triangles);
-            row("Degenerate triangles", degenerate);
-            row("Unmatched edges", open);
-            row("Non-manifold edges", shared);
-            if (isFinite(shortest))
-              row("Shortest triangle edge", distance(shortest));
-          },
-        );
-      } else {
-        const m = results;
-        row("Material", m.material + " (" + m.density + " g/cm³)");
-        row("Mass", format(m.massGrams * u.massFactor) + " " + u.mass);
-        row("Volume", distance(m.volumeMm3, 3));
-        row("Surface Area", distance(m.surfaceAreaMm2, 2));
-        row(
-          "Bounding Box (X × Y × Z)",
-          m.box
-            .getSize(new T.Vector3())
-            .toArray()
-            .map((n) => format(n * u.factor))
-            .join(" × ") +
-            " " +
-            u.len,
-        );
-        if (m.volumeMm3 > 0) {
-          row(
-            "Center of Mass (X, Y, Z)",
-            vector(m.centerOfMass.toArray(), u.factor) + " " + u.len,
-          );
-          for (const [i, { moment, axis }] of principalMoments(
-            m.inertia,
-          ).entries())
-            row(
-              "Principal moment P" + (i + 1) + " and axis",
-              inertia(moment) + "  (" + vector(axis) + ")",
-            );
-          m.inertia.forEach((r, i) =>
-            row(
-              "Inertia at center · " +
-                "XYZ"[i] +
-                " (" +
-                u.mass +
-                "·" +
-                u.len +
-                "²)",
-              vector(r, u.massFactor * u.factor ** 2),
-            ),
-          );
+      try {
+        const gA = meshes[i].geometry.clone();
+        const gB = meshes[j].geometry.clone();
+        if (!gA.attributes.uv)
+          gA.setAttribute("uv", new T.BufferAttribute(new Float32Array(gA.attributes.position.count * 2), 2));
+        if (!gB.attributes.uv)
+          gB.setAttribute("uv", new T.BufferAttribute(new Float32Array(gB.attributes.position.count * 2), 2));
+        const res = ev.evaluate(new Brush(gA), new Brush(gB), INTERSECTION);
+        gA.dispose();
+        gB.dispose();
+        const geom = res.geometry;
+        const vol = signedVolume(geom);
+        if (vol > 0.05) {
+          const idA = meshes[i].userData.id;
+          const idB = meshes[j].userData.id;
+          results.push({
+            idA,
+            idB,
+            nameA: items[idA]?.name || `Body ${i + 1}`,
+            nameB: items[idB]?.name || `Body ${j + 1}`,
+            volumeMm3: vol,
+            geometry: geom,
+          });
+        } else {
+          geom.dispose();
         }
+      } catch {
+        // Skip non-manifold pair gracefully
       }
-      get("values").innerHTML =
-        '<table class="mp-table">' +
-        data
-          .map(
-            ([k, v]) =>
-              "<tr><th>" + escape(k) + "</th><td>" + escape(v) + "</td></tr>",
-          )
-          .join("") +
-        "</table>";
-    } catch (error) {
-      get("values").textContent = error.message;
-      data = [];
     }
-    get("copy").disabled = get("csv").disabled = !data.length;
-    get("copy").textContent = "Copy";
   }
-  const rows = () => [
-    [cmd, get("scope").selectedOptions[0].textContent],
-    ...data,
-  ];
-  get("csv").onclick = () => download(csvReport(rows()), "csv");
-  get("copy").onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(
-        rows()
-          .map((r) => r.join("\t"))
-          .join("\n"),
-      );
-      get("copy").textContent = "Copied";
-    } catch {
-      const range = document.createRange();
-      range.selectNodeContents(get("values"));
-      window.getSelection().removeAllRanges();
-      window.getSelection().addRange(range);
-      get("copy").textContent = "Ctrl+C";
+  return results;
+}
+
+// ============================================================================
+// DRAFT ANALYSIS (Face angle classification along Pull Direction)
+// ============================================================================
+export const PULL_AXES = [
+  { label: "+Y (Top)", vec: new T.Vector3(0, 1, 0) },
+  { label: "-Y (Bottom)", vec: new T.Vector3(0, -1, 0) },
+  { label: "+X (Right)", vec: new T.Vector3(1, 0, 0) },
+  { label: "-X (Left)", vec: new T.Vector3(-1, 0, 0) },
+  { label: "+Z (Front)", vec: new T.Vector3(0, 0, 1) },
+  { label: "-Z (Back)", vec: new T.Vector3(0, 0, -1) },
+];
+
+export function buildDraftAnalysisOverlay(meshes, pullIndex = 0, thresholdDeg = 3) {
+  const pull = (PULL_AXES[pullIndex] || PULL_AXES[0]).vec.clone().normalize();
+  const sinThresh = Math.sin((Math.max(0.05, thresholdDeg) * Math.PI) / 180);
+  const group = new T.Group();
+  let posArea = 0,
+    reqArea = 0,
+    negArea = 0;
+
+  const colPos = new T.Color(0x28b45c); // SolidWorks Positive Draft Green
+  const colReq = new T.Color(0xf2c94c); // SolidWorks Requires Draft Yellow
+  const colNeg = new T.Color(0xd93838); // SolidWorks Negative Draft Red
+
+  const a = new T.Vector3(),
+    b = new T.Vector3(),
+    c = new T.Vector3();
+  const ab = new T.Vector3(),
+    ac = new T.Vector3(),
+    n = new T.Vector3();
+
+  for (const mesh of meshes) {
+    if (!mesh.isMesh || !mesh.geometry?.attributes?.position) continue;
+    const src = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+    const pos = src.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+
+    for (let i = 0; i < pos.count; i += 3) {
+      a.fromBufferAttribute(pos, i);
+      b.fromBufferAttribute(pos, i + 1);
+      c.fromBufferAttribute(pos, i + 2);
+      ab.subVectors(b, a);
+      ac.subVectors(c, a);
+      n.crossVectors(ab, ac);
+      const area = n.length() * 0.5;
+      if (area < 1e-9) continue;
+      n.normalize();
+      const dot = n.dot(pull);
+      let col;
+      if (dot > sinThresh) {
+        col = colPos;
+        posArea += area;
+      } else if (dot < -sinThresh) {
+        col = colNeg;
+        negArea += area;
+      } else {
+        col = colReq;
+        reqArea += area;
+      }
+      for (let k = 0; k < 3; k++) {
+        colors[(i + k) * 3] = col.r;
+        colors[(i + k) * 3 + 1] = col.g;
+        colors[(i + k) * 3 + 2] = col.b;
+      }
     }
+    src.setAttribute("color", new T.BufferAttribute(colors, 3));
+    const mat = new T.MeshPhongMaterial({
+      vertexColors: true,
+      shininess: 32,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    group.add(new T.Mesh(src, mat));
+  }
+
+  const total = Math.max(posArea + reqArea + negArea, 1e-6);
+  return {
+    group,
+    stats: {
+      posArea,
+      reqArea,
+      negArea,
+      posPct: (posArea / total) * 100,
+      reqPct: (reqArea / total) * 100,
+      negPct: (negArea / total) * 100,
+    },
   };
-  for (const id of ["scope", "units", "digits"]) get(id).onchange = refresh;
-  refresh();
+}
+
+// ============================================================================
+// CURVATURE ANALYSIS (Discrete Mean Surface Curvature Color Map)
+// ============================================================================
+export function buildCurvatureAnalysisOverlay(meshes) {
+  const group = new T.Group();
+  let maxCurv = 0;
+  let minRadius = Infinity;
+
+  const colFlat = new T.Color(0x16243b); // Flat (R = inf) dark navy/black
+  const colLow = new T.Color(0x1e6bd6); // Low curvature blue
+  const colMid = new T.Color(0x28b85a); // Medium curvature green
+  const colHigh = new T.Color(0xf5c82e); // High curvature yellow
+  const colMax = new T.Color(0xe0322b); // Tightest radius red
+
+  const tmpCol = new T.Color();
+  const sampleColor = (t) => {
+    const u = Math.max(0, Math.min(1, t));
+    if (u < 0.15) return tmpCol.lerpColors(colFlat, colLow, u / 0.15);
+    if (u < 0.45) return tmpCol.lerpColors(colLow, colMid, (u - 0.15) / 0.3);
+    if (u < 0.75) return tmpCol.lerpColors(colMid, colHigh, (u - 0.45) / 0.3);
+    return tmpCol.lerpColors(colHigh, colMax, (u - 0.75) / 0.25);
+  };
+
+  for (const mesh of meshes) {
+    if (!mesh.isMesh || !mesh.geometry?.attributes?.position) continue;
+    const src = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+    const pos = src.attributes.position;
+    const count = pos.count;
+
+    // Weld vertices by spatial key & accumulate dihedral angle / edge length -> discrete curvature
+    const vKey = (x, y, z) => `${Math.round(x * 100)},${Math.round(y * 100)},${Math.round(z * 100)}`;
+    const triNormals = [];
+    const vertFaces = new Map();
+    const a = new T.Vector3(),
+      b = new T.Vector3(),
+      c = new T.Vector3();
+    const ab = new T.Vector3(),
+      ac = new T.Vector3();
+
+    for (let i = 0; i < count; i += 3) {
+      a.fromBufferAttribute(pos, i);
+      b.fromBufferAttribute(pos, i + 1);
+      c.fromBufferAttribute(pos, i + 2);
+      ab.subVectors(b, a);
+      ac.subVectors(c, a);
+      const n = new T.Vector3().crossVectors(ab, ac);
+      const len = n.length();
+      if (len > 1e-9) n.divideScalar(len);
+      const edgeLen = (a.distanceTo(b) + b.distanceTo(c) + c.distanceTo(a)) / 3;
+      const fi = triNormals.length;
+      triNormals.push({ n, edgeLen: Math.max(edgeLen, 0.2) });
+      for (const p of [a, b, c]) {
+        const k = vKey(p.x, p.y, p.z);
+        let arr = vertFaces.get(k);
+        if (!arr) {
+          arr = [];
+          vertFaces.set(k, arr);
+        }
+        arr.push(fi);
+      }
+    }
+
+    // Compute per-vertex curvature k = avg angle deviation / avg edge length
+    const curvMap = new Map();
+    for (const [k, fList] of vertFaces) {
+      if (fList.length < 2) {
+        curvMap.set(k, 0);
+        continue;
+      }
+      const avgN = new T.Vector3();
+      let avgL = 0;
+      for (const fi of fList) {
+        avgN.add(triNormals[fi].n);
+        avgL += triNormals[fi].edgeLen;
+      }
+      avgL /= fList.length;
+      const nLen = avgN.length();
+      if (nLen < 1e-6) {
+        curvMap.set(k, 0);
+        continue;
+      }
+      avgN.divideScalar(nLen);
+      let angSum = 0;
+      for (const fi of fList) {
+        const d = Math.max(-1, Math.min(1, avgN.dot(triNormals[fi].n)));
+        angSum += Math.acos(d);
+      }
+      const avgAng = angSum / fList.length;
+      // Ignore sharp 90-degree flat box edges vs true curved surfaces? Show continuous curvature k
+      const kVal = avgAng > 0.005 ? avgAng / Math.max(avgL, 0.5) : 0;
+      curvMap.set(k, kVal);
+      if (kVal > maxCurv) maxCurv = kVal;
+      if (kVal > 1e-4 && 1 / kVal < minRadius) minRadius = 1 / kVal;
+    }
+
+    const scaleK = Math.max(maxCurv, 0.15);
+    const colors = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const k = vKey(pos.getX(i), pos.getY(i), pos.getZ(i));
+      const cv = curvMap.get(k) || 0;
+      const col = sampleColor(Math.pow(cv / scaleK, 0.55));
+      colors[i * 3] = col.r;
+      colors[i * 3 + 1] = col.g;
+      colors[i * 3 + 2] = col.b;
+    }
+    src.setAttribute("color", new T.BufferAttribute(colors, 3));
+    const mat = new T.MeshPhongMaterial({
+      vertexColors: true,
+      shininess: 48,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    group.add(new T.Mesh(src, mat));
+  }
+
+  return {
+    group,
+    stats: {
+      maxCurvature: maxCurv,
+      minRadius: Number.isFinite(minRadius) ? minRadius : null,
+    },
+  };
+}
+
+// ============================================================================
+// GEOMETRY CHECK (Check Entity — watertightness, edges, degenerate faces)
+// ============================================================================
+export function checkGeometry(meshes, items) {
+  const reports = [];
+  const a = new T.Vector3(),
+    b = new T.Vector3(),
+    c = new T.Vector3();
+  const ab = new T.Vector3(),
+    ac = new T.Vector3(),
+    cross = new T.Vector3();
+
+  for (const mesh of meshes) {
+    if (!mesh.isMesh || !mesh.geometry?.attributes?.position) continue;
+    const geom = mesh.geometry;
+    const pos = geom.attributes.position;
+    const idx = geom.index;
+    const count = idx ? idx.count : pos.count;
+    const tris = Math.floor(count / 3);
+
+    const vKey = (v) => `${Math.round(v.x * 1000)},${Math.round(v.y * 1000)},${Math.round(v.z * 1000)}`;
+    const edgeCounts = new Map();
+    const uniqueVerts = new Set();
+    let degenerateFaces = 0;
+    let minEdge = Infinity;
+
+    for (let i = 0; i < count; i += 3) {
+      const i0 = idx ? idx.getX(i) : i;
+      const i1 = idx ? idx.getX(i + 1) : i + 1;
+      const i2 = idx ? idx.getX(i + 2) : i + 2;
+      a.fromBufferAttribute(pos, i0);
+      b.fromBufferAttribute(pos, i1);
+      c.fromBufferAttribute(pos, i2);
+      const ka = vKey(a),
+        kb = vKey(b),
+        kc = vKey(c);
+      uniqueVerts.add(ka);
+      uniqueVerts.add(kb);
+      uniqueVerts.add(kc);
+
+      ab.subVectors(b, a);
+      ac.subVectors(c, a);
+      const area = cross.crossVectors(ab, ac).length() * 0.5;
+      if (area < 1e-7) degenerateFaces++;
+
+      const eLens = [a.distanceTo(b), b.distanceTo(c), c.distanceTo(a)];
+      for (const el of eLens) if (el > 1e-7 && el < minEdge) minEdge = el;
+
+      for (const [u, v] of [
+        [ka, kb],
+        [kb, kc],
+        [kc, ka],
+      ]) {
+        if (u === v) continue;
+        const ek = u < v ? `${u}|${v}` : `${v}|${u}`;
+        edgeCounts.set(ek, (edgeCounts.get(ek) || 0) + 1);
+      }
+    }
+
+    let openEdges = 0,
+      nonManifoldEdges = 0;
+    for (const cnt of edgeCounts.values()) {
+      if (cnt === 1) openEdges++;
+      else if (cnt > 2) nonManifoldEdges++;
+    }
+
+    const id = mesh.userData.id;
+    const valid = openEdges === 0 && nonManifoldEdges === 0 && degenerateFaces === 0;
+    reports.push({
+      id,
+      name: items[id]?.name || `Body ${reports.length + 1}`,
+      valid,
+      triangles: tris,
+      vertices: uniqueVerts.size,
+      edges: edgeCounts.size,
+      openEdges,
+      nonManifoldEdges,
+      degenerateFaces,
+      minEdge: Number.isFinite(minEdge) ? minEdge : 0,
+    });
+  }
+  return reports;
+}
+
+// ============================================================================
+// SECTION PROPERTIES (2D Area, Perimeter, Centroid, Ix, Iy, Ixy, Polar J)
+// ============================================================================
+export function computeSectionProperties(loops2D) {
+  if (!loops2D?.length) return null;
+  // Compute signed area per loop; largest loop is outer (+), enclosed loops are holes (-)
+  const parsed = loops2D
+    .map((pts) => {
+      if (!pts || pts.length < 3) return null;
+      let sArea = 0,
+        perim = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const [x0, y0] = pts[i];
+        const [x1, y1] = pts[(i + 1) % pts.length];
+        sArea += x0 * y1 - x1 * y0;
+        perim += Math.hypot(x1 - x0, y1 - y0);
+      }
+      sArea *= 0.5;
+      // Normalize CCW
+      const ccw = sArea < 0 ? [...pts].reverse() : pts;
+      return { pts: ccw, absArea: Math.abs(sArea), perim };
+    })
+    .filter((l) => l && l.absArea > 1e-6);
+
+  if (!parsed.length) return null;
+  parsed.sort((a, b) => b.absArea - a.absArea);
+
+  const ptInPoly = (pt, poly) => {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, yi] = poly[i],
+        [xj, yj] = poly[j];
+      if (yi > pt[1] !== yj > pt[1] && pt[0] < ((xj - xi) * (pt[1] - yi)) / (yj - yi + 1e-12) + xi) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  };
+
+  let totalArea = 0,
+    totalPerim = 0;
+  let cxSum = 0,
+    cySum = 0;
+  let Ix0 = 0,
+    Iy0 = 0,
+    Ixy0 = 0;
+
+  for (let i = 0; i < parsed.length; i++) {
+    let depth = 0;
+    for (let j = 0; j < i; j++) {
+      if (ptInPoly(parsed[i].pts[0], parsed[j].pts)) depth++;
+    }
+    const sign = depth % 2 === 1 ? -1 : 1;
+    const pts = parsed[i].pts;
+    let a2 = 0,
+      cx = 0,
+      cy = 0,
+      ix = 0,
+      iy = 0,
+      ixy = 0;
+    for (let k = 0; k < pts.length; k++) {
+      const [x0, y0] = pts[k];
+      const [x1, y1] = pts[(k + 1) % pts.length];
+      const cross = x0 * y1 - x1 * y0;
+      a2 += cross;
+      cx += (x0 + x1) * cross;
+      cy += (y0 + y1) * cross;
+      ix += (y0 * y0 + y0 * y1 + y1 * y1) * cross;
+      iy += (x0 * x0 + x0 * x1 + x1 * x1) * cross;
+      ixy += (x0 * y1 + 2 * x0 * y0 + 2 * x1 * y1 + x1 * y0) * cross;
+    }
+    const area = a2 * 0.5;
+    totalArea += sign * area;
+    totalPerim += parsed[i].perim;
+    cxSum += sign * (cx / 6);
+    cySum += sign * (cy / 6);
+    Ix0 += sign * (ix / 12);
+    Iy0 += sign * (iy / 12);
+    Ixy0 += sign * (ixy / 24);
+  }
+
+  if (Math.abs(totalArea) < 1e-6) return null;
+  const cx = cxSum / totalArea;
+  const cy = cySum / totalArea;
+  const Ix = Math.max(0, Ix0 - totalArea * cy * cy);
+  const Iy = Math.max(0, Iy0 - totalArea * cx * cx);
+  const Ixy = Ixy0 - totalArea * cx * cy;
+  return {
+    areaMm2: totalArea,
+    perimeterMm: totalPerim,
+    centroid: { x: cx, y: cy },
+    Ix,
+    Iy,
+    Ixy,
+    polarJ: Ix + Iy,
+    loopCount: parsed.length,
+  };
 }

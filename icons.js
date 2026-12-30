@@ -674,6 +674,43 @@ const ICONS = {
     <rect x="4" y="8" width="15" height="15" fill="#e6f2ff" stroke="#165bc2" stroke-width="1.6"/>
     <path d="M14,16 L24,6 L27,9 L17,19 L13,20 Z" fill="url(#sw-gold)" stroke="#755217" stroke-width="1"/>
   `,
+  "Interference Detection": `
+    <rect x="3" y="7" width="14" height="16" rx="1" fill="url(#sw-blue)" stroke="#16468a" stroke-width="1.1"/>
+    <rect x="13" y="7" width="14" height="16" rx="1" fill="url(#sw-gold)" stroke="#755217" stroke-width="1.1"/>
+    <rect x="13" y="7" width="4" height="16" fill="#e02424" stroke="#800f0f" stroke-width="1"/>
+  `,
+  "Draft Analysis": `
+    <polygon points="5,25 9,6 15,6 13,25" fill="#2ea84a" stroke="#165924" stroke-width="1"/>
+    <polygon points="15,6 21,6 25,25 13,25" fill="#e03030" stroke="#821616" stroke-width="1"/>
+    <polygon points="13,25 15,6 17,6 17,25" fill="#f5c938" stroke="#997710" stroke-width=".8"/>
+    <line x1="15" y1="2" x2="15" y2="7" stroke="#165bc2" stroke-width="1.6"/>
+    <polygon points="15,1 12.5,4.5 17.5,4.5" fill="#165bc2"/>
+  `,
+  Curvature: `
+    <path d="M4,24 C6,10 15,6 26,6 L26,24 Z" fill="none"/>
+    <defs><linearGradient id="sw-curv" x1="0" y1="1" x2="1" y2="0"><stop offset="0%" stop-color="#1945a8"/><stop offset="40%" stop-color="#28b85c"/><stop offset="75%" stop-color="#f7d22d"/><stop offset="100%" stop-color="#e32b2b"/></linearGradient></defs>
+    <path d="M4,24 Q7,8 26,6 L26,24 Z" fill="url(#sw-curv)" stroke="#233754" stroke-width="1.1"/>
+  `,
+  Check: `
+    <circle cx="15" cy="15" r="11" fill="#2ea84a" stroke="#145c25" stroke-width="1.2"/>
+    <polyline points="9.5,15.5 13.5,19.5 21,11" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  `,
+  "Section Properties": `
+    <polygon points="5,24 5,10 15,5 25,10 25,24" fill="#d8ecff" stroke="#165bc2" stroke-width="1.4"/>
+    <line x1="8" y1="22" x2="22" y2="10" stroke="#165bc2" stroke-width=".9" opacity=".6"/>
+    <line x1="8" y1="15" x2="17" y2="7" stroke="#165bc2" stroke-width=".9" opacity=".6"/>
+    <line x1="14" y1="23" x2="23" y2="15" stroke="#165bc2" stroke-width=".9" opacity=".6"/>
+    <circle cx="15" cy="16" r="2.8" fill="#e63030" stroke="#ffffff" stroke-width=".9"/>
+    <line x1="15" y1="10" x2="15" y2="22" stroke="#e63030" stroke-width="1"/>
+    <line x1="9" y1="16" x2="21" y2="16" stroke="#e63030" stroke-width="1"/>
+  `,
+  "Performance Evaluation": `
+    <circle cx="15" cy="16" r="10.5" fill="#f3f7fc" stroke="#2c4f7c" stroke-width="1.4"/>
+    <path d="M7.5,16 A7.5,7.5 0 0,1 22.5,16" fill="none" stroke="#2ea84a" stroke-width="2.4"/>
+    <path d="M18.5,9.5 A7.5,7.5 0 0,1 22.5,16" fill="none" stroke="#e03030" stroke-width="2.4"/>
+    <line x1="15" y1="16" x2="20.5" y2="11" stroke="#1a2433" stroke-width="1.8" stroke-linecap="round"/>
+    <circle cx="15" cy="16" r="2" fill="#1a2433"/>
+  `,
 };
 
 for (const name of ["Swept", "Lofted"])
