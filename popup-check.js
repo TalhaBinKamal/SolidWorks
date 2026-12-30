@@ -30,6 +30,8 @@ try {
     await press(view);
     assert.ok(!(await p.isVisible("#view-selector")));
     await press(style);
+    // A touch tap can return before the synthetic click opens the menu.
+    await p.locator("#menu").waitFor({ state: "visible" });
     await p.keyboard.press("Space");
     assert.ok(await p.isVisible("#view-selector"));
     assert.ok(!(await p.isVisible("#menu")));

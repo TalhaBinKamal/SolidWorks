@@ -544,7 +544,7 @@ export function offsetSketchEntity(sketch, targetId, distance = 8, bidirectional
   const src = sketch.entities.find((e) => e.id === targetId) || sketch.entities[0];
   if (!src) return false;
   const dirs = bidirectional ? [1, -1] : [1];
-  if (src.kind === "spline") {
+  if (src.kind === "spline" || src.kind === "ellipse") {
     // Validate both sides before changing the sketch.
     const copies = dirs.map(sign => offsetSpline(src, sign * distance));
     for (const e of copies) sketch.entities.push({ ...e, id: nextEntId(sketch) });
@@ -558,7 +558,7 @@ export function offsetSketchEntity(sketch, targetId, distance = 8, bidirectional
       const maxX = Math.max(src.x1, src.x2) + d;
       const minY = Math.min(src.y1, src.y2) - d;
       const maxY = Math.max(src.y1, src.y2) + d;
-      if (maxX - minX > 1 && maxY - minY > 1) {
+      if (maxX - minX > 1e-6 && maxY - minY > 1e-6) {
         sketch.entities.push({
           id: nextEntId(sketch),
           kind: "rect",
@@ -580,7 +580,7 @@ export function offsetSketchEntity(sketch, targetId, distance = 8, bidirectional
           ...arc(g.a, g.r + d, g.start, g.delta),
         });
     } else if (src.kind === "circle") {
-      if (src.r + d > 0.5) {
+      if (src.r + d > 1e-6) {
         sketch.entities.push({
           id: nextEntId(sketch),
           kind: "circle",
@@ -604,7 +604,7 @@ export function offsetSketchEntity(sketch, targetId, distance = 8, bidirectional
         y2: src.y2 + ny,
       });
     } else if (src.kind === "slot") {
-      if (src.r + d > 0.5) {
+      if (src.r + d > 1e-6) {
         sketch.entities.push({
           id: nextEntId(sketch),
           kind: "slot",
@@ -692,7 +692,7 @@ function slotToShape(e) {
   const dx = e.x2 - e.x1,
     dy = e.y2 - e.y1;
   const ang = Math.atan2(dy, dx);
-  const r = Math.max(e.r || 8, 0.01);
+  const r = Math.max(e.r || 8, 1e-6);
   s.absarc(e.x1, e.y1, r, ang + Math.PI / 2, ang + (3 * Math.PI) / 2, false);
   s.absarc(e.x2, e.y2, r, ang - Math.PI / 2, ang + Math.PI / 2, false);
   s.closePath();

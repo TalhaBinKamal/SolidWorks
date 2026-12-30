@@ -31,19 +31,32 @@ function splineCurve(e) {
   );
 }
 
-// The parallel of a cubic is generally not a cubic. Sample the normal
-// field, then fit one editable spline with extra points at tight bends.
+function ellipseCurve(e) {
+  const [a, b, c] = e.controls.map(([x, y]) => new T.Vector2(x, y));
+  const u = b.sub(a),
+    v = c.sub(a);
+  const getPoint = (t) =>
+    a
+      .clone()
+      .addScaledVector(u, Math.cos(t * tau))
+      .addScaledVector(v, Math.sin(t * tau));
+  return { getPoint, getPoints: (n) => seq(n, getPoint) };
+}
+
+// A constant normal offset of an ellipse or cubic generally needs a new
+// spline. Sample the normal field and fit extra points at tight bends.
 export function offsetSpline(e, d) {
-  const closed = !!e.closed;
-  const spans = e.controls.length - (closed ? 0 : 1);
+  const ellipse = e.kind === "ellipse";
+  const closed = ellipse || !!e.closed;
+  const spans = ellipse ? 4 : e.controls.length - (closed ? 0 : 1);
   if (spans < (closed ? 3 : 1) || !Number.isFinite(d) || !d)
-    throw Error("Choose a valid spline and a nonzero distance.");
-  const curve = splineCurve(e);
+    throw Error("Choose a valid curve and a nonzero distance.");
+  const curve = ellipse ? ellipseCurve(e) : splineCurve(e);
   const side =
     closed && T.ShapeUtils.area(curve.getPoints(spans * 8)) > 0 ? -1 : 1;
   const fail = () => {
     throw Error(
-      "The spline offset folds or crosses itself. Reduce the distance or reverse direction.",
+      "The offset folds or crosses itself. Reduce the distance or reverse direction.",
     );
   };
   const samples = [];
@@ -130,14 +143,10 @@ export function trace(e) {
         (t) => polar(g.a, g.r, g.start + t * g.delta),
       );
   }
-  if (e.kind === "ellipse") {
-    const [a, b, c] = e.controls,
-      u = sub(b, a),
-      v = sub(c, a);
-    return seq(96, (t) =>
-      add(add(a, u, Math.cos(t * tau)), v, Math.sin(t * tau)),
-    );
-  }
+  if (e.kind === "ellipse")
+    return ellipseCurve(e)
+      .getPoints(96)
+      .map((p) => p.toArray());
   if (e.kind === "spline") {
     return splineCurve(e)
       .getPoints(Math.max(16, (e.fitted ? 4 : 16) * e.controls.length))

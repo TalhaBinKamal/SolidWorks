@@ -369,7 +369,7 @@ export function editPanel(cmd, sk, ids, unit) {
         );
         if (copy.entities.length - before !== (v.bi ? 2 : 1))
           throw Error(
-            "Select lines, rectangles, polygons, slots, circles, arcs or splines and check the offset.",
+            "Select lines, rectangles, polygons, slots, circles, ellipses, arcs or splines and check the offset.",
           );
       }
       if (v.build)

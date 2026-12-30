@@ -141,6 +141,26 @@ try {
   assert.equal((await entities()).length, 2);
   await p.keyboard.press("Control+y");
   assert.equal((await entities()).length, 4);
+  await tool("Ellipse");
+  await at(-60, 0);
+  await at(-30, 0);
+  await at(-60, 15);
+  await p.keyboard.press("Escape");
+  const before = await entities();
+  assert.equal(before.at(-1).kind, "ellipse");
+  await tool("Offset Entities");
+  await form.locator('[name="distance"]').fill("2");
+  await form.locator('[name="bi"]').check();
+  assert.equal(await ok.isEnabled(), true, await form.innerText());
+  await form.locator(".pm-cancel").click();
+  assert.deepEqual(await entities(), before);
+  await tool("Offset Entities");
+  await form.locator('[name="distance"]').fill("2");
+  await ok.click();
+  const ellipseOffset = (await entities()).at(-1);
+  assert.equal(ellipseOffset.kind, "spline");
+  assert.equal(ellipseOffset.closed, true);
+  assert.ok(Math.abs(ellipseOffset.controls[0][0] + 28) < 1e-6);
   assert.deepEqual(errors, []);
   console.log(
     "Spline preview, reverse, both sides, validation, apply and undo/redo passed.",

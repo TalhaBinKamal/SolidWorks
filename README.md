@@ -1,8 +1,10 @@
 # SOLIDWORKS 2014 Web Workspace
 
+[![CAD checks](https://github.com/TalhaBinKamal/SolidWorks/actions/workflows/cad-checks.yml/badge.svg?branch=main)](https://github.com/TalhaBinKamal/SolidWorks/actions/workflows/cad-checks.yml)
+
 An interactive browser-based 3D CAD application styled and organized like **SOLIDWORKS 2014**, built with Three.js and `three-bvh-csg`. Requires WebGL 2 and a modern desktop browser. No server or login required.
 
-Use Node.js 22.13+ or 24+. Run `npm ci` and `npm run dev`. Run `npm test` with the dev server running and Chromium/Chrome available (or set `CHROMIUM=/usr/bin/google-chrome`). Build static files with `npm run build`.
+Use Node.js 22.13+ or 24+. Run `npm ci` and `npm run dev`. Run `npm test` to build and check the app with Chromium or Chrome. Build static files with `npm run build`.
 
 ## SOLIDWORKS 2014 Interface & Features
 
@@ -25,7 +27,7 @@ The part CommandManager uses stacked tools and split buttons. Click the small ar
 
 - In **Select**, drag a window from left to right for enclosed entities or from right to left to include crossing entities. Drag a selected group to move it. Double-click an entity to change its coordinates, radius or control points. Driving dimensions and fixed relations can restrict those edits.
 - Start a line, centerline, circle or rectangle, place its first point and type a number. Use Tab to move between length and angle or width and height. A circle takes a diameter. Enter accepts the final value. Esc discards the input.
-- Use **Convert Selected Edges** on a face sketch to project a subset of its boundary. Mirror about a sketch line or coordinate axis. Offset can join the corners of a closed straight-sided contour.
+- Use **Convert Selected Edges** on a face sketch to project a subset of its boundary. Mirror about a sketch line or coordinate axis. Offset can join the corners of a closed straight-sided contour. Offsetting a spline or ellipse creates an independent fitted spline. Use Reverse direction to change sides or Bi-directional to preview both. Reduce the distance if the inside curve folds over itself.
 
 - **Line**, **Rectangle**, **Circle**, **Slot**, **Arc** and **Polygon** have dropdowns. For a straight slot, pick two points on the centerline, then pick a third point to set the half-width. For an arc slot, set the arc first, then pick its width. Centerpoint arcs use the shorter sweep. Use **3 Point Arc** for a longer sweep.
 - **Ellipse** uses a center, the end of one radius and a point defining the perpendicular radius. For **Spline**, click through the fit points and press Enter or double-click to finish. Click the first point to close a loop. Connected lines, arcs and splines can form an extrusion profile.
@@ -144,7 +146,15 @@ In 3D, hold the left mouse or trackpad button and drag over the model or backgro
 
 The app stores editable projects as .scadweb JSON. The document type labels describe the workspace. Native part and assembly files have limited display import support. Face sketches record the selected plane and projected edges at creation. They do not automatically reattach to a different surface after a parent feature changes. Curved surfaces require a separate sketch plane. Check geometry before fabrication.
 
-Run `npm test` against a running dev server or set `URL` to the served build. The geometry checks use known dimensions and volumes, and the browser checks exercise the toolbars and canvas in Chromium.
+## Automated checks
+
+[CAD checks](https://github.com/TalhaBinKamal/SolidWorks/actions/workflows/cad-checks.yml) runs on pushes to main and pull requests targeting main. Each of four jobs builds the site and runs a subset of the suites. Open a job summary to see which suites failed, then expand the named log group for the assertion and stack trace. The checks run independently of GitHub Pages publishing.
+
+- Run `npm ci` and `npm test` locally. The runner serves the build on loopback, runs every suite even after failures, and exits nonzero if any suite fails. Set `CHROMIUM` to a browser executable or install one with `npx playwright install chromium`.
+- Run a subset with `npm test -- sketch-matrix-check.js spline-offset-check.js`. To reuse a server, set `URL` to its address.
+- New root files named `*-check.js` are discovered automatically. Use generated test parts or redistributable fixtures. Keep private drawings out of the repository.
+- Tests cover numerical geometry, imported models, browser interactions, touch emulation and saved projects. Chromium touch emulation does not verify Safari on physical iPads. The sketch matrix checks creation and compatible edits across tools. It does not establish full Windows SOLIDWORKS compatibility.
+
 
 ## Opening Windows SOLIDWORKS assemblies and parts
 
