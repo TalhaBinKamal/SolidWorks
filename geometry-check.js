@@ -170,6 +170,16 @@ try {
     if (shift < 0.5)
       assert.ok(Math.abs(sectionArea(cube, newPlane()) - 200) < 0.001);
   }
+  // Tangent contact must leave the entire retained face visible and
+  // completely discard the neighboring body's coincident face.
+  for (const side of [-1, 1]) {
+    cube.position.z = side * (15 - 0.0000003);
+    layer.update({ ...view, planes: [newPlane()] });
+    const clip = cube.material.clippingPlanes[0];
+    assert.ok(-side * clip.distanceToPoint(center) > 0.01);
+    assert.equal(layer.visibleAt({ object: cube, point: center }), side < 0);
+  }
+  cube.position.z = 0;
   layer.update(view);
   assert.equal(layer.visibleAt(hit), false);
   layer.update({ ...view, zonal: true });

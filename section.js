@@ -91,7 +91,7 @@ export function sliceMesh(mesh, frame) {
       iy = Math.floor(y / eps);
     for (let u = -1; u <= 1; u++) {
       for (let v = -1; v <= 1; v++) {
-        const match = nodes.get((ix + u) + ":" + (iy + v));
+        const match = nodes.get(ix + u + ":" + (iy + v));
         if (
           match &&
           Math.abs(match.pt.x - x) <= eps &&
@@ -217,8 +217,32 @@ export function createSectionLayer(scene, model) {
   function excluded(obj) {
     return state.excluded.includes(obj.userData.id);
   }
+  const objectPlanes = new WeakMap();
   function planesFor(obj) {
-    return excluded(obj) ? [] : frames.map((f) => f.plane);
+    return excluded(obj)
+      ? []
+      : (objectPlanes.get(obj) ?? frames.map((f) => f.plane));
+  }
+  // A face coincident with the section can flicker as the GPU rounds
+  // camera-space coordinates. For whole bodies on one side, move the GPU
+  // plane clear of the body. Keep the exact plane for every actual cut.
+  function classify(obj, plane) {
+    const positions = obj.geometry?.attributes.position;
+    if (!positions) return plane;
+    const local = plane.clone().applyMatrix4(obj.matrixWorld.clone().invert());
+    const pt = new V();
+    let lo = Infinity,
+      hi = -Infinity;
+    const eps = 1e-5;
+    for (let i = 0; i < positions.count; i++) {
+      const d = local.distanceToPoint(pt.fromBufferAttribute(positions, i));
+      lo = Math.min(lo, d);
+      hi = Math.max(hi, d);
+      if (lo < -eps && hi > eps) return plane;
+    }
+    const clear = plane.clone();
+    clear.constant += lo >= -eps ? 1 : -1;
+    return clear;
   }
   function visibleAt(hit) {
     const clips = planesFor(hit.object);
@@ -238,7 +262,10 @@ export function createSectionLayer(scene, model) {
     frames = state.active ? state.planes.map((s) => planeFrame(s, center)) : [];
     const zonal = state.zonal && frames.length > 1;
     for (const obj of model.children) {
-      const clips = planesFor(obj);
+      const clips = excluded(obj)
+        ? []
+        : frames.map(({ plane }) => classify(obj, plane));
+      objectPlanes.set(obj, clips);
       obj.traverse((o) => {
         if (!o.material) return;
         const m = o.material;
@@ -254,6 +281,7 @@ export function createSectionLayer(scene, model) {
       });
       if (!obj.isMesh || !clips.length) continue;
       frames.forEach(({ frame }, i) => {
+        if (clips[i] !== frames[i].plane) return;
         const cut = sliceMesh(obj, frame);
         if (!cut.outlines.length) return;
         if (
