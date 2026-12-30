@@ -1593,6 +1593,14 @@ function ui() {
       ? renderButtons("Finish,Cancel Sketch", "icon")
       : "";
 
+  if (!propOpen && ((inSketchMode && tool) || (inDrw && drwTool))) {
+    $("#corner").insertAdjacentHTML("beforeend", `
+      <button type="button" class="tool-action" id="end-chain" hidden></button>
+      <button type="button" class="tool-action" data-act="Select" title="Stop the tool and keep completed geometry (Esc)">Select</button>`);
+    $("#end-chain").onclick = () => endPlacement();
+    updatePlacementButton();
+  }
+
   // Bottom quick document / mode buttons (preserves check.js selectors)
   $("#modes").innerHTML = [
     ["Model", "PartDoc", !inDrw && tab === "Features"],
@@ -3095,6 +3103,7 @@ function endSketch(discardEmpty = true, cancel = false) {
     plane = "Front";
     planeOffset = 0;
   }
+  liveDimPill.hidden = true;
   draft.style.display = "none";
   canvas.style.opacity = "";
   orbit.enabled = true;
@@ -3128,7 +3137,9 @@ function stepSketch(back) {
   sel = activeSketchIdx;
   sketchSel = [];
   points = [];
-  dimPick = sketchDrag = null;
+  dimPick = sketchDrag = lastSnap = null;
+  dismissSize();
+  liveDimPill.hidden = true;
   closeModifyDim();
   if (
     !doc.items[activeSketchIdx]?.cadId &&
@@ -3608,14 +3619,8 @@ function showEntityPanel() {
   $("#sep-ok").onclick = () => {
     if (isEdit) {
       applyAllOrCreate();
-      if (target.mode === "edit-3d") {
-        sketchSel = [];
-        draw(lastSketchCursor);
-      } else {
-        drwSel = -1;
-        renderSheet2d();
-      }
-      ui();
+      if (entityPane.querySelector('[aria-invalid="true"]')) return;
+      endPlacement(true);
     } else {
       applyAllOrCreate();
     }
@@ -3629,10 +3634,8 @@ function showEntityPanel() {
   const newBtn = $("#sep-new-shape");
   if (newBtn) {
     newBtn.onclick = () => {
-      if (target.mode === "edit-3d") sketchSel = [];
-      else drwSel = -1;
       entityPaneKey = "";
-      ui();
+      endPlacement(true);
     };
   }
 }
@@ -3745,8 +3748,48 @@ function sketchCursor(e) {
   return [Math.round(x / step) * step, Math.round(y / step) * step];
 }
 
+// Ending a chain releases its last point. Each line segment has already
+// been saved, while polygons and splines still need to be committed.
+function placementLabel(name, count) {
+  if (!count) return "";
+  if (["Line", "Centerline", "Hidden Line"].includes(name)) return "End Chain";
+  if (name === "Polygon" && count >= 3) return "Finish Polygon";
+  if (name === "Spline" && count >= 2) return "Finish Spline";
+  return "Start Over";
+}
+
+function updatePlacementButton() {
+  const button = $("#end-chain");
+  if (!button) return;
+  const label = isDrawingDoc()
+    ? placementLabel(drwTool, drwPts.length)
+    : placementLabel(tool, dimPick?.length || points.length);
+  button.hidden = !label;
+  if (button.textContent !== label) button.textContent = label;
+}
+
+function endPlacement(cancel = false) {
+  dismissSize();
+  liveDimPill.hidden = true;
+  if (isDrawingDoc()) {
+    if (cancel) drwPts = [];
+    finishDrwChain();
+    drwSel = -1;
+  } else {
+    if (!cancel && (tool === "Polygon" || tool === "Spline")) finish();
+    points = [];
+    dimPick = lastSnap = lastEntityTap = null;
+    sketchSel = [];
+    draw();
+  }
+  ui();
+  const active = isDrawingDoc() ? drwTool : tool;
+  notice(active ? `${active} · Ready for a new selection or start point · Esc to Select` : "Select an entity");
+}
+
 function draw(cur) {
   if (!inSketchMode) return;
+  updatePlacementButton();
   const key = [scale, panX, panY, area.clientWidth, area.clientHeight].join();
   if (sketchStart.viewKey !== key) {
     sketchStart.viewKey = key;
@@ -4259,7 +4302,7 @@ draft.onpointerdown = (e) => {
   }
   if (e.button === 1 || e.button === 2) {
     e.preventDefault();
-    sketchPan = [e.clientX - panX, e.clientY - panY];
+    sketchPan = { x: e.clientX, y: e.clientY, panX, panY, moved: false };
     draft.setPointerCapture(e.pointerId);
     return;
   }
@@ -4356,8 +4399,11 @@ draft.onpointermove = (e) => {
   )
     return;
   if (sketchPan) {
-    panX = e.clientX - sketchPan[0];
-    panY = e.clientY - sketchPan[1];
+    const dx = e.clientX - sketchPan.x, dy = e.clientY - sketchPan.y;
+    if (!sketchPan.moved && Math.hypot(dx, dy) < 4) return;
+    sketchPan.moved = true;
+    panX = sketchPan.panX + dx;
+    panY = sketchPan.panY + dy;
     draw();
     return;
   }
@@ -4415,7 +4461,8 @@ draft.onpointermove = (e) => {
       tool === "Circle"
         ? "Click to set radius, or type a diameter (Tab for radius) and press Enter"
         : ["Line", "Centerline", "Midpoint Line"].includes(tool)
-          ? "Click end point, or type length (Tab for angle) and press Enter"
+          ? tool === "Midpoint Line" ? "Click end point or type a length"
+            : "Click next point or type a length · Double-click, right-click or Enter to end chain · Esc to Select"
           : ["Rectangle", "Center Rectangle"].includes(tool)
             ? "Click opposite corner, or type width, Tab, height, Enter"
             : "Click to place, or type an exact dimension and press Enter",
@@ -4454,7 +4501,13 @@ window.addEventListener("pointerup", (event) => {
     return;
   }
   powerTrimActive = false;
+  const rightClick = event.button === 2 && sketchPan && !sketchPan.moved;
   sketchPan = null;
+  if (rightClick && tool && !propOpen) {
+    if (points.length || dimPick) endPlacement();
+    else act("Select");
+    return;
+  }
   if (sketchWindow) {
     sketchWindow = null;
     draw();
@@ -4474,7 +4527,7 @@ window.addEventListener("pointerup", (event) => {
 
 draft.onpointercancel = () => {
   if (sketchWindow) sketchSel = sketchWindow.original;
-  if (sketchDrag) doc = JSON.parse(sketchDrag.before);
+  if (sketchDrag) doc = restoreSnapshotSync(sketchDrag.before);
   sketchWindow = sketchDrag = sketchPan = dimDrag = null;
   if (!propOpen) dimPreviewSketch = null;
   powerTrimActive = false;
@@ -4504,12 +4557,8 @@ draft.ondblclick = (e) => {
     const hit=hitTestSketchEntity(activeSketch(),sketchCursor(e),pickRadius(e)/scale);
     if(hit)return editSketchEntity(hit.entity.id);
   }
-  if (
-    ["Line", "Centerline", "Polygon", "Spline"].includes(tool) &&
-    points.length >= 2
-  ) {
-    finish();
-  }
+  if (points.length && ["Line", "Centerline", "Polygon", "Spline"].includes(tool))
+    endPlacement();
 };
 
 draft.onclick = (e) => {
@@ -4523,6 +4572,15 @@ draft.onclick = (e) => {
     ["Trim Entities", "Split Entities", "Extend Entities"].includes(tool)
   )
     return;
+  // Redrawing the SVG can suppress dblclick. Handle the repeated
+  // endpoint here as well, including a second tap on a touch screen.
+  if (["Line", "Centerline", "Polygon", "Spline"].includes(tool) &&
+      points.length && dist(points.at(-1), p) < 0.001) {
+    if (tool === "Polygon" && points.length < 3) return;
+    if (tool === "Spline" && points.length < 2) return;
+    return endPlacement();
+  }
+  if (e.detail === 2 && !points.length && tool !== "Smart Dimension") return;
   if (sketchTools[tool]) return drawEntity(p);
   if (tool === "Smart Dimension") return dimensionClick(p, e);
 
@@ -4532,7 +4590,6 @@ draft.onclick = (e) => {
       finish();
       return;
     }
-    if (points.length && dist(points.at(-1), p) < 0.001) return;
     points.push(p);
     draw(p);
     return;
@@ -4540,17 +4597,10 @@ draft.onclick = (e) => {
 
   // Continuous Line / Centerline chaining (just like real SolidWorks 2014!)
   if (tool === "Line" || tool === "Centerline") {
-    if (points.length && dist(points.at(-1), p) < 0.001) return;
     points.push(p);
-    if (points.length === 2) {
-      const [a, b] = points;
-      finishLine(a, b, !e.altKey);
-      draw(p);
-      updateLiveDimPill(p, false);
-    } else {
-      draw(p);
-      updateLiveDimPill(p, false);
-    }
+    if (points.length === 2) finishLine(points[0], points[1], !e.altKey);
+    draw(p);
+    updateLiveDimPill(p, false);
     return;
   }
 
@@ -5998,6 +6048,7 @@ function fitSheet2d() {
 function renderSheet2d() {
   if (!isDrawingDoc()) return;
   const u = activeUnit();
+  updatePlacementButton();
   const preview = drwTool === "Smart Dimension"
     ? sheetPreview(sheetSketch(ensureDrawing().entities), sheetRefs, drwCur, doc.units, sheetShift, drwCam.w * 0.007)
     : previewMarkup(drwTool, drwPts, drwCur, u.factor, u.len);
@@ -6397,6 +6448,12 @@ sheet2d.addEventListener("pointerdown", (e) => {
     return;
   }
 
+  if (drwPts.length && dist(drwPts.at(-1), pt) < 0.001) {
+    if (["Line", "Hidden Line", "Centerline"].includes(drwTool) ||
+        (drwTool === "Polygon" && drwPts.length >= 3)) endPlacement();
+    return;
+  }
+
   // 3-Point Arc (3 clicks)
   if (drwTool === "3 Point Arc") {
     drwPts.push(pt);
@@ -6528,6 +6585,8 @@ sheet2d.addEventListener("pointerdown", (e) => {
 
 sheet2d.addEventListener("pointermove", (e) => {
   if (drwPanning) {
+    if (!drwPanning.moved && Math.hypot(e.clientX - drwPanning.sx, e.clientY - drwPanning.sy) < 4) return;
+    drwPanning.moved = true;
     const rect = sheet2d.getBoundingClientRect();
     const dx = ((e.clientX - drwPanning.sx) / Math.max(rect.width, 1)) * drwCam.w;
     const dy = ((e.clientY - drwPanning.sy) / Math.max(rect.height, 1)) * drwCam.h;
@@ -6580,8 +6639,13 @@ sheet2d.addEventListener("pointermove", (e) => {
   }
 });
 
-window.addEventListener("pointerup", () => {
+window.addEventListener("pointerup", (e) => {
+  const rightClick = e.button === 2 && drwPanning && !drwPanning.moved;
   drwPanning = null;
+  if (rightClick && drwTool && !propOpen) {
+    if (drwPts.length) endPlacement();
+    else act("Select");
+  }
   if (drwDragging) {
     drwDragging = null;
     autosave();
@@ -6589,8 +6653,8 @@ window.addEventListener("pointerup", () => {
 });
 
 sheet2d.addEventListener("dblclick", () => {
-  if (drwTool && drwPts.length) {
-    finishDrwChain();
+  if (drwTool) {
+    if (drwPts.length && ["Line", "Hidden Line", "Centerline", "Polygon"].includes(drwTool)) endPlacement();
     return;
   }
   if (drwSel >= 0) editDrawingEntity(drwSel);
@@ -6598,17 +6662,8 @@ sheet2d.addEventListener("dblclick", () => {
 
 sheet2d.addEventListener("contextmenu", (e) => {
   e.preventDefault();
-  if (drwPts.length) {
-    drwPts = [];
-    sheetRefs = [];
-    renderSheet2d();
-    return;
-  }
-  if (drwTool) {
-    drwTool = "";
-    ui();
-    return;
-  }
+  // Handle right-click on release so dragging to pan preserves the chain.
+  if (drwTool || propOpen) return;
   openMenuPopover(
     [
       "Line",
@@ -7412,7 +7467,10 @@ function act(n) {
   }
   if (n === "Select" && propOpen) return closePropertyManager();
   if (n === "Select" && inSketchMode) {
+    notice("Select sketch entities · Exit Sketch when finished");
     closeModifyDim();
+    liveDimPill.hidden = true;
+    lastSnap = null;
     tool = "";
     points = [];
     dimPick = null;
@@ -7421,6 +7479,7 @@ function act(n) {
     return;
   }
   if (n === "Cancel Sketch" || n === "Select") {
+    liveDimPill.hidden = true;
     if (propOpen) return closePropertyManager();
     if (inSketchMode) return endSketch(true, true);
     if (isDrawingDoc()) {
@@ -9588,7 +9647,8 @@ window.onkeydown = (e) => {
     return;
   }
   if (e.key === "Escape") {
-    if(sketchWindow||sketchDrag)return draft.onpointercancel();
+    if (e.repeat) return;
+    if (sketchWindow || sketchDrag || dimDrag) return draft.onpointercancel();
     stopPicking();
     if (!inSketchMode) pendingFeature = "";
     selectedPlane = false;
@@ -9602,9 +9662,7 @@ window.onkeydown = (e) => {
     if (propOpen) closePropertyManager();
     if (isDrawingDoc()) {
       if (drwPts.length) {
-        drwPts = [];
-        sheetRefs = [];
-        renderSheet2d();
+        endPlacement(true);
       } else {
         drwTool = "";
         drwSel = -1;
@@ -9618,19 +9676,8 @@ window.onkeydown = (e) => {
         draw(lastSketchCursor);
         return;
       }
-      if (points.length || tool) {
-        points = [];
-        dimPick = null;
-        tool = "";
-        dismissSize();
-        liveDimPill.hidden = true;
-        draw(lastSketchCursor);
-        ui();
-        return;
-      }
-      if (pendingFeature) return act("Exit Sketch");
-      endSketch();
-      return;
+      if (!tool) sketchSel = [];
+      return act("Select");
     }
     zoomAreaActive = false;
     sel = -1;
@@ -9695,12 +9742,14 @@ window.onkeydown = (e) => {
     });
     return;
   }
-  if (e.key === "Enter" && isDrawingDoc() && drwTool) {
-    finishDrwChain();
-    return;
-  }
   if (e.key === "Enter" && propOpen) return propForm.requestSubmit();
-  if (e.key === "Enter" && tool) return finish();
+  if (e.key === "Enter" && ((isDrawingDoc() && drwTool) || (inSketchMode && tool))) {
+    if (e.target.matches("button:focus-visible")) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    if (isDrawingDoc() ? drwPts.length : points.length || dimPick) return endPlacement();
+    return act("Select");
+  }
   const action =
     e.ctrlKey || e.metaKey
       ? {
