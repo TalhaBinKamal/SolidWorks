@@ -87,6 +87,15 @@ import {
   webProject,
   importFile,
 } from "./fileio";
+import {
+  getEntityParams,
+  applyEntityParam,
+  getCreateToolSpec,
+  createSketchEntityFromValues,
+  getDrawingEntityParams,
+  applyDrawingEntityParam,
+  createDrawingEntityFromValues,
+} from "./sketchParams";
 
 injectIconDefs();
 
@@ -1197,8 +1206,14 @@ const managerTabs = [
 ];
 
 const dimensionPane = $("#dimension-pane");
+const entityPane = $("#sketch-entity-pane");
+const liveDimPill = $("#live-dim-pill");
+let entityPaneDismissed = false;
+let entityAddDim = true;
+let entityPaneKey = "";
 function renderManagersBar() {
-  const activeTab = !dimensionPane.hidden ? "PropertyManager" : mgrTab;
+  const activeTab =
+    !dimensionPane.hidden || !entityPane.hidden ? "PropertyManager" : mgrTab;
   $("#managers").innerHTML = managerTabs
     .map(
       ([id, tip]) =>
@@ -1413,6 +1428,15 @@ function ui() {
 
   dimensionPane.hidden = propOpen || !inSketchMode || tool !== "Smart Dimension";
   if (!dimensionPane.hidden) showDimensionPanel();
+  entityPane.hidden = !shouldShowEntityPane();
+  if (!entityPane.hidden) showEntityPanel();
+  else {
+    entityPaneKey = "";
+    entityPane.innerHTML = "";
+  }
+  if ((!inSketchMode || !points.length) && (!inDrw || !drwPts.length)) {
+    liveDimPill.hidden = true;
+  }
   renderHeadsUp();
   renderManagersBar();
   renderRail();
@@ -1476,15 +1500,23 @@ function ui() {
   } else if (inDrw && !drwTool) {
     notice(
       drwSel >= 0
-        ? `Selected ${ensureDrawing().entities[drwSel]?.type || "Entity"} · Double-click to edit · Delete to remove`
+        ? `Selected ${ensureDrawing().entities[drwSel]?.type || "Entity"} · Edit parameters on left or double-click · Delete to remove`
         : "2D Engineering Drawing Ready · Pick Sketch or Annotation tools above · Right-drag to pan · Scroll to zoom",
     );
   }
 
   // Left pane visibility depending on active manager tab
-  treeView.hidden = !dimensionPane.hidden || propOpen || mgrTab !== "FeatureManager";
+  treeView.hidden =
+    !dimensionPane.hidden ||
+    !entityPane.hidden ||
+    propOpen ||
+    mgrTab !== "FeatureManager";
   propPane.hidden = !propOpen;
-  managerAlt.hidden = !dimensionPane.hidden || propOpen || mgrTab === "FeatureManager";
+  managerAlt.hidden =
+    !dimensionPane.hidden ||
+    !entityPane.hidden ||
+    propOpen ||
+    mgrTab === "FeatureManager";
   if (!managerAlt.hidden) renderAltManager();
 
   // Flyout FeatureManager in viewport top-left when PropertyManager is open
@@ -3020,6 +3052,388 @@ function updateDimensionPanel(d) {
     : "";
 }
 
+function getEntityPanelTarget() {
+  if (propOpen || !dimensionPane.hidden || entityPaneDismissed) return null;
+  if (inSketchMode) {
+    const sk = activeSketch();
+    if (sketchSel.length === 1 && sk) {
+      const ent = sk.entities.find((e) => e.id === sketchSel[0]);
+      const spec = getEntityParams(ent);
+      if (spec) return { mode: "edit-3d", sk, ent, spec };
+    }
+    const createSpec = getCreateToolSpec(tool, false);
+    if (createSpec) return { mode: "create-3d", tool, spec: createSpec };
+    return null;
+  }
+  if (isDrawingDoc()) {
+    const drw = ensureDrawing();
+    if (drwSel >= 0 && drw.entities[drwSel]) {
+      const ent = drw.entities[drwSel];
+      const spec = getDrawingEntityParams(ent);
+      if (spec) return { mode: "edit-2d", drw, idx: drwSel, ent, spec };
+    }
+    const createSpec = getCreateToolSpec(drwTool, true);
+    if (createSpec) return { mode: "create-2d", tool: drwTool, spec: createSpec };
+  }
+  return null;
+}
+
+function shouldShowEntityPane() {
+  return !!getEntityPanelTarget();
+}
+
+function formatParamField(f) {
+  if (f.unit === "deg") return f.value.toFixed(2);
+  if (f.unit === "int") return String(Math.round(f.value));
+  return fmtLen(f.value);
+}
+
+function paramUnitLabel(f) {
+  if (f.unit === "deg") return "°";
+  if (f.unit === "int") return "";
+  return activeUnit().len;
+}
+
+function parseParamField(f, raw) {
+  const s = String(raw ?? "").trim();
+  if (!s) return NaN;
+  let v;
+  if (f.unit === "deg") v = Number(s.replace(/°$/u, ""));
+  else if (f.unit === "int") v = Math.round(Number(s));
+  else v = parseDimensionExpr(s, activeUnit().factor);
+  if (!Number.isFinite(v)) return NaN;
+  if (f.min != null && v < f.min) return NaN;
+  if (f.max != null && v > f.max) return NaN;
+  return v;
+}
+
+function showEntityPanel() {
+  const target = getEntityPanelTarget();
+  if (!target) {
+    entityPane.hidden = true;
+    entityPaneKey = "";
+    return;
+  }
+  const nextKey =
+    target.mode === "edit-3d"
+      ? `edit-3d:${activeSketchIdx}:${target.ent.id}:${doc.units}`
+      : target.mode === "edit-2d"
+        ? `edit-2d:${target.idx}:${target.ent.type}:${doc.units}`
+        : `${target.mode}:${target.tool}:${doc.units}`;
+
+  // Preserve active input focus if the same entity/tool is already rendered
+  if (entityPaneKey === nextKey && entityPane.contains(document.activeElement)) {
+    const activeEl = document.activeElement;
+    for (const f of target.spec.fields) {
+      const inp = entityPane.querySelector(`[data-param-key="${f.key}"]`);
+      if (inp && inp !== activeEl) {
+        inp.value = formatParamField(f);
+        inp.removeAttribute("aria-invalid");
+      }
+    }
+    return;
+  }
+  entityPaneKey = nextKey;
+
+  const isEdit = target.mode === "edit-3d" || target.mode === "edit-2d";
+  const is3D = target.mode === "edit-3d" || target.mode === "create-3d";
+  const { spec } = target;
+  const rowsHtml = spec.fields
+    .map(
+      (f) => `
+      <div class="pm-row">
+        <label for="sep-${f.key}">${escape(f.label)}</label>
+        <input id="sep-${f.key}" data-param-key="${f.key}" type="text" autocomplete="off" value="${escape(formatParamField(f))}" />
+        <span class="sep-unit">${escape(paramUnitLabel(f))}</span>
+      </div>`,
+    )
+    .join("");
+
+  const optionsHtml = is3D
+    ? `<div class="pm-group">
+        <div class="pm-group-title">Options</div>
+        <div class="pm-group-content">
+          <label class="sec-check"><input id="sep-add-dim" type="checkbox" ${entityAddDim ? "checked" : ""}> Add driving dimensions</label>
+          ${
+            target.mode === "edit-3d"
+              ? `<label class="sec-check"><input id="sep-construction" type="checkbox" ${target.ent.construction ? "checked" : ""}> For construction</label>`
+              : `<label class="sec-check"><input id="sep-construction" type="checkbox"> For construction</label>`
+          }
+        </div>
+      </div>`
+    : "";
+
+  const statusBadge = isEdit
+    ? `<span class="sep-badge">${target.mode === "edit-3d" && target.ent._defined ? "Defined" : "Selected"}</span>`
+    : `<span class="sep-badge">New</span>`;
+
+  entityPane.innerHTML = `
+    <div class="pm-head">${ico(spec.icon)} ${escape(spec.title)} ${statusBadge}</div>
+    <div class="pm-actions">
+      <button type="button" class="pm-ok" id="sep-ok" title="${isEdit ? "Finish Editing Entity" : "Create with Entered Dimensions"}">✔ <span>${isEdit ? "Done" : "Create"}</span></button>
+      <button type="button" class="pm-cancel" id="sep-close" title="Show FeatureManager Tree">✖ <span>Tree</span></button>
+    </div>
+    <div class="pm-body">
+      <div class="pm-group">
+        <div class="pm-group-title">Parameters</div>
+        <div class="pm-group-content">
+          ${rowsHtml}
+          <button type="button" class="sep-btn primary" id="sep-apply">${isEdit ? "Apply Dimensions" : `Create ${escape(spec.title)}`}</button>
+        </div>
+      </div>
+      ${optionsHtml}
+      ${
+        isEdit
+          ? `<div class="pm-group">
+              <div class="pm-group-title">Quick Actions</div>
+              <div class="pm-group-content">
+                <button type="button" class="sep-btn" id="sep-smart-dim">${ico("Smart Dimension")} Smart Dimension</button>
+                ${
+                  (is3D && tool && getCreateToolSpec(tool, false)) ||
+                  (!is3D && drwTool && getCreateToolSpec(drwTool, true))
+                    ? `<button type="button" class="sep-btn" id="sep-new-shape">+ New ${escape(is3D ? tool : drwTool)} by Value</button>`
+                    : ""
+                }
+              </div>
+            </div>`
+          : ""
+      }
+      <p class="pm-info">${
+        isEdit
+          ? "Type any value (e.g. 50, 2in, 25+10) and press Enter or Apply to resize immediately."
+          : "Click in the viewport to draw, start typing numbers mid-draw, or enter exact values above and click Create."
+      }</p>
+    </div>`;
+
+  const inputs = new Map(
+    spec.fields.map((f) => [f.key, entityPane.querySelector(`[data-param-key="${f.key}"]`)]),
+  );
+  const addDimBox = $("#sep-add-dim");
+  if (addDimBox) {
+    addDimBox.onchange = () => {
+      entityAddDim = addDimBox.checked;
+    };
+  }
+
+  // Keep Diameter <-> Radius inputs synchronized while editing in create mode
+  if (!isEdit && inputs.has("d") && inputs.has("r")) {
+    const dInp = inputs.get("d"),
+      rInp = inputs.get("r");
+    const dField = spec.fields.find((f) => f.key === "d");
+    const rField = spec.fields.find((f) => f.key === "r");
+    dInp.oninput = () => {
+      const v = parseParamField(dField, dInp.value);
+      dInp.setAttribute("aria-invalid", Number.isFinite(v) ? "false" : "true");
+      if (Number.isFinite(v)) rInp.value = formatParamField({ ...rField, value: v / 2 });
+    };
+    rInp.oninput = () => {
+      const v = parseParamField(rField, rInp.value);
+      rInp.setAttribute("aria-invalid", Number.isFinite(v) ? "false" : "true");
+      if (Number.isFinite(v)) dInp.value = formatParamField({ ...dField, value: v * 2 });
+    };
+  }
+
+  function applySingleField(field, force = false) {
+    const inp = inputs.get(field.key);
+    if (!inp) return false;
+    if (!force && inp.value.trim() === inp.dataset.applied) return false;
+    const val = parseParamField(field, inp.value);
+    if (!Number.isFinite(val)) {
+      inp.setAttribute("aria-invalid", "true");
+      notice(`Enter a valid value for ${field.label}`);
+      return false;
+    }
+    inp.removeAttribute("aria-invalid");
+    if (target.mode === "edit-3d") {
+      commitSketchMutation((sk) => {
+        const ent = sk.entities.find((e) => e.id === target.ent.id);
+        if (ent) applyEntityParam(sk, ent, field.key, val, { addDim: entityAddDim });
+      });
+      // Refresh all displayed values from the solved entity
+      const solved = activeSketch()?.entities.find((e) => e.id === target.ent.id);
+      const updated = getEntityParams(solved);
+      if (updated) {
+        for (const f of updated.fields) {
+          const el = inputs.get(f.key);
+          if (el) {
+            el.value = formatParamField(f);
+            el.dataset.applied = el.value;
+          }
+        }
+      }
+      return true;
+    }
+    if (target.mode === "edit-2d") {
+      change(() => {
+        const ent = ensureDrawing().entities[target.idx];
+        if (ent) applyDrawingEntityParam(ent, field.key, val);
+      });
+      renderSheet2d();
+      const updated = getDrawingEntityParams(ensureDrawing().entities[target.idx]);
+      if (updated) {
+        for (const f of updated.fields) {
+          const el = inputs.get(f.key);
+          if (el) {
+            el.value = formatParamField(f);
+            el.dataset.applied = el.value;
+          }
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function applyAllOrCreate() {
+    if (isEdit) {
+      let changedAny = false;
+      const updates = [];
+      for (const f of spec.fields) {
+        const inp = inputs.get(f.key);
+        if (!inp) continue;
+        if (inp.value.trim() === inp.dataset.applied) continue;
+        const val = parseParamField(f, inp.value);
+        if (!Number.isFinite(val)) {
+          inp.setAttribute("aria-invalid", "true");
+          return notice(`Enter a valid value for ${f.label}`);
+        }
+        inp.removeAttribute("aria-invalid");
+        updates.push([f.key, val]);
+      }
+      if (!updates.length) return;
+      if (target.mode === "edit-3d") {
+        commitSketchMutation((sk) => {
+          const ent = sk.entities.find((e) => e.id === target.ent.id);
+          if (!ent) return;
+          for (const [k, v] of updates) {
+            if (applyEntityParam(sk, ent, k, v, { addDim: entityAddDim })) changedAny = true;
+          }
+        });
+      } else if (target.mode === "edit-2d") {
+        change(() => {
+          const ent = ensureDrawing().entities[target.idx];
+          if (!ent) return;
+          for (const [k, v] of updates) {
+            if (applyDrawingEntityParam(ent, k, v)) changedAny = true;
+          }
+        });
+        renderSheet2d();
+      }
+      if (changedAny) {
+        entityPaneKey = "";
+        showEntityPanel();
+      }
+      return;
+    }
+
+    // Create new entity from typed values
+    const vals = {};
+    for (const f of spec.fields) {
+      const inp = inputs.get(f.key);
+      const val = parseParamField(f, inp.value);
+      if (!Number.isFinite(val)) {
+        inp.setAttribute("aria-invalid", "true");
+        return notice(`Enter a valid value for ${f.label}`);
+      }
+      inp.removeAttribute("aria-invalid");
+      vals[f.key] = val;
+    }
+    const construction = !!$("#sep-construction")?.checked;
+    if (target.mode === "create-3d") {
+      points = [];
+      dismissSize();
+      commitSketchMutation((sk) => {
+        const ent = createSketchEntityFromValues(sk, target.tool, vals, {
+          addDim: entityAddDim,
+          construction,
+        });
+        if (ent) sketchSel = [ent.id];
+      });
+      entityPaneDismissed = false;
+      entityPaneKey = "";
+      ui();
+      return;
+    }
+    if (target.mode === "create-2d") {
+      drwPts = [];
+      dismissSize();
+      const ent = createDrawingEntityFromValues(ensureDrawing(), target.tool, vals);
+      if (ent) {
+        addDrawingEntity(ent);
+        entityPaneDismissed = false;
+        entityPaneKey = "";
+        ui();
+      }
+    }
+  }
+
+  for (const f of spec.fields) {
+    const inp = inputs.get(f.key);
+    if (!inp) continue;
+    inp.dataset.applied = inp.value;
+    inp.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (isEdit) {
+          applySingleField(f, true);
+          inp.blur();
+        } else {
+          applyAllOrCreate();
+        }
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        inp.blur();
+      }
+    };
+    if (isEdit) {
+      inp.onchange = () => applySingleField(f);
+    }
+  }
+
+  const consBox = $("#sep-construction");
+  if (consBox && target.mode === "edit-3d") {
+    consBox.onchange = () => {
+      commitSketchMutation((sk) => {
+        const ent = sk.entities.find((e) => e.id === target.ent.id);
+        if (ent) ent.construction = consBox.checked;
+      });
+    };
+  }
+
+  $("#sep-apply").onclick = () => applyAllOrCreate();
+  $("#sep-ok").onclick = () => {
+    if (isEdit) {
+      applyAllOrCreate();
+      if (target.mode === "edit-3d") {
+        sketchSel = [];
+        draw(lastSketchCursor);
+      } else {
+        drwSel = -1;
+        renderSheet2d();
+      }
+      ui();
+    } else {
+      applyAllOrCreate();
+    }
+  };
+  $("#sep-close").onclick = () => {
+    entityPaneDismissed = true;
+    ui();
+  };
+  const sdBtn = $("#sep-smart-dim");
+  if (sdBtn) sdBtn.onclick = () => act("Smart Dimension");
+  const newBtn = $("#sep-new-shape");
+  if (newBtn) {
+    newBtn.onclick = () => {
+      if (target.mode === "edit-3d") sketchSel = [];
+      else drwSel = -1;
+      entityPaneKey = "";
+      ui();
+    };
+  }
+}
+
 function openModifyDimension(index, x, y, proposed) {
   const sk = activeSketch();
   if (!sk) return;
@@ -3489,11 +3903,15 @@ function drawEntity(p) {
   const closed = spline && points.length >= 3 && dist(p, first) < 8 / scale;
   if (!closed && points.length && dist(p, points.at(-1)) < 1e-6) return;
   if (!closed) points.push(p);
-  if (!closed && (spline || points.length < sketchTools[tool].length))
-    return draw(p);
+  if (!closed && (spline || points.length < sketchTools[tool].length)) {
+    draw(p);
+    updateLiveDimPill(p, false);
+    return;
+  }
   try {
     const entity = construct(tool, points, activeSketch(), closed);
     points = [];
+    liveDimPill.hidden = true;
     if (tool === "Regular Polygon") {
       const pair = [first, p];
       return openPropertyManager(
@@ -3512,13 +3930,17 @@ function drawEntity(p) {
             },
           },
         ],
-        (v) =>
-          commitSketchMutation((s) =>
+        (v) => {
+          entityPaneDismissed = false;
+          commitSketchMutation((s) => {
+            const id = nextEntId(s);
             s.entities.push({
               ...construct("Regular Polygon", pair, s, false, v.sides),
-              id: nextEntId(s),
-            }),
-          ),
+              id,
+            });
+            sketchSel = [id];
+          });
+        },
         {
           icon: "Polygon",
           onPreview: (v) => {
@@ -3540,9 +3962,12 @@ function drawEntity(p) {
         },
       );
     }
-    commitSketchMutation((s) =>
-      s.entities.push({ ...entity, id: nextEntId(s) }),
-    );
+    entityPaneDismissed = false;
+    commitSketchMutation((s) => {
+      const id = nextEntId(s);
+      s.entities.push({ ...entity, id });
+      sketchSel = [id];
+    });
   } catch (e) {
     points.pop();
     notice(e.message);
@@ -3672,7 +4097,10 @@ draft.onpointerdown = (e) => {
         sketchSel = sketchSel.includes(id)
           ? sketchSel.filter((k) => k !== id)
           : [...sketchSel, id];
-      else if (!sketchSel.includes(id)) sketchSel = [id];
+      else {
+        if (!sketchSel.includes(id)) sketchSel = [id];
+        entityPaneDismissed = false;
+      }
       const parts = sk.entities.filter((ent) => sketchSel.includes(ent.id));
       if (!add && parts.every((ent) => !ent._defined)) {
         sketchDrag = {
@@ -3778,14 +4206,16 @@ draft.onpointermove = (e) => {
   }
 
   draw(p);
-  if (
-    points.length === 1 &&
-    ["Rectangle", "Center Rectangle", "Circle"].includes(tool)
-  ) {
+  updateLiveDimPill(p, false);
+  if (canTypeSize(false)) {
     notice(
       tool === "Circle"
-        ? "Click to set radius or type a diameter and press Enter"
-        : "Click the opposite corner or type width, Tab, height, Enter",
+        ? "Click to set radius, or type a diameter (Tab for radius) and press Enter"
+        : ["Line", "Centerline", "Midpoint Line"].includes(tool)
+          ? "Click end point, or type length (Tab for angle) and press Enter"
+          : ["Rectangle", "Center Rectangle"].includes(tool)
+            ? "Click opposite corner, or type width, Tab, height, Enter"
+            : "Click to place, or type an exact dimension and press Enter",
     );
     return;
   }
@@ -3911,10 +4341,12 @@ draft.onclick = (e) => {
     points.push(p);
     if (points.length === 2) {
       const [a, b] = points;
-      finishLine(a,b,!e.altKey);
+      finishLine(a, b, !e.altKey);
       draw(p);
+      updateLiveDimPill(p, false);
     } else {
       draw(p);
+      updateLiveDimPill(p, false);
     }
     return;
   }
@@ -3929,11 +4361,13 @@ draft.onclick = (e) => {
     finish();
   } else {
     draw(p);
+    updateLiveDimPill(p, false);
   }
 };
 
 function finishLine(a, b, infer = true, dimensioned = false) {
   let closed = false;
+  entityPaneDismissed = false;
   commitSketchMutation((sk) => {
     const ent = {
       id: nextEntId(sk),
@@ -3977,50 +4411,272 @@ function finishLine(a, b, infer = true, dimensioned = false) {
         value: dist(a, b),
         name: "D" + (sk.dimensions.length + 1) + "@" + sk.name,
       });
+    sketchSel = [ent.id];
   });
   points = closed || lastSnap?.kind === "endpoint" ? [] : [b];
+  if (!points.length) liveDimPill.hidden = true;
 }
 
-// Numeric input during a two-point command. Keep the live rubber band until
-// the user confirms, then create both the profile and its driving dimensions.
+// Numeric input during any sketch or 2D drawing command. Keep the live rubber
+// band until the user confirms, then create both the profile and its driving dimensions.
 const sizeBox = $("#size-box");
 function dismissSize() {
   sizeBox.hidden = true;
   sizeBox.innerHTML = "";
 }
-function typeSize(key) {
-  const lineMode = tool === "Line" || tool === "Centerline";
-  const circle = tool === "Circle",
-    centered = tool === "Center Rectangle";
-  const [a, b] = [points[0], lastSketchCursor];
-  const sx = Math.sign(b[0] - a[0]) || 1,
-    sy = Math.sign(b[1] - a[1]) || 1;
-  const factor = centered ? 2 : 1;
-  const height = lineMode
-    ? +((Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI).toFixed(6)
-    : fmtLen(Math.abs(b[1] - a[1]) * factor);
-  const labels = lineMode
-    ? ["Length", "Angle (°)"]
-    : circle
-      ? ["Diameter"]
-      : ["Width", "Height"];
+
+function canTypeSize(is2D = false) {
+  if (propOpen || !modifyDimEl.hidden) return false;
+  if (is2D) {
+    return (
+      isDrawingDoc() &&
+      drwPts.length === 1 &&
+      [
+        "Circle",
+        "Rectangle",
+        "Center Rectangle",
+        "Line",
+        "Hidden Line",
+        "Centerline",
+        "Straight Slot",
+      ].includes(drwTool)
+    );
+  }
+  if (!inSketchMode || !points.length) return false;
+  if (points.length === 1) {
+    return [
+      "Circle",
+      "Rectangle",
+      "Center Rectangle",
+      "Line",
+      "Centerline",
+      "Midpoint Line",
+      "Straight Slot",
+      "Centerpoint Straight Slot",
+      "Ellipse",
+      "Centerpoint Arc",
+      "Regular Polygon",
+    ].includes(tool);
+  }
+  if (points.length === 2) {
+    return [
+      "Straight Slot",
+      "Centerpoint Straight Slot",
+      "Ellipse",
+      "Centerpoint Arc",
+    ].includes(tool);
+  }
+  return false;
+}
+
+function updateLiveDimPill(p, is2D = false) {
+  if (!canTypeSize(is2D) || !sizeBox.hidden || !p) {
+    liveDimPill.hidden = true;
+    return;
+  }
+  const activeTool = is2D ? drwTool : tool;
+  const pts = is2D ? drwPts : points;
+  const u = activeUnit().len;
+  const a = pts[0];
+  let text = "";
+
+  if (activeTool === "Circle") {
+    const r = dist(a, p);
+    text = `Ø ${fmtLen(r * 2)} ${u}  (R ${fmtLen(r)})`;
+  } else if (activeTool === "Rectangle" || activeTool === "Center Rectangle") {
+    const f = activeTool === "Center Rectangle" ? 2 : 1;
+    const w = Math.abs(p[0] - a[0]) * f;
+    const h = Math.abs(p[1] - a[1]) * f;
+    text = `W ${fmtLen(w)} × H ${fmtLen(h)} ${u}`;
+  } else if (
+    ["Line", "Centerline", "Midpoint Line", "Hidden Line"].includes(activeTool)
+  ) {
+    const mult = activeTool === "Midpoint Line" ? 2 : 1;
+    const len = dist(a, p) * mult;
+    const ang = ((Math.atan2(p[1] - a[1], p[0] - a[0]) * 180) / Math.PI + 360) % 360;
+    text = `L ${fmtLen(len)} ${u}  ∠ ${ang.toFixed(1)}°`;
+  } else if (
+    activeTool === "Straight Slot" ||
+    activeTool === "Centerpoint Straight Slot"
+  ) {
+    if (pts.length === 1) {
+      const mult = activeTool.startsWith("Centerpoint") ? 2 : 1;
+      text = `L ${fmtLen(dist(a, p) * mult)} ${u}`;
+    } else {
+      const b = pts[1];
+      const d = Math.max(1e-6, dist(a, b));
+      const w =
+        (Math.abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / d) *
+        2;
+      text = `W ${fmtLen(w)} ${u}`;
+    }
+  } else if (activeTool === "Ellipse") {
+    if (pts.length === 1) text = `Rx ${fmtLen(dist(a, p))} ${u}`;
+    else {
+      const b = pts[1];
+      const d = Math.max(1e-6, dist(a, b));
+      const ry =
+        Math.abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / d;
+      text = `Ry ${fmtLen(ry)} ${u}`;
+    }
+  } else if (activeTool === "Centerpoint Arc") {
+    if (pts.length === 1) text = `R ${fmtLen(dist(a, p))} ${u}`;
+    else {
+      const b = pts[1];
+      const ang1 = Math.atan2(b[1] - a[1], b[0] - a[0]);
+      const ang2 = Math.atan2(p[1] - a[1], p[0] - a[0]);
+      const deg = (Math.abs(ang2 - ang1) * 180) / Math.PI;
+      text = `∠ ${deg.toFixed(1)}°`;
+    }
+  } else if (activeTool === "Regular Polygon") {
+    const r = dist(a, p);
+    text = `Ø ${fmtLen(r * 2)} ${u}`;
+  }
+
+  if (!text) {
+    liveDimPill.hidden = true;
+    return;
+  }
+  liveDimPill.dataset.is2d = is2D ? "1" : "0";
+  liveDimPill.innerHTML = `<span>${escape(text)}</span><span class="ldp-hint">Type value</span>`;
+  liveDimPill.hidden = false;
+  const r = area.getBoundingClientRect();
+  liveDimPill.style.left =
+    Math.max(
+      4,
+      Math.min(r.width - liveDimPill.offsetWidth - 8, lastMouse[0] - r.left + 18),
+    ) + "px";
+  liveDimPill.style.top =
+    Math.max(
+      42,
+      Math.min(r.height - liveDimPill.offsetHeight - 8, lastMouse[1] - r.top + 18),
+    ) + "px";
+}
+
+liveDimPill.onpointerdown = (e) => {
+  e.stopPropagation();
+  e.preventDefault();
+  const is2D = liveDimPill.dataset.is2d === "1";
+  typeSize("", is2D);
+};
+
+function typeSize(key, is2D = false) {
+  if (!canTypeSize(is2D)) return;
+  liveDimPill.hidden = true;
+  const activeTool = is2D ? drwTool : tool;
+  const pts = is2D ? drwPts : points;
+  const cur = (is2D ? drwCur : lastSketchCursor) || [pts[0][0] + 20, pts[0][1]];
+  const a = pts[0];
+  const b = pts[1];
+  const step = pts.length;
+  const sx = Math.sign(cur[0] - a[0]) || 1;
+  const sy = Math.sign(cur[1] - a[1]) || 1;
+  const curAngDeg = ((Math.atan2(cur[1] - a[1], cur[0] - a[0]) * 180) / Math.PI + 360) % 360;
+  const unitLen = activeUnit().len;
+
+  // Define field schema per tool & step
+  let fields = [];
+  let confirmOnFirstEnter = false;
+  if (activeTool === "Circle") {
+    const curR = Math.max(0.5, dist(a, cur));
+    fields = [
+      { key: "d", label: "Diameter", unit: "len", def: fmtLen(curR * 2) },
+      { key: "r", label: "Radius", unit: "len", def: fmtLen(curR) },
+    ];
+    confirmOnFirstEnter = true;
+  } else if (activeTool === "Rectangle" || activeTool === "Center Rectangle") {
+    const f = activeTool === "Center Rectangle" ? 2 : 1;
+    fields = [
+      { key: "w", label: "Width", unit: "len", def: fmtLen(Math.max(1, Math.abs(cur[0] - a[0]) * f)) },
+      { key: "h", label: "Height", unit: "len", def: fmtLen(Math.max(1, Math.abs(cur[1] - a[1]) * f)) },
+    ];
+  } else if (
+    ["Line", "Centerline", "Midpoint Line", "Hidden Line"].includes(activeTool)
+  ) {
+    const mult = activeTool === "Midpoint Line" ? 2 : 1;
+    fields = [
+      { key: "len", label: "Length", unit: "len", def: fmtLen(Math.max(1, dist(a, cur) * mult)) },
+      { key: "ang", label: "Angle", unit: "deg", def: curAngDeg.toFixed(1) },
+    ];
+    confirmOnFirstEnter = true;
+  } else if (
+    activeTool === "Straight Slot" ||
+    activeTool === "Centerpoint Straight Slot"
+  ) {
+    if (is2D) {
+      fields = [
+        { key: "len", label: "Length", unit: "len", def: fmtLen(Math.max(1, dist(a, cur))) },
+        { key: "w", label: "Width", unit: "len", def: fmtLen(16) },
+        { key: "ang", label: "Angle", unit: "deg", def: curAngDeg.toFixed(1) },
+      ];
+    } else if (step === 1) {
+      const mult = activeTool.startsWith("Centerpoint") ? 2 : 1;
+      fields = [
+        { key: "len", label: "Length", unit: "len", def: fmtLen(Math.max(1, dist(a, cur) * mult)) },
+        { key: "ang", label: "Angle", unit: "deg", def: curAngDeg.toFixed(1) },
+      ];
+      confirmOnFirstEnter = true;
+    } else {
+      const d = Math.max(1e-6, dist(a, b));
+      const cw =
+        (Math.abs((b[0] - a[0]) * (cur[1] - a[1]) - (b[1] - a[1]) * (cur[0] - a[0])) / d) *
+        2;
+      fields = [{ key: "w", label: "Width", unit: "len", def: fmtLen(Math.max(2, cw)) }];
+      confirmOnFirstEnter = true;
+    }
+  } else if (activeTool === "Ellipse") {
+    if (step === 1) {
+      fields = [
+        { key: "rx", label: "Radius 1", unit: "len", def: fmtLen(Math.max(1, dist(a, cur))) },
+        { key: "ang", label: "Angle", unit: "deg", def: curAngDeg.toFixed(1) },
+      ];
+      confirmOnFirstEnter = true;
+    } else {
+      const d = Math.max(1e-6, dist(a, b));
+      const cry =
+        Math.abs((b[0] - a[0]) * (cur[1] - a[1]) - (b[1] - a[1]) * (cur[0] - a[0])) / d;
+      fields = [{ key: "ry", label: "Radius 2", unit: "len", def: fmtLen(Math.max(1, cry)) }];
+      confirmOnFirstEnter = true;
+    }
+  } else if (activeTool === "Centerpoint Arc") {
+    if (step === 1) {
+      fields = [
+        { key: "r", label: "Radius", unit: "len", def: fmtLen(Math.max(1, dist(a, cur))) },
+        { key: "ang", label: "Start °", unit: "deg", def: curAngDeg.toFixed(1) },
+      ];
+      confirmOnFirstEnter = true;
+    } else {
+      const a1 = Math.atan2(b[1] - a[1], b[0] - a[0]);
+      const a2 = Math.atan2(cur[1] - a[1], cur[0] - a[0]);
+      const deg = (Math.abs(a2 - a1) * 180) / Math.PI;
+      fields = [{ key: "sweep", label: "Sweep °", unit: "deg", def: Math.max(5, deg).toFixed(1) }];
+      confirmOnFirstEnter = true;
+    }
+  } else if (activeTool === "Regular Polygon") {
+    fields = [
+      { key: "d", label: "Diameter", unit: "len", def: fmtLen(Math.max(2, dist(a, cur) * 2)) },
+      { key: "sides", label: "Sides", unit: "int", def: "6" },
+    ];
+    confirmOnFirstEnter = true;
+  }
+
   sizeBox.innerHTML =
-    labels
-      .map(
-        (label, i) =>
-          "<label>" +
-          label +
-          '<input autocomplete="off" aria-label="' +
-          label +
-          '" value="' +
-          (i ? height : key) +
-          '"></label>',
-      )
+    fields
+      .map((f, i) => {
+        const initVal = i === 0 ? (key ? key : f.def) : f.def;
+        const uSpan =
+          f.unit === "deg" ? "°" : f.unit === "len" ? unitLen : "";
+        return (
+          `<label>${escape(f.label)}` +
+          `<input autocomplete="off" data-sb-key="${f.key}" aria-label="${escape(f.label)}" value="${escape(initVal)}">` +
+          `${uSpan ? `<span class="sb-unit">${escape(uSpan)}</span>` : ""}</label>`
+        );
+      })
       .join("") +
-    "<span>" +
-    activeUnit().len +
-    "</span>";
+    `<button type="button" class="sb-ok" title="Apply (Enter)">✔</button>` +
+    `<button type="button" class="sb-cancel" title="Cancel (Esc)">✖</button>`;
   sizeBox.hidden = false;
+
   const r = area.getBoundingClientRect();
   sizeBox.style.left =
     Math.max(
@@ -4032,70 +4688,345 @@ function typeSize(key) {
       42,
       Math.min(r.height - sizeBox.offsetHeight - 8, lastMouse[1] - r.top + 18),
     ) + "px";
+
   const inputs = [...sizeBox.querySelectorAll("input")];
   inputs[0].focus();
-  inputs[0].setSelectionRange(key.length, key.length);
-  function update() {
-    const [w, h] = inputs.map((i, k) =>
-      parseDimensionExpr(i.value, lineMode && k ? 1 : activeUnit().factor),
-    );
-    if (
-      !Number.isFinite(w) ||
-      w < 0.1 ||
-      w > 100000 ||
-      (!circle &&
-        (!Number.isFinite(h) || (!lineMode && h < 0.1) || Math.abs(h) > 100000))
-    )
-      return;
-    const end = lineMode
-      ? [
-          a[0] + w * Math.cos((h * Math.PI) / 180),
-          a[1] + w * Math.sin((h * Math.PI) / 180),
-        ]
-      : circle
-        ? [a[0] + w / 2, a[1]]
-        : [a[0] + (sx * w) / factor, a[1] + (sy * h) / factor];
-    draw(end);
-    return end;
+  if (key) inputs[0].setSelectionRange(key.length, key.length);
+  else inputs[0].select();
+
+  const readVal = (f, inp) => {
+    const raw = inp.value.trim();
+    if (f.unit === "deg") return parseDimensionExpr(raw.replace(/°$/u, ""), 1);
+    if (f.unit === "int") return Math.round(Number(raw));
+    return parseDimensionExpr(raw, activeUnit().factor);
+  };
+
+  function computeResult() {
+    const vals = {};
+    for (let i = 0; i < fields.length; i++) {
+      const f = fields[i];
+      const v = readVal(f, inputs[i]);
+      if (!Number.isFinite(v)) return null;
+      if (f.unit === "len" && (v < 0.1 || v > 100000)) return null;
+      if (f.unit === "int" && (v < 3 || v > 64)) return null;
+      vals[f.key] = v;
+    }
+
+    if (activeTool === "Circle") {
+      const rad = vals.d / 2;
+      return { end: [a[0] + rad, a[1]], vals };
+    }
+    if (activeTool === "Rectangle" || activeTool === "Center Rectangle") {
+      const f = activeTool === "Center Rectangle" ? 2 : 1;
+      return { end: [a[0] + (sx * vals.w) / f, a[1] + (sy * vals.h) / f], vals };
+    }
+    if (["Line", "Centerline", "Midpoint Line", "Hidden Line"].includes(activeTool)) {
+      const rad = (vals.ang * Math.PI) / 180;
+      const mult = activeTool === "Midpoint Line" ? 0.5 : 1;
+      return {
+        end: [a[0] + Math.cos(rad) * vals.len * mult, a[1] + Math.sin(rad) * vals.len * mult],
+        vals,
+      };
+    }
+    if (activeTool === "Straight Slot" || activeTool === "Centerpoint Straight Slot") {
+      if (is2D || step === 1) {
+        const rad = (vals.ang * Math.PI) / 180;
+        const mult = !is2D && activeTool.startsWith("Centerpoint") ? 0.5 : 1;
+        return {
+          end: [a[0] + Math.cos(rad) * vals.len * mult, a[1] + Math.sin(rad) * vals.len * mult],
+          vals,
+        };
+      }
+      const d = Math.max(1e-6, dist(a, b));
+      const nx = -(b[1] - a[1]) / d,
+        ny = (b[0] - a[0]) / d;
+      const side =
+        Math.sign((b[0] - a[0]) * (cur[1] - a[1]) - (b[1] - a[1]) * (cur[0] - a[0])) || 1;
+      return {
+        end: [a[0] + nx * side * (vals.w / 2), a[1] + ny * side * (vals.w / 2)],
+        vals,
+      };
+    }
+    if (activeTool === "Ellipse") {
+      if (step === 1) {
+        const rad = (vals.ang * Math.PI) / 180;
+        return {
+          end: [a[0] + Math.cos(rad) * vals.rx, a[1] + Math.sin(rad) * vals.rx],
+          vals,
+        };
+      }
+      const d = Math.max(1e-6, dist(a, b));
+      const nx = -(b[1] - a[1]) / d,
+        ny = (b[0] - a[0]) / d;
+      const side =
+        Math.sign((b[0] - a[0]) * (cur[1] - a[1]) - (b[1] - a[1]) * (cur[0] - a[0])) || 1;
+      return { end: [a[0] + nx * side * vals.ry, a[1] + ny * side * vals.ry], vals };
+    }
+    if (activeTool === "Centerpoint Arc") {
+      if (step === 1) {
+        const rad = (vals.ang * Math.PI) / 180;
+        return {
+          end: [a[0] + Math.cos(rad) * vals.r, a[1] + Math.sin(rad) * vals.r],
+          vals,
+        };
+      }
+      const rArc = dist(a, b);
+      const startAng = Math.atan2(b[1] - a[1], b[0] - a[0]);
+      const sweep = Math.max(0.5, Math.min(359.5, Math.abs(vals.sweep))) * (Math.PI / 180);
+      return {
+        end: [a[0] + Math.cos(startAng + sweep) * rArc, a[1] + Math.sin(startAng + sweep) * rArc],
+        vals,
+      };
+    }
+    if (activeTool === "Regular Polygon") {
+      const rad = vals.d / 2;
+      const ang = (curAngDeg * Math.PI) / 180;
+      return { end: [a[0] + Math.cos(ang) * rad, a[1] + Math.sin(ang) * rad], vals };
+    }
+    return null;
   }
+
+  function update(e) {
+    // Synchronize Diameter <-> Radius live for Circle
+    if (activeTool === "Circle" && e?.target) {
+      if (e.target === inputs[0]) {
+        const d = parseDimensionExpr(inputs[0].value, activeUnit().factor);
+        if (Number.isFinite(d) && d > 0) inputs[1].value = fmtLen(d / 2);
+      } else if (e.target === inputs[1]) {
+        const rad = parseDimensionExpr(inputs[1].value, activeUnit().factor);
+        if (Number.isFinite(rad) && rad > 0) inputs[0].value = fmtLen(rad * 2);
+      }
+    }
+    const res = computeResult();
+    if (!res) return null;
+    if (is2D) {
+      drwCur = res.end;
+      renderSheet2d();
+    } else {
+      draw(res.end);
+    }
+    return res;
+  }
+
+  function confirm() {
+    const res = update();
+    if (!res)
+      return notice("Enter a positive dimension from 0.1 to 100000 mm");
+    dismissSize();
+    const { end, vals } = res;
+
+    if (is2D) {
+      const drw = ensureDrawing();
+      if (activeTool === "Circle") {
+        drwPts = [];
+        addDrawingEntity({
+          type: "Circle",
+          name: `Circle Ø${vals.d.toFixed(1)}`,
+          cx: a[0],
+          cy: a[1],
+          r: vals.d / 2,
+          centerMark: true,
+        });
+      } else if (activeTool === "Rectangle") {
+        drwPts = [];
+        addDrawingEntity({
+          type: "Rectangle",
+          name: "Rectangle" + (drw.entities.length + 1),
+          x1: Math.min(a[0], end[0]),
+          y1: Math.min(a[1], end[1]),
+          x2: Math.max(a[0], end[0]),
+          y2: Math.max(a[1], end[1]),
+        });
+      } else if (activeTool === "Center Rectangle") {
+        drwPts = [];
+        addDrawingEntity({
+          type: "Center Rectangle",
+          name: "CenterRect" + (drw.entities.length + 1),
+          x1: a[0] - vals.w / 2,
+          y1: a[1] - vals.h / 2,
+          x2: a[0] + vals.w / 2,
+          y2: a[1] + vals.h / 2,
+        });
+      } else if (["Line", "Hidden Line", "Centerline"].includes(activeTool)) {
+        addDrawingEntity({
+          type: activeTool,
+          name: activeTool + (drw.entities.length + 1),
+          points: [a, end],
+        });
+        drwPts = [end];
+      } else if (activeTool === "Straight Slot") {
+        drwPts = [];
+        addDrawingEntity({
+          type: "Straight Slot",
+          name: "Slot" + (drw.entities.length + 1),
+          p1: a,
+          p2: end,
+          r: vals.w / 2,
+        });
+      }
+      renderSheet2d();
+      return;
+    }
+
+    // 3D Sketch confirmation
+    if (["Circle", "Rectangle", "Center Rectangle"].includes(activeTool)) {
+      points.push(end);
+      finish(true);
+      return;
+    }
+    if (activeTool === "Line" || activeTool === "Centerline") {
+      lastSnap = null;
+      finishLine(a, end, true, true);
+      draw(end);
+      return;
+    }
+    if (activeTool === "Midpoint Line") {
+      points = [];
+      entityPaneDismissed = false;
+      commitSketchMutation((sk) => {
+        const ent = { ...construct("Midpoint Line", [a, end], sk), id: nextEntId(sk) };
+        sk.entities.push(ent);
+        sk.dimensions.push({
+          entityId: ent.id,
+          kind: "lineLength",
+          orient: "A",
+          value: vals.len,
+          name: "D" + (sk.dimensions.length + 1) + "@" + sk.name,
+        });
+        sketchSel = [ent.id];
+      });
+      return;
+    }
+    if (activeTool === "Regular Polygon") {
+      points = [];
+      entityPaneDismissed = false;
+      commitSketchMutation((sk) => {
+        const ent = {
+          ...construct("Regular Polygon", [a, end], sk, false, vals.sides),
+          id: nextEntId(sk),
+        };
+        sk.entities.push(ent);
+        sketchSel = [ent.id];
+      });
+      return;
+    }
+    // Multi-step sketchTools (Slot, Ellipse, Centerpoint Arc)
+    if (step === 1) {
+      points.push(end);
+      draw(end);
+      updateLiveDimPill(end, false);
+      return;
+    }
+    try {
+      const entity = construct(activeTool, [...points, end], activeSketch(), false);
+      points = [];
+      entityPaneDismissed = false;
+      commitSketchMutation((sk) => {
+        const id = nextEntId(sk);
+        sk.entities.push({ ...entity, id });
+        if (entity.kind === "slot") {
+          sk.dimensions.push(
+            {
+              entityId: id,
+              kind: "slotLength",
+              value: dist([entity.x1, entity.y1], [entity.x2, entity.y2]),
+              name: "D" + (sk.dimensions.length + 1) + "@" + sk.name,
+            },
+            {
+              entityId: id,
+              kind: "slotWidth",
+              value: entity.r * 2,
+              name: "D" + (sk.dimensions.length + 2) + "@" + sk.name,
+            },
+          );
+        } else if (entity.kind === "ellipse") {
+          sk.dimensions.push(
+            {
+              entityId: id,
+              kind: "ellipseRadius",
+              index: 1,
+              orient: "A",
+              value: dist(entity.controls[0], entity.controls[1]),
+              name: "D" + (sk.dimensions.length + 1) + "@" + sk.name,
+            },
+            {
+              entityId: id,
+              kind: "ellipseRadius",
+              index: 2,
+              orient: "A",
+              value: dist(entity.controls[0], entity.controls[2]),
+              name: "D" + (sk.dimensions.length + 2) + "@" + sk.name,
+            },
+          );
+        } else if (entity.kind === "arc") {
+          sk.dimensions.push({
+            entityId: id,
+            kind: "radius",
+            value: dist(a, b),
+            name: "D" + (sk.dimensions.length + 1) + "@" + sk.name,
+          });
+        }
+        sketchSel = [id];
+      });
+    } catch (err) {
+      notice(err.message);
+    }
+  }
+
   sizeBox.oninput = update;
+  sizeBox.querySelector(".sb-ok").onclick = confirm;
+  sizeBox.querySelector(".sb-cancel").onclick = () => {
+    dismissSize();
+    if (is2D) renderSheet2d();
+    else draw(cur);
+  };
   sizeBox.onkeydown = (e) => {
     e.stopPropagation();
     if (e.key === "Escape") {
       dismissSize();
-      draw(b);
+      if (is2D) renderSheet2d();
+      else draw(cur);
       return;
     }
-    if (e.key === "Tab" || e.key === "Enter") {
+    if (e.key === "Tab") {
       e.preventDefault();
-      if (!circle && e.target === inputs[0]) {
-        inputs[1].focus();
-        inputs[1].select();
+      const idx = inputs.indexOf(e.target);
+      if (idx >= 0 && inputs.length > 1) {
+        const next = inputs[(idx + (e.shiftKey ? -1 : 1) + inputs.length) % inputs.length];
+        next.focus();
+        next.select();
+      }
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const idx = inputs.indexOf(e.target);
+      if (!confirmOnFirstEnter && idx >= 0 && idx < inputs.length - 1) {
+        inputs[idx + 1].focus();
+        inputs[idx + 1].select();
         return;
       }
-      const end = update();
-      if (!end)
-        return notice("Enter a positive dimension from 0.1 to 100000 mm");
-      dismissSize();
-      if (lineMode) {
-        lastSnap = null;
-        finishLine(a, end, true, true);
-        return draw(end);
-      }
-      points.push(end);
-      finish(true);
+      confirm();
     }
   };
+  if (key && activeTool === "Circle") {
+    const d = parseDimensionExpr(inputs[0].value, activeUnit().factor);
+    if (Number.isFinite(d) && d > 0) inputs[1].value = fmtLen(d / 2);
+  }
   update();
 }
 
 function finish(dimensioned = false) {
+  liveDimPill.hidden = true;
   if (tool === "Spline" && points.length >= 2) {
     const entity = construct(tool, points);
     points = [];
-    return commitSketchMutation((s) =>
-      s.entities.push({ ...entity, id: nextEntId(s) }),
-    );
+    entityPaneDismissed = false;
+    return commitSketchMutation((s) => {
+      const id = nextEntId(s);
+      s.entities.push({ ...entity, id });
+      sketchSel = [id];
+    });
   }
   if (sketchTools[tool]) return;
   if (points.length < (tool === "Polygon" ? 3 : 2)) return;
@@ -4111,6 +5042,7 @@ function finish(dimensioned = false) {
   const curTool = tool;
   const curPts = points.slice();
   points = [];
+  entityPaneDismissed = false;
 
   commitSketchMutation((sk) => {
     let ent;
@@ -4919,6 +5851,8 @@ function sheetPointFromEvent(e) {
 
 function addDrawingEntity(ent) {
   const drw = ensureDrawing();
+  liveDimPill.hidden = true;
+  entityPaneDismissed = false;
   change(() => {
     if (ent.dimension) sheetSketch(drw.entities, true);
     drw.entities.push(ent);
@@ -5141,6 +6075,7 @@ sheet2d.addEventListener("pointerdown", (e) => {
     return;
   }
   if (e.button !== 0) return;
+  dismissSize();
 
   const pt = sheetPointFromEvent(e);
   const drw = ensureDrawing();
@@ -5150,6 +6085,7 @@ sheet2d.addEventListener("pointerdown", (e) => {
     const hit = hitTestEntity(drw.entities || [], pt, Math.max(3, drwCam.w * 0.01));
     drwSel = hit;
     if (hit >= 0) {
+      entityPaneDismissed = false;
       drwDragging = { idx: hit, start: pt, orig: structuredClone(drw.entities[hit]) };
     }
     ui();
@@ -5431,7 +6367,14 @@ sheet2d.addEventListener("pointermove", (e) => {
     renderSheet2d();
     return;
   }
-  if (drwTool === "Smart Dimension" || (drwTool && drwPts.length)) renderSheet2d();
+  if (drwTool === "Smart Dimension" || (drwTool && drwPts.length)) {
+    if (sizeBox.hidden) {
+      renderSheet2d();
+      updateLiveDimPill(pt, true);
+    }
+  } else {
+    liveDimPill.hidden = true;
+  }
 });
 
 window.addEventListener("pointerup", () => {
@@ -6443,13 +7386,17 @@ function act(n) {
   if (isDrawingDoc()) {
     if (DRW_TOOLS.includes(n)) {
       if (propOpen) closePropertyManager();
+      dismissSize();
+      liveDimPill.hidden = true;
       drwTool = drwTool === n ? "" : n;
       drwPts = [];
       sheetRefs = [];
+      drwSel = -1;
+      entityPaneDismissed = false;
       ui();
       if (drwTool) {
         notice(
-          `2D Tool Active: ${drwTool} · Click on the engineering sheet to draw · Right-click or Esc to stop`,
+          `2D Tool Active: ${drwTool} · Click on the sheet to draw, type numbers mid-draw, or enter values on left`,
         );
       }
       return;
@@ -6607,6 +7554,9 @@ function act(n) {
   if (SKETCH_TOOLS.includes(n) || (n === "Smart Dimension" && inSketchMode)) {
     if (propOpen) closePropertyManager();
     closeModifyDim();
+    dismissSize();
+    liveDimPill.hidden = true;
+    entityPaneDismissed = false;
     if (!inSketchMode) {
       if (selectedFace && !selectedFace.support) return chooseSupport();
       const existing = sel >= 0 && line(doc.items[sel]) ? sel : -1;
@@ -7749,6 +8699,7 @@ document.addEventListener("click", (e) => {
     if (propOpen && mgrBtn.dataset.mgr !== "PropertyManager") {
       closePropertyManager();
     }
+    entityPaneDismissed = mgrBtn.dataset.mgr !== "PropertyManager";
     mgrTab = mgrBtn.dataset.mgr;
     ui();
     return;
@@ -8434,6 +9385,8 @@ window.onkeydown = (e) => {
     zoomStart = null;
     startupPicker.hidden = true;
     closeModifyDim();
+    dismissSize();
+    liveDimPill.hidden = true;
     closePopups();
     if (propOpen) closePropertyManager();
     if (isDrawingDoc()) {
@@ -8458,6 +9411,8 @@ window.onkeydown = (e) => {
         points = [];
         dimPick = null;
         tool = "";
+        dismissSize();
+        liveDimPill.hidden = true;
         draw(lastSketchCursor);
         ui();
         return;
@@ -8471,22 +9426,27 @@ window.onkeydown = (e) => {
     rebuild();
     return;
   }
-  if(inSketchMode&&!propOpen&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="a"){
+  if (inSketchMode && !propOpen && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
     e.preventDefault();
     act("Select");
-    sketchSel=activeSketch()?.entities.map(e=>e.id)||[];
-    draw();ui();return;
+    sketchSel = activeSketch()?.entities.map((e) => e.id) || [];
+    draw();
+    ui();
+    return;
   }
-  if (inSketchMode && !e.ctrlKey && !e.metaKey) {
-    if (
-      points.length === 1 &&
-      ["Circle", "Rectangle", "Center Rectangle","Line","Centerline"].includes(tool) &&
-      /^[0-9.]$/.test(e.key)
-    ) {
+  if (!e.ctrlKey && !e.metaKey && (/^[0-9.]$/.test(e.key) || e.key === "Tab")) {
+    if (canTypeSize(false)) {
       e.preventDefault();
-      typeSize(e.key);
+      typeSize(e.key === "Tab" ? "" : e.key, false);
       return;
     }
+    if (canTypeSize(true)) {
+      e.preventDefault();
+      typeSize(e.key === "Tab" ? "" : e.key, true);
+      return;
+    }
+  }
+  if (inSketchMode && !e.ctrlKey && !e.metaKey) {
     const shortcut = {
       l: "Line",
       c: "Circle",
