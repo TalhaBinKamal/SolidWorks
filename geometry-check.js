@@ -12,6 +12,20 @@ const server = await createServer({
   configFile: false,
 });
 try {
+  const { hitTestEntity } = await server.ssrLoadModule("/drawing2d.js");
+  for (const sign of [1, -1]) {
+    const arc = {
+      type: "3 Point Arc",
+      p1: [-10, 0],
+      p2: [10, 0],
+      p3: [0, 10 * sign],
+    };
+    assert.equal(hitTestEntity([arc], [6, 8 * sign], 1), 0);
+    assert.equal(hitTestEntity([arc], [6, -8 * sign], 1), -1);
+  }
+  const bom = { type: "BOM Table", x: 1, y: 2, rows: [[]] };
+  assert.equal(hitTestEntity([bom], [10, 16]), -1);
+  assert.equal(hitTestEntity([{ ...bom, rows: Array(9) }], [10, 60]), 0);
   const { geometry, massProperties } = await server.ssrLoadModule("/model.js");
   const { facePatch, supportFromHit, profileFromLoop } =
     await server.ssrLoadModule("/faces.js");

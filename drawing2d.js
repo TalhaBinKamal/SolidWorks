@@ -72,7 +72,7 @@ function arcFrom3Pts(p1, p2, p3) {
   const sweep = d13 < d12 ? 1 : 0;
   const span = sweep ? d12 : Math.PI * 2 - d12;
   const largeArc = span > Math.PI ? 1 : 0;
-  return { cx: ux, cy: uy, r, sweep, largeArc, cross };
+  return { cx: ux, cy: uy, r, sweep, largeArc, cross, start: a1, span };
 }
 
 export function renderSheetSvgContent(doc, opts = {}) {
@@ -407,11 +407,7 @@ export function renderSheetSvgContent(doc, opts = {}) {
         break;
       }
       case "BOM Table": {
-        const rowsData = e.rows || [
-          ["1", "SW2014-01", "Base Plate", "1"],
-          ["2", "SW2014-02", "Support Boss", "1"],
-          ["3", "SW2014-03", "Brass Bushing", "1"],
-        ];
+        const rowsData = e.rows || [];
         const tw = 112,
           rh = 6.5;
         const th = (rowsData.length + 1) * rh;
@@ -516,7 +512,11 @@ export function hitTestEntity(entities, pt, tol = 4) {
       )
         return i;
       const arc = arcFrom3Pts(e.p1, e.p2, e.p3);
-      if (arc && Math.abs(dist(pt, [arc.cx, arc.cy]) - arc.r) <= tol) return i;
+      if (arc && Math.abs(dist(pt, [arc.cx, arc.cy]) - arc.r) <= tol) {
+        const angle = Math.atan2(pt[1] - arc.cy, pt[0] - arc.cx);
+        const turn = arc.sweep ? angle - arc.start : arc.start - angle;
+        if ((turn + 2 * Math.PI) % (2 * Math.PI) <= arc.span) return i;
+      }
     } else if (e.type === "Note") {
       if (
         pt[0] >= e.x - tol &&
@@ -534,7 +534,7 @@ export function hitTestEntity(entities, pt, tol = 4) {
       if (e.mode === "diameter" && dist(pt, [e.tx, e.ty]) <= 10) return i;
       if (e.ox != null && dist(pt, [e.ox, e.oy]) <= 12) return i;
     } else if (e.type === "BOM Table") {
-      if (pt[0] >= e.x && pt[0] <= e.x + 112 && pt[1] >= e.y && pt[1] <= e.y + 45)
+      if (pt[0] >= e.x && pt[0] <= e.x + 112 && pt[1] >= e.y && pt[1] <= e.y + ((e.rows?.length || 0) + 1) * 6.5)
         return i;
     } else if (e.type === "Model View") {
       if (

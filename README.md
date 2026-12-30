@@ -148,6 +148,12 @@ The app stores editable projects as .scadweb JSON. The document type labels desc
 
 ## Automated checks
 
+The command audit covers 12 model tabs (203 buttons and menu entries, including repeated commands) and four drawing tabs (42 entries). Run `npm test -- ribbon-check.js drawing-tabs-check.js` for these two suites.
+
+- The ribbon suite exercises each command and checks for a response such as a panel, a selection prompt, a view update or a download request. It also verifies saved component movement and rotation. A response alone cannot establish that the resulting geometry is correct.
+- The drawing suite creates entities on a sheet, checks dimensions and measurement values, verifies view counts and BOM data, and reads exported files. It intercepts the browser print request without sending a job to a printer.
+- The other suites check specific modeling workflows and geometry. The tests have no Windows SOLIDWORKS reference installation. Known differences include raster drawing projections, a Detail View circle without an enlarged linked view, sheet Trim Entities removing a whole entity, and a Motion Study tab that provides guidance without running a motion solver.
+
 [CAD checks](https://github.com/TalhaBinKamal/SolidWorks/actions/workflows/cad-checks.yml) runs on pushes to main and pull requests targeting main. Each of four jobs builds the site and runs a subset of the suites. Open a job summary to see which suites failed, then expand the named log group for the assertion and stack trace. The checks run independently of GitHub Pages publishing.
 
 - Run `npm ci` and `npm test` locally. The runner serves the build on loopback, runs every suite even after failures, and exits nonzero if any suite fails. Set `CHROMIUM` to a browser executable or install one with `npx playwright install chromium`.

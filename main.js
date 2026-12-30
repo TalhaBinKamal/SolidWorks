@@ -6200,7 +6200,10 @@ function editDrawingEntity(idx) {
 }
 
 function capture3DViewDataUrl(axis, isTop = false) {
-  const box = new T.Box3().setFromObject(model);
+  const box = new T.Box3();
+  for (const o of model.children) {
+    if (o.isMesh && o.visible) box.expandByObject(o);
+  }
   if (box.isEmpty()) return null;
   const mid = box.getCenter(new T.Vector3());
   const s = box.getSize(new T.Vector3());
@@ -6216,7 +6219,7 @@ function capture3DViewDataUrl(axis, isTop = false) {
   const ink = new T.LineBasicMaterial({ color: 0x111111 });
   const edgesList = [];
   for (const o of model.children) {
-    if (o.isMesh) {
+    if (o.isMesh && o.visible) {
       const eg = modelEdges(o.geometry);
       edgesList.push(eg);
       tmpScene.add(new T.Mesh(o.geometry, whiteMat), new T.LineSegments(eg, ink));
@@ -6265,9 +6268,31 @@ function capture3DViewDataUrl(axis, isTop = false) {
   return c.toDataURL("image/png");
 }
 
+// Print the entire sheet without the zoom transform, grid or selection.
+async function printSheet() {
+  const svg = buildStandaloneSvg(doc);
+  const fmt = SHEET_FORMATS[ensureDrawing().format];
+  const image = new Image();
+  const url = URL.createObjectURL(new Blob([svg], {type:"image/svg+xml"}));
+  image.id = "print-sheet";
+  image.src = url;
+  const style = document.createElement("style");
+  style.textContent = `@page { size: ${fmt.w}mm ${fmt.h}mm; margin: 0; }`;
+  try {
+    await image.decode();
+    document.body.append(image, style);
+    window.print();
+  } catch {
+    notice("Could not print the sheet. Export SVG or PNG instead.");
+  } finally {
+    image.remove();
+    style.remove();
+    URL.revokeObjectURL(url);
+  }
+}
+
 function insertModelViews2d(allThree = true) {
-  if (!doc.items.length) {
-    // Temporarily load Bearing Support geometry if drawing started blank and user asks for 3D model view
+  if (!model.children.some(o => o.isMesh && o.visible)) {
     return notice(
       "No 3D part in this document yet. Draw directly with Sketch/Annotation tools or open a 3D Part first.",
     );
@@ -6277,7 +6302,6 @@ function insertModelViews2d(allThree = true) {
         ["TOP VIEW", [0, 1, 0], true, 32, 24, 130, 88],
         ["FRONT VIEW", [0, 0, 1], false, 32, 136, 130, 88],
         ["RIGHT VIEW", [1, 0, 0], false, 185, 136, 130, 88],
-        ["ISOMETRIC VIEW", [1, 0.85, 1], false, 195, 24, 120, 82],
       ]
     : [["FRONT VIEW", [0, 0, 1], false, 50, 75, 150, 102]];
   const drw = ensureDrawing();
@@ -6415,7 +6439,7 @@ sheet2d.addEventListener("pointerdown", (e) => {
     openModal(
       "Insert Engineering Note",
       `<div class="pm-row"><label>Note Text</label><input name="txt" type="text" required value="ALL FILLETS R2.0 UNLESS NOTED" style="width:240px"/></div>
-       <div class="pm-row" style="margin-top:8px"><label>Font Size (mm)</label><input name="sz" type="number" step="0.5" min="2" max="20" value="4.2" style="width:100px"/></div>`,
+       <div class="pm-row" style="margin-top:8px"><label>Font Size (mm)</label><input name="sz" type="number" step="0.1" min="2" max="20" value="4.2" style="width:100px"/></div>`,
       (frm) => {
         addDrawingEntity({
           type: "Note",
@@ -6620,6 +6644,10 @@ sheet2d.addEventListener("pointermove", (e) => {
       ent.y1 = o.y1 + dy;
       ent.x2 = o.x2 + dx;
       ent.y2 = o.y2 + dy;
+    } else if (ent.p1 && ent.p2) {
+      for (const key of ["p1", "p2", "p3"]) {
+        if (o[key]) ent[key] = [o[key][0] + dx, o[key][1] + dy];
+      }
     } else if ("ox" in ent) {
       ent.ox = o.ox + dx;
       ent.oy = o.oy + dy;
@@ -7666,17 +7694,15 @@ function act(n) {
     if (n === "BOM Table") {
       const drw = ensureDrawing();
       const fmt = SHEET_FORMATS[drw.format] || SHEET_FORMATS["A3 (ISO)"];
-      const rows = doc.items.length
-        ? doc.items.map((it, i) => [
-            String(i + 1),
-            `SW2014-0${i + 1}`,
-            it.name,
-            "1",
-          ])
-        : [
-            ["1", "SW2014-01", doc.name, "1"],
-            ["2", "SW2014-02", "Fastener M8", "4"],
-          ];
+      const components = doc.items.filter(it => !line(it) && !isSurface(it));
+      if (!components.length)
+        return notice("A bill of materials requires a model. Switch to 2D Drawing from a part or assembly.");
+      const rows = components.map((it, i) => [
+        String(i + 1),
+        it.customProps?.PartNo || (components.length === 1 ? doc.customProps?.PartNo : "") || "",
+        it.name,
+        "1",
+      ]);
       addDrawingEntity({
         type: "BOM Table",
         name: "BOM Table",
@@ -7735,7 +7761,8 @@ function act(n) {
         { icon: "Sheet Format" },
       );
     }
-    if (n === "Export PNG" || n === "Print") {
+    if (n === "Print") return printSheet();
+    if (n === "Export PNG") {
       exportDrawingPng(doc, (blob) => download(blob, "png"));
       notice("Exported 2D engineering drawing sheet as PNG");
       return;
@@ -7756,7 +7783,8 @@ function act(n) {
       drwCam.h = nh;
       return renderSheet2d();
     }
-    if (n === "Delete" && drwSel >= 0) {
+    if (n === "Delete") {
+      if (!ensureDrawing().entities[drwSel]) return notice("Select a drawing entity to delete.");
       change(() => {
         deleteSheetEntity(ensureDrawing().entities, drwSel);
         drwSel = -1;
@@ -9024,6 +9052,7 @@ document.addEventListener("click", (e) => {
   // Motion Study bottom tabs
   const mtab = e.target.closest("[data-mtab]");
   if (mtab) {
+    closePopups();
     document
       .querySelectorAll(".mtab")
       .forEach((b) => b.classList.remove("active"));
