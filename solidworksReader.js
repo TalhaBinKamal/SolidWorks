@@ -175,8 +175,130 @@ function splitDisplay(data) {
   return markers;
 }
 
-function decode(data) {
-  const mesh = decodeTessDataStream(data);
+// DisplayLists stores *two* descriptor-prefixed float arrays per face.
+// The decoder expects positions immediately followed by normals. Feeding it
+// the second descriptor as floats drops valid faces, opening the section.
+function readFaces(data) {
+  const view = new DataView(data.buffer, data.byteOffset, data.length);
+  const word = (i) => view.getUint32(i, true);
+  const faces = [],
+    ends = [];
+  let vertices = 0,
+    indices = 0;
+  for (let i = 0; i + 36 <= data.length; i++) {
+    if (
+      data[i] !== 4 ||
+      word(i) !== 4 ||
+      word(i + 4) !== 8 ||
+      word(i + 8) !== 2
+    )
+      continue;
+    const count = word(i + 12);
+    const descriptor = i + 16 + count * 4;
+    if (
+      !count ||
+      count > 20000 ||
+      descriptor + 16 > data.length ||
+      word(descriptor) !== 12 ||
+      word(descriptor + 4) !== 100 ||
+      word(descriptor + 8) !== 2
+    )
+      continue;
+    const n = word(descriptor + 12);
+    const normals = descriptor + 16 + n * 12;
+    const end = normals + 16 + n * 12;
+    if (
+      end > data.length ||
+      word(normals) !== 12 ||
+      word(normals + 4) !== 100 ||
+      word(normals + 8) !== 2 ||
+      word(normals + 12) !== n
+    )
+      continue;
+    const compact = data.slice(i, end - 16);
+    compact.set(data.subarray(normals + 16, end), normals - i);
+    const face = decodeTessDataStream(compact);
+    if (face.indices.length) {
+      faces.push(face);
+      vertices += face.positions.length;
+      indices += face.indices.length;
+      ends.push(indices / 3);
+    }
+    i = end - 1;
+  }
+  if (!faces.length) return decodeTessDataStream(data);
+  const mesh = {
+    positions: new Float32Array(vertices),
+    normals: new Float32Array(vertices),
+    indices: new Uint32Array(indices),
+    faceEnds: ends,
+  };
+  let v = 0,
+    k = 0;
+  for (const face of faces) {
+    mesh.positions.set(face.positions, v);
+    mesh.normals.set(face.normals, v);
+    for (const index of face.indices) mesh.indices[k++] = index + v / 3;
+    v += face.positions.length;
+  }
+  return mesh;
+}
+
+// The saved appearance contains Windows COLORREF bytes followed by
+// two MFC strings and six optical coefficients. An occurrence override
+// precedes the part's default appearance. Neither defines its density.
+function appearances(data) {
+  const styles = [];
+  const view = new DataView(data.buffer, data.byteOffset, data.length);
+  for (let i = 0; i + 28 < data.length; i++) {
+    if (
+      data[i] !== 255 ||
+      view.getUint32(i, true) !== 0xffffffff ||
+      data[i + 4] !== 52 ||
+      data[i + 5] !== 128 ||
+      data[i + 9] !== 0
+    )
+      continue;
+    let pos = i + 18;
+    const strings = [];
+    for (let k = 0; k < 2; k++) {
+      if (
+        pos + 4 > data.length ||
+        data[pos] !== 255 ||
+        data[pos + 1] !== 254 ||
+        data[pos + 2] !== 255
+      )
+        break;
+      const end = pos + 4 + data[pos + 3] * 2;
+      if (end > data.length) break;
+      strings.push(wide.decode(data.subarray(pos + 4, end)));
+      pos = end;
+    }
+    if (strings.length !== 2 || pos + 48 > data.length) continue;
+    const props = Array.from({ length: 6 }, (_, k) =>
+      view.getFloat64(pos + k * 8, true),
+    );
+    if (!props.every((v) => v >= 0 && v <= 1)) continue;
+    const color =
+      "#" +
+      Array.from(data.subarray(i + 6, i + 9), (v) =>
+        v.toString(16).padStart(2, "0"),
+      ).join("");
+    styles.push({
+      color,
+      finish: strings[1],
+      specular: props[2],
+      shininess: props[3],
+      transparency: props[4],
+    });
+    i = pos + 47;
+  }
+  return styles;
+}
+
+function decode(data, style = appearances(data)[0]) {
+  const mesh = readFaces(data);
+  mesh.appearance = style;
   if (!mesh.indices.length) return null;
   const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
   const p = mesh.positions;
@@ -190,6 +312,7 @@ function decode(data) {
 
 function displayMeshes(chunks, assembly) {
   const named = new Map(),
+    overrides = new Map(),
     other = [];
   for (const { name, data } of chunks) {
     if (
@@ -201,9 +324,14 @@ function displayMeshes(chunks, assembly) {
     const markers = assembly ? splitDisplay(data) : [];
     if (markers.length) {
       markers.forEach(({ label, offset }, i) => {
-        const mesh = decode(
-          data.subarray(offset, markers[i + 1]?.offset ?? data.length),
+        const record = data.subarray(
+          offset,
+          markers[i + 1]?.offset ?? data.length,
         );
+        const styles = appearances(record);
+        const mesh = decode(record, styles.at(-1) ?? null);
+        const style = styles[0];
+        if (style) overrides.set(label.toLowerCase(), style);
         if (mesh) named.set(label.toLowerCase(), mesh);
       });
     } else {
@@ -211,7 +339,7 @@ function displayMeshes(chunks, assembly) {
       if (mesh) other.push(mesh);
     }
   }
-  return { named, other };
+  return { named, other, overrides };
 }
 
 function matchesBox(mesh, model) {
@@ -315,17 +443,23 @@ export function readSolidWorks(files) {
   const name = stem(root.name);
   const chunks = chunksOf(root.bytes);
   const tree = assembly && instanceTree(chunks);
-  const { named, other } = displayMeshes(chunks, assembly);
+  const { named, other, overrides } = displayMeshes(chunks, assembly);
   const items = [],
     warnings = [];
   let triangles = 0;
-  function add(mesh, label, matrix, hidden = false) {
+  function add(mesh, label, matrix, hidden = false, style = mesh.appearance) {
     triangles += mesh.indices.length / 3;
     if (triangles > 3000000 || items.length >= 5000)
       throw Error(
         "This model is too large to display. Open smaller subassemblies or save at lower image quality.",
       );
-    items.push({ name: label, mesh, sourceMatrix: matrix?.toArray(), hidden });
+    items.push({
+      name: label,
+      mesh,
+      style,
+      sourceMatrix: matrix?.toArray(),
+      hidden,
+    });
   }
   if (!tree) {
     const meshes = [...named.values(), ...other];
@@ -387,7 +521,7 @@ export function readSolidWorks(files) {
         missing.push(ref.filename);
         continue;
       }
-      add(mesh, ref.label, ref.matrix, ref.hidden);
+      add(mesh, ref.label, ref.matrix, ref.hidden, overrides.get(ref.path));
     }
     if (tree.stale)
       warnings.push("The saved configuration needs a rebuild in SOLIDWORKS.");

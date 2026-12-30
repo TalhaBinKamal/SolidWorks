@@ -985,7 +985,7 @@ export function massProperties(meshes, materialName) {
   const volumeCm3 = totalVol / 1000;
   const massGrams = volumeCm3 * mat.density;
   return {
-    material: mat.name,
+    material: materialName === "Unspecified" ? "Unspecified · estimated using " + mat.name : mat.name,
     density: mat.density,
     volumeMm3: totalVol,
     surfaceAreaMm2: totalArea,

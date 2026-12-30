@@ -85,10 +85,24 @@ export function sliceMesh(mesh, frame) {
     const t = a.z / (a.z - b.z),
       x = a.x + t * (b.x - a.x),
       y = a.y + t * (b.y - a.y);
-    const id = Math.round(x * 1e5) + ":" + Math.round(y * 1e5);
-    if (!nodes.has(id))
-      nodes.set(id, { pt: new T.Vector2(x, y), links: new Map() });
-    return nodes.get(id);
+    // Adjacent strips may round to opposite sides of a grid boundary.
+    const eps = 1e-5,
+      ix = Math.floor(x / eps),
+      iy = Math.floor(y / eps);
+    for (let u = -1; u <= 1; u++) {
+      for (let v = -1; v <= 1; v++) {
+        const match = nodes.get((ix + u) + ":" + (iy + v));
+        if (
+          match &&
+          Math.abs(match.pt.x - x) <= eps &&
+          Math.abs(match.pt.y - y) <= eps
+        )
+          return match;
+      }
+    }
+    const result = { pt: new T.Vector2(x, y), links: new Map() };
+    nodes.set(ix + ":" + iy, result);
+    return result;
   };
   const count = g.index?.count ?? p.count;
   const at = (i) => coords[g.index ? g.index.getX(i) : i];
@@ -198,6 +212,7 @@ export function createSectionLayer(scene, model) {
   const layers = new T.Group();
   scene.add(layers);
   let frames = [],
+    openContours = false,
     state = newSection();
   function excluded(obj) {
     return state.excluded.includes(obj.userData.id);
@@ -216,6 +231,7 @@ export function createSectionLayer(scene, model) {
   }
   function update(next, editing = -1, showPlane = true) {
     state = next;
+    openContours = false;
     dispose(layers);
     const box = new T.Box3().setFromObject(model),
       center = box.getCenter(new V());
@@ -240,6 +256,13 @@ export function createSectionLayer(scene, model) {
       frames.forEach(({ frame }, i) => {
         const cut = sliceMesh(obj, frame);
         if (!cut.outlines.length) return;
+        if (
+          state.caps &&
+          !obj.geometry.userData.surface &&
+          cut.loops.reduce((n, ring) => n + ring.loop.length, 0) <
+            cut.outlines.length / 6
+        )
+          openContours = true;
         const clippingPlanes = clips
           .filter((_, j) => i !== j)
           .map((p) => (zonal ? p.clone().negate() : p));
@@ -325,5 +348,13 @@ export function createSectionLayer(scene, model) {
           ),
       );
   }
-  return { update, visibleAt, capBefore, planesFor };
+  return {
+    update,
+    visibleAt,
+    capBefore,
+    planesFor,
+    get openContours() {
+      return openContours;
+    },
+  };
 }

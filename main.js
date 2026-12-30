@@ -486,6 +486,8 @@ function render() {
   $("#viewname").textContent = tool
     ? `${plane} Plane  |  ${snap ? "5 mm Snap" : "Free"}`
     : `*${view}${sectionState.active ? " (Section)" : ""}${exploded ? " (Exploded)" : ""}`;
+  if (sectionLayer.openContours)
+    $("#viewname").textContent += " · Open contours left unfilled";
 }
 
 function renderTriad() {
@@ -1013,17 +1015,18 @@ function rebuild() {
         mat = createZebraMaterial();
       } else {
         const baseColor = isHLR || isHLV ? "#f8fafd" : f.color || docMat.color;
+        const finish = !isHLR && !isHLV && f.sourceAppearance;
         mat = new T.MeshPhongMaterial({
           color: isSel ? "#5ca8f8" : baseColor,
           specular:
-            isHLR || isHLV ? 0x000000 : realView ? docMat.specular : 0x333a44,
-          shininess: isHLR || isHLV ? 0 : realView ? docMat.shininess : 22,
+            finish ? new T.Color().setScalar(finish.specular * 0.18) : isHLR || isHLV ? 0x000000 : realView ? docMat.specular : 0x333a44,
+          shininess: finish ? Math.max(1, finish.shininess * 128) : isHLR || isHLV ? 0 : realView ? docMat.shininess : 22,
           side: T.DoubleSide,
           // Keep a pickable mesh while drawing only CAD edges in wireframe.
           colorWrite: !isWire,
           depthWrite: !isWire,
           transparent: !!(f.transparent || isHLV),
-          opacity: isHLV ? 0.55 : f.transparent ? 0.48 : 1,
+          opacity: isHLV ? 0.55 : f.transparent ? 1 - (finish?.transparency || 0.52) : 1,
           polygonOffset: true,
           polygonOffsetFactor: 1,
           polygonOffsetUnits: 1,
@@ -2283,7 +2286,7 @@ function openTaskPane(id) {
         if (item()) item().color = m.color;
         else {
           doc.material = m.name;
-          doc.items.forEach((o) => delete o.color);
+          doc.items.forEach((o) => { if (!o.sourceAppearance) delete o.color; });
         }
       });
       notice(`Applied appearance: ${m.name}`);
@@ -8161,12 +8164,12 @@ function act(n) {
           (m) =>
             `<option value="${escape(m.name)}" ${doc.material === m.name ? "selected" : ""}>${escape(m.category)} — ${escape(m.name)} (${m.density} g/cm³)</option>`,
         ).join("")}</select></div>
-        <p class="pm-info">Applying a material updates the RealView surface appearance and physical density used by Evaluate → Mass Properties and Drawing title blocks.</p>`,
+        <p class="pm-info">Assign a material for mass calculations. Imported appearance colors are preserved.</p>`,
         (frm) => {
           const chosen = frm.elements.mat.value;
           change(() => {
             doc.material = chosen;
-            doc.items.forEach((o) => delete o.color);
+            doc.items.forEach((o) => { if (!o.sourceAppearance) delete o.color; });
           });
           notice(`Material assigned: ${chosen}`);
         },

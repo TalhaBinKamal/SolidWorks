@@ -160,6 +160,16 @@ try {
     planes: [newPlane(), newPlane(2)],
   };
   const hit = { object: cube, point: new T.Vector3(-1, 0, 1) };
+  // Independently tessellated faces can disagree by a few millionths
+  // of a millimeter. Close those seams, but report a real gap.
+  const positions = cube.geometry.attributes.position;
+  for (const shift of [0.000007, 0.5, 0]) {
+    for (let i = 0; i < 4; i++) positions.setX(i, 5 + shift);
+    layer.update({ ...view, planes: [newPlane()] });
+    assert.equal(layer.openContours, shift === 0.5);
+    if (shift < 0.5)
+      assert.ok(Math.abs(sectionArea(cube, newPlane()) - 200) < 0.001);
+  }
   layer.update(view);
   assert.equal(layer.visibleAt(hit), false);
   layer.update({ ...view, zonal: true });

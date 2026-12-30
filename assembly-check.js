@@ -49,6 +49,47 @@ const xml = Buffer.from(
 );
 const part = Buffer.concat([header, chunk(displayName, square)]);
 const references = Buffer.concat([header, chunk(treeName, xml)]);
+// Explicit array descriptors and a local color override on reused geometry.
+const descriptor = Buffer.from(new Uint32Array([12, 100, 2, 4]).buffer);
+const face = Buffer.concat([
+  square.subarray(8, 28),
+  descriptor,
+  square.subarray(44, 92),
+  descriptor,
+  square.subarray(92),
+]);
+function finish(r, g, b) {
+  const record = Buffer.alloc(18);
+  record.set([255, 255, 255, 255, 52, 128, r, g, b, 0]);
+  return Buffer.concat([
+    record,
+    Buffer.from([255, 254, 255, 0, 255, 254, 255, 0]),
+    Buffer.from(new Float64Array([0.2, 0.8, 0.5, 0.3, 0, 0]).buffer),
+  ]);
+}
+const colored = Buffer.concat([
+  references,
+  chunk(
+    displayName,
+    Buffer.concat([
+      display.subarray(0, display.length - square.length),
+      finish(255, 0, 0),
+      finish(0, 80, 255),
+      face,
+      face,
+    ]),
+  ),
+]);
+const restored = solidWorksDocument(
+  readSolidWorks([{ name: "Rig.SLDASM", bytes: new Uint8Array(colored) }]),
+).doc;
+assert.equal(restored.material, "Unspecified");
+assert.deepEqual(
+  restored.items.map((i) => i.color),
+  ["#ff0000", "#0050ff"],
+);
+assert.deepEqual(restored.items[0].faceEnds, [2, 4]);
+assert.deepEqual(Array.from(restored.items[0].normals).slice(0, 3), [0, 0, 1]);
 const embedded = Buffer.concat([references, chunk(displayName, display)]);
 const archive = Buffer.from(
   zipSync({

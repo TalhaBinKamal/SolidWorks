@@ -42,7 +42,7 @@ function runReader(files) {
 export function solidWorksDocument({ name, assembly, items, warnings }) {
   const cache = new Map();
   const format = assembly ? "SLDASM" : "SLDPRT";
-  const features = items.map(({ name, mesh, sourceMatrix, hidden }) => {
+  const features = items.map(({ name, mesh, style, sourceMatrix, hidden }) => {
     const m = sourceMatrix
       ? new Matrix4().fromArray(sourceMatrix)
       : new Matrix4();
@@ -54,10 +54,16 @@ export function solidWorksDocument({ name, assembly, items, warnings }) {
       const { positions, normals, indices } = mesh;
       const scale = (v, i) => (mirror && i % 3 === 0 ? -v : v);
       const large = positions.length > 3000;
-      const posArr = large ? new Float32Array(positions.length) : new Array(positions.length);
-      for (let i = 0; i < positions.length; i++) posArr[i] = scale(positions[i], i) * 1000;
-      const normArr = large ? new Float32Array(normals.length) : new Array(normals.length);
-      for (let i = 0; i < normals.length; i++) normArr[i] = scale(normals[i], i);
+      const posArr = large
+        ? new Float32Array(positions.length)
+        : new Array(positions.length);
+      for (let i = 0; i < positions.length; i++)
+        posArr[i] = scale(positions[i], i) * 1000;
+      const normArr = large
+        ? new Float32Array(normals.length)
+        : new Array(normals.length);
+      for (let i = 0; i < normals.length; i++)
+        normArr[i] = scale(normals[i], i);
       const idxArr = large ? new Uint32Array(indices) : Array.from(indices);
       if (mirror) {
         for (let i = 0; i < idxArr.length; i += 3) {
@@ -76,6 +82,12 @@ export function solidWorksDocument({ name, assembly, items, warnings }) {
       name,
       format,
       ...key[mirror],
+      faceEnds: mesh.faceEnds,
+      ...(style && {
+        color: style.color,
+        sourceAppearance: style,
+        transparent: style.transparency > 0,
+      }),
       x,
       y,
       z,
@@ -100,6 +112,7 @@ export function solidWorksDocument({ name, assembly, items, warnings }) {
       docType: assembly ? "Assembly" : "Part",
       name,
       items: features,
+      material: "Unspecified",
       customProps: {
         Description: "Imported SOLIDWORKS display geometry",
         PartNo: name,
@@ -109,7 +122,7 @@ export function solidWorksDocument({ name, assembly, items, warnings }) {
     warning: [
       summary,
       ...warnings,
-      "This preview uses saved display triangles. Measurements are approximate. Native features and mates are unavailable. Verify the model before use.",
+      "Physical material is unspecified. Assign a material before relying on mass estimates. This preview uses saved display triangles. Measurements are approximate. Native features and mates are unavailable. Verify the model before use.",
     ].join(" "),
   };
 }

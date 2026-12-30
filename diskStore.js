@@ -86,7 +86,7 @@ function toInt32(arr) {
 }
 
 // Fast content fingerprint for deduplicating repeated parts in large assemblies
-function hashMesh(pos, norm, idx) {
+function hashMesh(pos, norm, idx, faceEnds) {
   let h1 = 2166136261 >>> 0;
   let h2 = 374761393 >>> 0;
   const mix = (v) => {
@@ -108,6 +108,7 @@ function hashMesh(pos, norm, idx) {
     mix(norm[Math.floor(norm.length / 2)]);
     mix(norm[norm.length - 1]);
   }
+  if (faceEnds?.length) for (const end of faceEnds) mix(end);
   return (
     "m_" +
     pos.length +
@@ -184,7 +185,7 @@ export function internMeshFromItem(item) {
   const normals = toFloat32(item.normals);
   const indices = toUint32(item.indices);
   const faceEnds = toInt32(item.faceEnds);
-  const id = hashMesh(positions, normals, indices);
+  const id = hashMesh(positions, normals, indices, faceEnds);
 
   let rec = ramMeshes.get(id);
   if (!rec) {
