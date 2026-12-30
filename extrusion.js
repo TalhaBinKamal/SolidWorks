@@ -33,7 +33,7 @@ export function throughDepth(mesh, frame, reverse, offset) {
   return far > 0 ? far + Math.max(0.01, far * 0.0001) : 0;
 }
 
-export function createHandle(svg, camera, field, reverseBox) {
+export function createHandle(svg, camera, field, reverseBox, unit={factor:1,len:"mm"}) {
   let base, axis, length, locked, drag;
   const project = (p) => {
     const v = p.clone().project(camera);
@@ -58,7 +58,7 @@ export function createHandle(svg, camera, field, reverseBox) {
       ? typeof locked === "string"
         ? locked
         : "Through All"
-      : Number(field.value).toFixed(2) + " mm";
+      : Number(field.value).toFixed(unit.factor<1?4:2) + " "+unit.len;
     const lx = T.MathUtils.clamp(tip.x + dir.x * 55, 46, svg.clientWidth - 48);
     const ly = T.MathUtils.clamp(tip.y + dir.y * 32, 18, svg.clientHeight - 16);
     svg.innerHTML = `<g transform="translate(${start.x} ${start.y}) rotate(${angle})"><title>Drag for depth or click to reverse</title>
@@ -76,7 +76,7 @@ export function createHandle(svg, camera, field, reverseBox) {
       step = project(base.clone().add(axis)).sub(start);
     drag = {
       start: new T.Vector2(e.clientX, e.clientY),
-      depth: +field.value,
+      depth: +field.value/unit.factor,
       step,
       moved: false,
     };
@@ -88,7 +88,7 @@ export function createHandle(svg, camera, field, reverseBox) {
     if (!drag.moved && delta.length() < 3) return;
     drag.moved = true;
     const d = drag.depth + delta.dot(drag.step) / drag.step.lengthSq();
-    field.value = Math.min(
+    field.value = unit.factor * Math.min(
       100000,
       Math.max(
         0.1,

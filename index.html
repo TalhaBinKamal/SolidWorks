@@ -122,11 +122,11 @@
     <div id="drop-overlay" hidden>
       <div class="drop-box">
         <strong>Drop CAD or Drawing File to Open</strong>
-        <span>SOLIDWORKS (.SLDPRT, .SLDASM, .SLDDRW) · STEP · IGES · BREP · Parasolid (.X_T) · ACIS (.SAT) · STL · 3MF · AMF · VRML · OBJ · PLY · glTF/GLB · COLLADA · USDZ · FBX · DXF · SVG</span>
+        <span>SOLIDWORKS (.SLDPRT, .SLDASM with parts, or assembly ZIP) · .scadweb · STEP · IGES · BREP · Parasolid (.X_T) · ACIS (.SAT) · STL · 3MF · AMF · VRML · OBJ · PLY · glTF/GLB · COLLADA · USDZ · FBX · DXF · SVG</span>
       </div>
     </div>
     <dialog id="modal"><form id="modal-form"></form></dialog>
-    <input hidden type="file" id="file" />
+    <input hidden type="file" id="file" multiple />
     <script type="module" src="/main.js"></script>
   </body>
 </html>

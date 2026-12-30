@@ -28,10 +28,52 @@ const requirePick = (condition, message) => {
 };
 const V = T.Vector3;
 
-function primitivePanel(cmd, items) {
+function primitivePanel(cmd, items, edit) {
   const fields = {};
   for (const [key, value] of Object.entries(dimensions[cmd]))
-    fields[key] = len(key[0].toUpperCase() + key.slice(1), value, 0.1);
+    fields[key] = len(
+      key[0].toUpperCase() + key.slice(1),
+      edit?.[key] ?? value,
+      0.001,
+    );
+  if (edit) {
+    const extra = {};
+    for (const k of ["fillet", "chamfer", "radiusTop", "radiusBottom"])
+      if (edit[k] != null) extra[k] = len(k, edit[k], 0);
+    return {
+      groups: [
+        {
+          title: "Parameters",
+          fields: {
+            name: { label: "Name", value: edit.name },
+            ...fields,
+            ...extra,
+          },
+        },
+      ],
+      info: edit.instance
+        ? "Editing this pattern instance makes it independent of its seed."
+        : "Preview the body including its later cuts and edge features.",
+      plan(values) {
+        requirePick(values.name.trim(), "Enter a feature name.");
+        const part = { ...edit, ...values };
+        if (edit.placement) {
+          const d = part.depth / 2 || part.height / 2 || part.radius;
+          const prev = edit.depth / 2 || edit.height / 2 || edit.radius;
+          const frame = new T.Matrix4().fromArray(edit.support.matrix);
+          frame.multiply(
+            new T.Matrix4().makeTranslation(
+              0,
+              cmd === "Cylinder" ? d - prev : 0,
+              cmd === "Cylinder" ? 0 : d - prev,
+            ),
+          );
+          part.support = { matrix: frame.toArray() };
+        }
+        return { replace: true, items: [part] };
+      },
+    };
+  }
   let location;
   let i = items.length + 1;
   while (items.some((x) => x.name === cmd + i)) i++;
@@ -64,6 +106,7 @@ function primitivePanel(cmd, items) {
         if (cmd === "Cylinder")
           frame.multiply(new T.Matrix4().makeRotationX(Math.PI / 2));
         part.support = { matrix: frame.toArray() };
+        part.placement = true;
       }
       return { items: [part], copies: true, summary: part.name };
     },
@@ -191,8 +234,9 @@ function alignMate(part, target, v, pair, bounds) {
   return moved;
 }
 
-export function bodyPanel(cmd, items, seed, bounds) {
-  if (Object.hasOwn(dimensions, cmd)) return primitivePanel(cmd, items);
+export function bodyPanel(cmd, items, seed, bounds, edit = false) {
+  if (Object.hasOwn(dimensions, cmd))
+    return primitivePanel(cmd, items, edit ? seed : null);
   const bodies = items.filter(
     (f) =>
       !f.hidden &&

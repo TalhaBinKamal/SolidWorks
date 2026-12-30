@@ -330,6 +330,14 @@ export function patternPanel(cmd, f, size, datums = []) {
     mirror = cmd === "Mirror";
   const groups = [];
   const ops = f.ops || [];
+  // A Hole Wizard feature may contain a bore, a head and multiple locations.
+  // Transform all of its tools together at each pattern position.
+  const seeds = [];
+  for (let i = 0; i < ops.length;) {
+    const count = ops[i].holeSpec?.count || 1;
+    seeds.push(ops.slice(i, i + count));
+    i += count;
+  }
   let mirrorFace, pickedAxis;
   const directions = [];
   const direction = (key, index) => {
@@ -343,7 +351,7 @@ export function patternPanel(cmd, f, size, datums = []) {
       fields: {
         seed: select("Seed", [
           "Entire body",
-          ...ops.map((op, i) => op.item.name || "Feature " + (i + 1)),
+          ...seeds.map(([op], i) => op.item.name || "Feature " + (i + 1)),
         ]),
       },
     });
@@ -459,79 +467,81 @@ export function patternPanel(cmd, f, size, datums = []) {
                 ) < 0.9999999)),
           "Use different axes and nonzero spacing.",
         );
-      const seed = v.seed ? ops[v.seed - 1].item : f;
+      const targets = v.seed ? seeds[v.seed - 1] : [{ item: f }];
       const copies = [];
       for (let j = 0; j < rows; j++)
         for (let i = 0; i < n; i++) {
           if (!i && !j) continue;
-          const c = structuredClone(seed);
-          if (mirror) {
-            requireValid(
-              c.flip == null || c.flip === v.plane,
-              "Choose the existing mirror plane or the original body.",
-            );
-            if (v.plane === 3) {
-              requireValid(mirrorFace, "Pick a flat mirror face.");
-              // Reflection through a picked plane is a proper rotation and
-              // translation followed by the built-in reflection across X=0.
-              const normal = new V().fromArray(mirrorFace, 8);
-              const center = new V().fromArray(mirrorFace, 12);
-              const reflect = (p) =>
-                p.reflect(normal).multiply(new V(-1, 1, 1));
-              const basis = new T.Matrix4().makeBasis(
-                ...[0, 1, 2].map((k) => reflect(new V().setComponent(k, 1))),
+          for (const { item: seed } of targets) {
+            const c = structuredClone(seed);
+            if (mirror) {
+              requireValid(
+                c.flip == null || c.flip === v.plane,
+                "Choose the existing mirror plane or the original body.",
               );
-              const q = new T.Quaternion().setFromRotationMatrix(basis);
-              const axis = new V(q.x, q.y, q.z);
-              if (axis.lengthSq() > 1e-14)
-                rotate(
-                  c,
-                  axis.normalize(),
-                  2 * Math.acos(T.MathUtils.clamp(q.w, -1, 1)),
-                  new V(),
+              if (v.plane === 3) {
+                requireValid(mirrorFace, "Pick a flat mirror face.");
+                // Reflection through a picked plane is a proper rotation and
+                // translation followed by the built-in reflection across X=0.
+                const normal = new V().fromArray(mirrorFace, 8);
+                const center = new V().fromArray(mirrorFace, 12);
+                const reflect = (p) =>
+                  p.reflect(normal).multiply(new V(-1, 1, 1));
+                const basis = new T.Matrix4().makeBasis(
+                  ...[0, 1, 2].map((k) => reflect(new V().setComponent(k, 1))),
                 );
-              const d = normal.multiplyScalar(2 * normal.dot(center));
-              [-d.x, d.y, d.z].forEach((value, k) => translate(c, k, value));
-              c.flip = 0;
-            } else c.flip = c.flip == null ? v.plane : null;
-          } else if (linear) {
-            const offset = direction("axis", v.axis)
-              .clone()
-              .multiplyScalar(i * v.spacing * (v.flip1 ? -1 : 1));
-            if (j)
-              offset.addScaledVector(
-                direction("axis2", v.axis2),
-                j * v.pitch * (v.flip2 ? -1 : 1),
+                const q = new T.Quaternion().setFromRotationMatrix(basis);
+                const axis = new V(q.x, q.y, q.z);
+                if (axis.lengthSq() > 1e-14)
+                  rotate(
+                    c,
+                    axis.normalize(),
+                    2 * Math.acos(T.MathUtils.clamp(q.w, -1, 1)),
+                    new V(),
+                  );
+                const d = normal.multiplyScalar(2 * normal.dot(center));
+                [-d.x, d.y, d.z].forEach((value, k) => translate(c, k, value));
+                c.flip = 0;
+              } else c.flip = c.flip == null ? v.plane : null;
+            } else if (linear) {
+              const offset = direction("axis", v.axis)
+                .clone()
+                .multiplyScalar(i * v.spacing * (v.flip1 ? -1 : 1));
+              if (j)
+                offset.addScaledVector(
+                  direction("axis2", v.axis2),
+                  j * v.pitch * (v.flip2 ? -1 : 1),
+                );
+              offset.toArray().forEach((d, k) => {
+                if (d) translate(c, k, d);
+              });
+            } else {
+              const theta =
+                ((degree(v.angle) * i) / (v.angle === 360 ? n : n - 1)) *
+                (v.reverse ? -1 : 1);
+              const ref = datums[v.datum - 1];
+              requireValid(
+                ref?.direction || v.axis !== 3 || pickedAxis,
+                "Pick a pattern axis on the model.",
               );
-            offset.toArray().forEach((d, k) => {
-              if (d) translate(c, k, d);
-            });
-          } else {
-            const theta =
-              ((degree(v.angle) * i) / (v.angle === 360 ? n : n - 1)) *
-              (v.reverse ? -1 : 1);
-            const ref = datums[v.datum - 1];
-            requireValid(
-              ref?.direction || v.axis !== 3 || pickedAxis,
-              "Pick a pattern axis on the model.",
-            );
-            rotate(
-              c,
-              ref?.direction
-                ? new V(...ref.direction).normalize()
-                : v.axis === 3
-                  ? pickedAxis
-                  : [1, 2, 0][v.axis],
-              theta,
-              ref ? new V(...ref.center) : new V(v.cx, v.cy, v.cz),
-            );
+              rotate(
+                c,
+                ref?.direction
+                  ? new V(...ref.direction).normalize()
+                  : v.axis === 3
+                    ? pickedAxis
+                    : [1, 2, 0][v.axis],
+                theta,
+                ref ? new V(...ref.center) : new V(v.cx, v.cy, v.cz),
+              );
+            }
+            c.name =
+              (seed.name || "Feature") +
+              "-" +
+              (mirror ? "Mirror" : linear ? "LP" : "CP") +
+              (copies.length + 1);
+            copies.push(c);
           }
-          c.name =
-            (seed.name || "Feature") +
-            "-" +
-            (mirror ? "Mirror" : linear ? "LP" : "CP") +
-            (copies.length + 1);
-          copies.push(c);
         }
       if (v.seed) {
         requireValid(
@@ -545,7 +555,10 @@ export function patternPanel(cmd, f, size, datums = []) {
               ...f,
               ops: [
                 ...ops,
-                ...copies.map((item) => ({ ...ops[v.seed - 1], item })),
+                ...copies.map((item, i) => ({
+                  cut: targets[i % targets.length].cut,
+                  item,
+                })),
               ],
             },
           ],

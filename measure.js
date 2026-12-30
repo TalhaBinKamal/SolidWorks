@@ -1,3 +1,4 @@
+import { csvReport } from "./evaluate";
 import { sensorTemplate } from "./measureSensors";
 import * as T from "three";
 import {
@@ -161,7 +162,7 @@ export function openMeasure(ctx) {
     ${choice("dual", "Dual units", [["none", "Off"], ...unitChoices])}</section>
   <section class="ms-settings" data-panel="relative" hidden><b>XYZ Relative To</b>${choice("relative", "Coordinates", frames)}</section>
   <section class="ms-settings" data-panel="project" hidden><b>Project On</b>${choice("project", "Projection", projections)}</section>
-  <section class="ms-settings" data-panel="history" hidden><b>Measurement History</b><div id="ms-log"></div><button id="ms-reset-log">Clear History</button></section>
+  <section class="ms-settings" data-panel="history" hidden><b>Measurement History</b><div id="ms-log"></div><button id="ms-reset-log">Clear History</button> <button id="ms-save-log">Save CSV</button></section>
   <button id="ms-reference" title="Pick a new reference face" hidden></button>
   <div class="ms-filter"><label for="ms-filter">Selections</label><select id="ms-filter" aria-label="Selection filter">${options(filters)}${referenceOptions}</select></div>
   <div id="ms-list"></div>
@@ -234,6 +235,7 @@ export function openMeasure(ctx) {
               `<details><summary>${escape(h.summary)}</summary><pre>${escape(h.text)}</pre></details>`,
           )
           .join("") || "No measurements yet.";
+    $("#ms-save-log").disabled = !history.length && !items.length;
     $("#ms-reset-log").disabled = !history.length;
     const needFace =
       (prefs.relative === "face" || prefs.project === "face") && !pinnedFace;
@@ -462,6 +464,14 @@ export function openMeasure(ctx) {
       button.textContent = "Ctrl+C";
     }
     setTimeout(() => (button.textContent = "Copy"), 1400);
+  };
+  $("#ms-save-log").onclick=()=>{
+    record();
+    ctx.download(csvReport([["Selections","Property","Measurement"],...history.flatMap(({text})=>{
+      const [entities,...rows]=text.split("\n");
+      return rows.map(row=>[entities,...row.split(" = ")]);
+    })]),"csv");
+    controls();
   };
   $("#ms-reset-log").onclick = () => {
     history.length = 0;

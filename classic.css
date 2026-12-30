@@ -2278,3 +2278,89 @@ dialog#modal.wide-modal {
   font-size: 11px;
 }
 .blend-actions button:hover:enabled { border-color: #2381c7; background: #def0ff; }
+
+.report-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: end;
+  margin: 0 0 10px;
+}
+.report-controls label {
+  display: grid;
+  gap: 4px;
+  color: #1a3e68;
+  font-size: 12px;
+}
+.report-controls label:first-child {
+  flex: 1;
+  min-width: 135px;
+}
+.report-controls select {
+  width: 100%;
+  min-width: 54px;
+  height: 24px;
+  border: 1px solid #8d9cb2;
+  background: white;
+}
+#report-values td {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+#report-csv,
+#report-copy,
+#ms-save-log {
+  background: linear-gradient(white, #e2e6eb);
+  border: 1px solid #8b96a2;
+  padding: 3px 12px;
+  border-radius: 3px;
+}
+.pm-group,
+.pm-info,
+.work-status {
+  flex-shrink: 0;
+}
+#prop-form .pm-row {
+  gap: 4px;
+}
+#prop-form .pm-row input[type="number"] {
+  width: 97px;
+}
+#prop-form .pm-row label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pm-formula,
+.pm-expression button {
+  border: 1px solid #8fa3bd;
+  color: #1a3e68;
+  background: linear-gradient(white, #dce6f3);
+  border-radius: 2px;
+  height: 22px;
+}
+.pm-formula {
+  width: 17px;
+  padding: 0;
+}
+input:disabled + .pm-formula {
+  visibility: hidden;
+}
+.pm-formula:hover,
+.pm-expression button:hover {
+  background: #ffdf94;
+}
+.pm-expression {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
+  align-items: center;
+}
+.pm-expression input {
+  min-width: 0;
+  border: 1px solid #398aca;
+  padding: 3px;
+}
+.pm-expression small {
+  grid-column: 1/-1;
+  color: #23486d;
+}

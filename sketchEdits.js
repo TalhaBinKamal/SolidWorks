@@ -34,6 +34,61 @@ export function replaceEdges(sk, ids, parts) {
   for (const e of parts) sk.entities.push({ ...e, id: nextEntId(sk) });
 }
 
+// Offset straight contours using the intersections of adjacent parallel
+// edges. Reject collapsed mitres instead of generating inverted segments.
+export function offsetChain(points, d, closed = true) {
+  const pts = points.map((p) => new T.Vector2(...p));
+  const side = closed && T.ShapeUtils.area(pts) > 0 ? -1 : 1;
+  const dirs = pts
+    .slice(closed ? 0 : 1)
+    .map((_, i) => pts[(i + 1) % pts.length].clone().sub(pts[i]).normalize());
+  const normals = dirs.map((dir) =>
+    new T.Vector2(-dir.y, dir.x).multiplyScalar(side),
+  );
+  const out = pts.map((p, i) => {
+    const a = normals[i - 1] || (closed ? normals.at(-1) : normals[0]);
+    const b = normals[i] || normals.at(-1);
+    if (1 + a.dot(b) < 1e-6) throw Error("Cannot offset a reversing corner.");
+    return p.clone().addScaledVector(a.clone().add(b), d / (1 + a.dot(b)));
+  });
+  if (
+    dirs.some(
+      (u, i) => out[(i + 1) % out.length].clone().sub(out[i]).dot(u) < 1e-6,
+    )
+  )
+    throw Error("Reduce the offset to keep each edge.");
+  return out.map((p) => p.toArray());
+}
+
+function linkedChains(lines) {
+  const list = lines.map((e) => [
+    [e.x1, e.y1],
+    [e.x2, e.y2],
+  ]);
+  const result = [];
+  while (list.length) {
+    const chain = list.shift();
+    const grow = () => {
+      while (true) {
+        const index = list.findIndex((line) =>
+          line.some((p) => distance(p, chain.at(-1)) < 1e-6),
+        );
+        if (index < 0) return;
+        const [a, b] = list.splice(index, 1)[0];
+        chain.push(distance(chain.at(-1), a) < 1e-6 ? b : a);
+      }
+    };
+    grow();
+    chain.reverse();
+    grow();
+    chain.reverse();
+    const closed = distance(chain[0], chain.at(-1)) < 1e-6;
+    if (closed) chain.pop();
+    result.push({ chain, closed });
+  }
+  return result;
+}
+
 function outlines(v) {
   if (!v.text.trim() || v.text.length > 80)
     throw Error("Enter 1 to 80 characters.");
@@ -203,7 +258,9 @@ export function editPanel(cmd, sk, ids, unit) {
   const relations = sk.relations.filter(
     (r) => !ids.length || ids.includes(r.a) || ids.includes(r.b),
   );
-  const hasAxis = sk.entities.some((e) => e.kind === "centerline");
+  const axes = sk.entities.filter(
+    (e) => e.kind === "centerline" || e.kind === "line",
+  );
   if (cmd === "Sketch Text") {
     info =
       "Place outline lettering at the baseline. Each contour becomes an editable polygon.";
@@ -227,13 +284,17 @@ export function editPanel(cmd, sk, ids, unit) {
   } else if (cmd === "Mirror Entities") {
     fields.axis = {
       label: "Mirror about",
-      options: [...(hasAxis ? ["First centerline"] : []), "Y axis", "X axis"],
-      value: 0,
+      options: ["Y axis", "X axis", ...axes.map((e) => e.kind + " " + e.id)],
+      value: axes.some((e) => e.kind === "centerline")
+        ? axes.findIndex((e) => e.kind === "centerline") + 2
+        : 0,
     };
   } else if (cmd === "Offset Entities") {
     dim("distance", "Distance", 8, 0.001);
     fields.reverse = flag("Reverse direction");
     fields.bi = flag("Bi-directional");
+    fields.join = flag("Join line corners", true);
+    fields.build = flag("For construction");
   } else if (rotate || scale || circular) {
     dim("cx", "Center X", 0);
     dim("cy", "Center Y", 0);
@@ -243,12 +304,17 @@ export function editPanel(cmd, sk, ids, unit) {
         circular ? 360 : 45,
       );
     if (scale) fields.factor = number("Scale factor", 2, 0.001, 1000);
-    if (circular) fields.count = count("Instances", 6, 2);
-    else fields.copy = flag("Copy");
+    if (circular) {
+      fields.count = count("Instances", 6, 2);
+      fields.reverse = flag("Reverse direction");
+      fields.equal = flag("Equal spacing", true);
+    } else fields.copy = flag("Copy");
   } else if (linear) {
     fields.count = count("Instances D1", 3);
     dim("spacing", "Spacing D1", 30);
     fields.angle = number("Direction (°)", 0);
+    fields.flipX = flag("Reverse D1");
+    fields.flipY = flag("Reverse D2");
     fields.rows = count("Instances D2", 1);
     dim("pitch", "Spacing D2", 20);
   } else {
@@ -270,16 +336,30 @@ export function editPanel(cmd, sk, ids, unit) {
           ),
       );
     } else if (cmd === "Mirror Entities") {
-      if (
-        !mirrorSketchEntities(
-          copy,
-          ids,
-          (hasAxis ? [null, "Y", "X"] : ["Y", "X"])[v.axis],
-        )
-      )
+      if (!mirrorSketchEntities(copy, ids, ["Y", "X", ...axes][v.axis]))
         throw Error("Select geometry to mirror.");
     } else if (cmd === "Offset Entities") {
+      const start = copy.entities.length;
+      const offsets = [(v.reverse ? -1 : 1) * v.distance];
+      if (v.bi) offsets.push(-offsets[0]);
+      const lines = v.join ? targets.filter((e) => e.kind === "line") : [];
+      for (const { chain, closed } of linkedChains(lines)) {
+        for (const d of offsets) {
+          const pts = offsetChain(chain, d, closed);
+          for (let i = 0; i < pts.length - (closed ? 0 : 1); i++) {
+            const [x1, y1] = pts[i],
+              [x2, y2] = pts[(i + 1) % pts.length];
+            append({ kind: "line", x1, y1, x2, y2 });
+          }
+        }
+      }
       for (const e of targets) {
+        if (lines.includes(e)) continue;
+        if (e.kind === "polygon") {
+          for (const d of offsets)
+            append({ kind: "polygon", points: offsetChain(e.points, d) });
+          continue;
+        }
         const before = copy.entities.length;
         offsetSketchEntity(
           copy,
@@ -289,9 +369,11 @@ export function editPanel(cmd, sk, ids, unit) {
         );
         if (copy.entities.length - before !== (v.bi ? 2 : 1))
           throw Error(
-            "Select lines, rectangles, slots, circles or arcs and check the offset.",
+            "Select lines, rectangles, polygons, slots, circles or arcs and check the offset.",
           );
       }
+      if (v.build)
+        for (const e of copy.entities.slice(start)) e.construction = true;
     } else {
       const nx = v.count || 1,
         ny = v.rows || 1;
@@ -334,10 +416,14 @@ export function editPanel(cmd, sk, ids, unit) {
           const theta = rad(v.angle || 0),
             c = new T.Vector2(v.cx || 0, v.cy || 0);
           const turn = circular
-            ? (theta * i) / (Math.abs(v.angle) === 360 ? nx : nx - 1)
+            ? (theta * i * (v.reverse ? -1 : 1)) /
+              (v.equal === false ? 1 : Math.abs(v.angle) === 360 ? nx : nx - 1)
             : theta;
           const shift = linear
-            ? new T.Vector2(i * v.spacing, j * v.pitch).rotateAround(c, theta)
+            ? new T.Vector2(
+                i * v.spacing * (v.flipX ? -1 : 1),
+                j * v.pitch * (v.flipY ? -1 : 1),
+              ).rotateAround(c, theta)
             : new T.Vector2(v.dx || 0, v.dy || 0);
           const fn = (p) =>
             new T.Vector2(...p)

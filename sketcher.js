@@ -18,7 +18,10 @@ const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const midPt = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
 
 export function nextEntId(sketch) {
-  sketch._nextId = (sketch._nextId || 1) + 1;
+  if(!sketch._nextId){
+    sketch._nextId=(sketch.entities||[]).reduce((n,e)=>Math.max(n,/^e\d+$/.test(e.id)?+e.id.slice(1):0),1);
+  }
+  sketch._nextId++;
   return "e" + sketch._nextId;
 }
 
@@ -193,10 +196,81 @@ export function syncLegacySketchFields(f) {
 // ============================================================================
 // PARAMETRIC CONSTRAINT & DIMENSION SOLVER
 // ============================================================================
+// A chain shares both endpoint coordinates. Horizontal and vertical
+// relations additionally share one coordinate across an entire segment.
+function lineJoints(sketch, byId) {
+  if (!sketch.relations.some((r) => r.type === "Coincident" && r.endA))
+    return null;
+  const joins = [];
+  for (const coord of ["x", "y"]) {
+    const parent = new Map(),
+      points = [];
+    function find(x) {
+      if (parent.get(x) !== x) parent.set(x, find(parent.get(x)));
+      return parent.get(x);
+    }
+    function point(id, end) {
+      const key = id + ":" + end;
+      if (!parent.has(key)) {
+        parent.set(key, key);
+        points.push({ key, e: byId.get(id), field: coord + end, end });
+      }
+      return key;
+    }
+    const connect = (i, j) => parent.set(find(i), find(j));
+    const fixed = new Set(),
+      origin = new Set();
+    const line = (e) => e && ["line", "centerline"].includes(e.kind);
+    for (const r of sketch.relations) {
+      if (!line(byId.get(r.a))) continue;
+      if (r.type === "Fix") fixed.add(r.a);
+      if (r.toOrigin) origin.add(r.a);
+      if (r.type === "Coincident" && r.endA && line(byId.get(r.b)))
+        connect(point(r.a, r.endA), point(r.b, r.endB));
+      if (r.type === (coord === "x" ? "Vertical" : "Horizontal"))
+        connect(point(r.a, 1), point(r.a, 2));
+    }
+    const dims = new Set(
+      sketch.dimensions
+        .filter(
+          (d) =>
+            !d.driven &&
+            d.kind === "lineLength" &&
+            d.orient !== (coord === "x" ? "V" : "H"),
+        )
+        .map((d) => d.entityId),
+    );
+    const groups = new Map();
+    for (const p of points) {
+      const root = find(p.key);
+      if (!groups.has(root)) groups.set(root, []);
+      p.weight =
+        (p.end === 1 && origin.has(p.e.id)) || fixed.has(p.e.id)
+          ? 3
+          : dims.has(p.e.id) && p.end === 2
+            ? 2
+            : p.end === 2
+              ? 1
+              : 0;
+      groups.get(root).push(p);
+    }
+    for (const group of groups.values())
+      if (group.length > 1)
+        joins.push(group.sort((a, b) => b.weight - a.weight));
+  }
+  return () => {
+    for (const group of joins) {
+      const v = group[0].e[group[0].field];
+      for (const p of group) p.e[p.field] = v;
+    }
+  };
+}
+
 export function solveSketch(sketch) {
   ensureSketchEntities(sketch);
   const byId = new Map(sketch.entities.map((e) => [e.id, e]));
 
+  const join=lineJoints(sketch,byId);
   // Run 6 relaxation passes to enforce relations + smart dimensions cleanly
   for (let pass = 0; pass < 6; pass++) {
     // 1. Geometric Relations
@@ -255,16 +329,16 @@ export function solveSketch(sketch) {
               a.y1 = -h / 2;
               a.y2 = h / 2;
             } else {
-              a.x1 = 0;
-              a.y1 = 0;
-              a.x2 = w;
-              a.y2 = h;
+              a.x1 = rel.right ? -w : 0;
+              a.y1 = rel.top ? -h : 0;
+              a.x2 = a.x1+w;
+              a.y2 = a.y1+h;
             }
           } else if (a.kind === "line" || a.kind === "centerline") {
             a.x1 = 0;
             a.y1 = 0;
           }
-        } else if (b && a.kind === "line" && b.kind === "line") {
+        } else if (!rel.endA && b && a.kind === "line" && b.kind === "line") {
           b.x1 = a.x2;
           b.y1 = a.y2;
         }
@@ -361,6 +435,14 @@ export function solveSketch(sketch) {
             entB.cy = ent.cy + Math.sin(ang) * val;
           }
         }
+      }
+    }
+    join?.();
+    for(const r of sketch.relations){
+      const e=byId.get(r.a);
+      if(r.toOrigin&&e?.kind==="rect"){
+        if(r.right){e.x1-=e.x2;e.x2=0;}
+        if(r.top){e.y1-=e.y2;e.y2=0;}
       }
     }
   }
@@ -534,7 +616,7 @@ export function offsetSketchEntity(sketch, targetId, distance = 8, bidirectional
 export function mirrorSketchEntities(sketch, targetIds, axis = null) {
   ensureSketchEntities(sketch);
   // If a centerline exists, mirror across that centerline!
-  const cl = !axis && sketch.entities.find((e) => e.kind === "centerline");
+  const cl = typeof axis === "object" && axis ? axis : !axis && sketch.entities.find((e) => e.kind === "centerline");
   const mirrorPt = ([x, y]) => {
     if (cl) {
       const dx = cl.x2 - cl.x1,
@@ -553,13 +635,14 @@ export function mirrorSketchEntities(sketch, targetIds, axis = null) {
     : sketch.entities.filter((e) => e.kind !== "centerline");
 
   for (const s of sources) {
+    if (cl && s.id===cl.id) continue;
     sketch.entities.push({
       ...transformEntity(s, mirrorPt),
       id: nextEntId(sketch),
     });
   }
   solveSketch(sketch);
-  return sources.length > 0;
+  return sources.some(s=>!cl||s.id!==cl.id);
 }
 
 // ============================================================================
@@ -835,7 +918,7 @@ export function hitTestSketchEntity(sketch, pt, tol = 2.5) {
     } else if (e.kind === "line" || e.kind === "centerline") {
       if (distSeg(pt, [e.x1, e.y1], [e.x2, e.y2]) <= tol) return { entity: e, part: "edge" };
     } else if (e.kind === "slot") {
-      if (distSeg(pt, [e.x1, e.y1], [e.x2, e.y2]) <= e.r + tol) return { entity: e, part: "edge" };
+      if (Math.abs(distSeg(pt, [e.x1, e.y1], [e.x2, e.y2]) - e.r) <= tol) return { entity: e, part: "edge" };
     } else if (e.kind === "polygon") {
       const pts = [...e.points, e.points[0]];
       for (let k = 0; k < pts.length - 1; k++) {
@@ -891,6 +974,7 @@ export function collectSketchSnaps(sketch) {
         { pt: [e.x2, e.y1], kind: "endpoint" },
         { pt: [e.x2, e.y2], kind: "endpoint" },
         { pt: [e.x1, e.y2], kind: "endpoint" },
+        ...trace(e).slice(1).map((q,i)=>({pt:midPt(trace(e)[i],q),kind:"midpoint"})),
         { pt: [(e.x1 + e.x2) / 2, (e.y1 + e.y2) / 2], kind: "center" },
       );
     } else if (e.kind === "polygon") {

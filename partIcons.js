@@ -27,6 +27,18 @@ const slot = path(
 const arrow = green("M4 18H25M19 12 25 18 19 24");
 const grid = ring(6, 6, 3) + ring(24, 6, 3) + ring(6, 24, 3) + ring(24, 24, 3);
 export const partIcons = {
+  "Check Geometry": solid(box) + green("M11 18 17 25 29 9"),
+  "Section Properties":
+    rectangle +
+    path("M4 18 13 6 M9 23 22 6 M17 23 26 12", "#c58613", 2) +
+    path("M15 2V28 M1 15H29", "#333", 1),
+  "Edit Section": solid(box) + path("M4 25 26 4", "#be2132", 2),
+  "Zebra Settings":
+    circle +
+    path("M10 7Q16 12 9 22 M16 5Q22 13 14 25 M22 8Q25 14 21 21", "#292c30", 2),
+  "Export Selected STL": solid(box) + arrow,
+  "Convert Selected Edges":
+    rectangle + path("M7 6 27 6", "#e78512", 3) + green("M13 15 18 20 28 9"),
   "Midpoint Line": path("M3 25L26 4") + dot(14, 15),
   Point: path("M7 7 23 23M7 23 23 7") + dot(15, 15),
   "3 Point Corner Rectangle": rectangle + dot(3, 23) + dot(7, 6) + dot(27, 6),

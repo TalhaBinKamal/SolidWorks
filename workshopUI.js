@@ -5,7 +5,7 @@ import { profileFrame } from "./extrusion";
 import { cutList, roundSection } from "./members";
 import { inspection } from "./molds";
 import { modelEdges } from "./modelEdges";
-import { geometry } from "./model";
+import { geometry, massProperties } from "./model";
 
 export function decorations(obj, f) {
   if (f.type === "SheetMetal" && (f.flat || f.bends.some((b) => b?.unfolded))) {
@@ -270,6 +270,23 @@ export function openWorkshop(cmd, ctx) {
           (result.copies
             ? result.items.length + 1 + " instances including seed"
             : featureSummary(result.items));
+      }
+      if (
+        !result.inspect &&
+        result.items.length &&
+        !result.copies &&
+        result.items.every((f) => !isSurface(f))
+      ) {
+        const parts = previewGroup.children.filter((o) => o.isMesh);
+        const mp = massProperties(parts, ctx.doc.material);
+        if (mp.volumeMm3 < 1e-9)
+          throw Error("No solid volume remains. Check the selected geometry.");
+        status().textContent +=
+          " · Volume " +
+          Number((mp.volumeMm3 * factor ** 3).toPrecision(7)) +
+          " " +
+          len +
+          "³";
       }
       if (
         !result.inspect &&

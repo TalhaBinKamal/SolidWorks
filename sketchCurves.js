@@ -31,7 +31,7 @@ export function trace(e) {
   if (e.kind === "arc") {
     const g = arcGeometry(e);
     if (g)
-      return seq(Math.max(6, Math.ceil((Math.abs(g.delta) * 96) / tau)), (t) =>
+      return seq(Math.max(6, Math.ceil((Math.abs(g.delta) * 96) / tau - 1e-9)), (t) =>
         polar(g.a, g.r, g.start + t * g.delta),
       );
   }

@@ -1,3 +1,4 @@
+import { profileFrame, throughDepth } from "./extrusion";
 import { applyBlend } from "./edgeBlends";
 import { blockBlend, cavityTool } from "./modifiers";
 import { formGeometry, revolveGeometry } from "./solidFeatures";
@@ -759,7 +760,7 @@ function shape(f) {
         else if (d2 > 0) g.translate(0, 0, -d2);
         return g;
       });
-      if (!geoms.length) return new T.BoxGeometry(1, 1, 1);
+      if (!geoms.length) throw Error("No extrudable profile. Check sketch contours or enable Thin Feature.");
       if (geoms.length === 1) return geoms[0];
       const merged = mergeGeometries(
         geoms.map((g) => (g.index ? g.toNonIndexed() : g)),
@@ -769,6 +770,43 @@ function shape(f) {
       return merged;
     }
   }
+}
+
+// Through cuts are evaluated against the material at this point in
+// history. Resizing the parent must not turn a through hole into a pocket.
+function cutterFor(g, op) {
+  const part = op.item;
+  if (!op.cut) return part;
+  if (part.type === "Sketch" && part.endCondition?.startsWith("Through All")) {
+    const both = part.endCondition === "Through All - Both";
+    const mesh = { geometry: g, matrixWorld: new T.Matrix4() };
+    const frame = profileFrame(part);
+    const measure = (reverse) =>
+      throughDepth(mesh, frame, reverse, part.faceOffset || 0);
+    const depth = both
+      ? Math.max(measure(true), measure(false))
+      : measure(part.reverse);
+    if (depth <= 0)
+      throw Error(
+        "Through cut points away from the target. Reverse its direction.",
+      );
+    return { ...part, depth, depth2: both ? depth : part.depth2 };
+  }
+  if (part.type === "Cylinder" && part.throughHole) {
+    const frame = profileFrame(part),
+      axis = new T.Vector3().fromArray(frame.elements, 4);
+    const center = new T.Vector3().setFromMatrixPosition(frame).dot(axis);
+    const p = g.attributes.position,
+      v = new T.Vector3();
+    let extent = part.height / 2;
+    for (let i = 0; i < p.count; i++)
+      extent = Math.max(
+        extent,
+        Math.abs(v.fromBufferAttribute(p, i).dot(axis) - center) + 0.01,
+      );
+    return { ...part, height: extent * 2 };
+  }
+  return part;
 }
 
 export function geometry(f) {
@@ -828,7 +866,7 @@ export function geometry(f) {
   if (f.ops?.length) {
     for (const [index, op] of f.ops.entries()) {
       const a = new Brush(g),
-        b = new Brush(geometry(op.item));
+        b = new Brush(geometry(cutterFor(g,op)));
       g = ev.evaluate(a, b, op.cut ? SUBTRACTION : ADDITION).geometry;
       blend(index + 1);
     }
@@ -849,10 +887,25 @@ export function geometry(f) {
   return g;
 }
 
-// Compute exact volume (mm^3), surface area (mm^2), mass (g), and center of mass (mm)
+// Compute mesh volume (mm^3), surface area (mm^2), mass (g), and center of mass (mm)
 // across all visible solid meshes using signed tetrahedron integration.
 export function massProperties(meshes, materialName) {
   const mat = getMaterial(materialName);
+  // Integrate about a nearby origin to avoid cancellation for translated parts.
+  const box = new T.Box3();
+  for (const { geometry: g } of meshes)
+    if (g?.attributes.position)
+      box.union(new T.Box3().setFromBufferAttribute(g.attributes.position));
+  const origin = box.getCenter(new T.Vector3());
+  const moments = new Float64Array(6);
+  const pairs = [
+    ["x", "x"],
+    ["y", "y"],
+    ["z", "z"],
+    ["x", "y"],
+    ["x", "z"],
+    ["y", "z"],
+  ];
   let totalVol = 0;
   let totalArea = 0;
   const com = new T.Vector3();
@@ -871,14 +924,16 @@ export function massProperties(meshes, materialName) {
     const count = idx ? idx.count : pos.count;
     let meshVol = 0;
     const meshCom = new T.Vector3();
+    const second = new Float64Array(6);
+    const sum = new T.Vector3();
 
     for (let i = 0; i < count; i += 3) {
       const i0 = idx ? idx.getX(i) : i;
       const i1 = idx ? idx.getX(i + 1) : i + 1;
       const i2 = idx ? idx.getX(i + 2) : i + 2;
-      a.fromBufferAttribute(pos, i0);
-      b.fromBufferAttribute(pos, i1);
-      c.fromBufferAttribute(pos, i2);
+      a.fromBufferAttribute(pos, i0).sub(origin);
+      b.fromBufferAttribute(pos, i1).sub(origin);
+      c.fromBufferAttribute(pos, i2).sub(origin);
       ab.subVectors(b, a);
       ac.subVectors(c, a);
       cross.crossVectors(ab, ac);
@@ -886,6 +941,15 @@ export function massProperties(meshes, materialName) {
       if (geom.userData.surface) continue;
       const v6 = a.dot(cross.crossVectors(b, c));
       meshVol += v6 / 6;
+      // For tetrahedra (0,a,b,c), integral of q_i q_j is V/20
+      // times the sum of vertex products plus the product of sums.
+      sum.copy(a).add(b).add(c);
+      for (let k = 0; k < 6; k++) {
+        const [i, j] = pairs[k];
+        second[k] +=
+          (v6 * (sum[i] * sum[j] + a[i] * a[j] + b[i] * b[j] + c[i] * c[j])) /
+          120;
+      }
       meshCom.x += (v6 / 24) * (a.x + b.x + c.x);
       meshCom.y += (v6 / 24) * (a.y + b.y + c.y);
       meshCom.z += (v6 / 24) * (a.z + b.z + c.z);
@@ -893,8 +957,19 @@ export function massProperties(meshes, materialName) {
     const sign = meshVol < 0 ? -1 : 1;
     totalVol += Math.abs(meshVol);
     com.addScaledVector(meshCom, sign);
+    for (let k = 0; k < 6; k++) moments[k] += sign * second[k];
   }
-  if (totalVol > 1e-6) com.divideScalar(totalVol);
+  if (totalVol > 0) com.divideScalar(totalVol);
+  const [xx, yy, zz, xy, xz, yz] = moments.map((m, k) => {
+    const [i, j] = pairs[k];
+    return ((m - totalVol * com[i] * com[j]) * mat.density) / 1000;
+  });
+  const inertia = [
+    [yy + zz, -xy, -xz],
+    [-xy, xx + zz, -yz],
+    [-xz, -yz, xx + yy],
+  ];
+  if (totalVol > 0) com.add(origin);
   const volumeCm3 = totalVol / 1000;
   const massGrams = volumeCm3 * mat.density;
   return {
@@ -904,5 +979,7 @@ export function massProperties(meshes, materialName) {
     surfaceAreaMm2: totalArea,
     massGrams,
     centerOfMass: com,
+    inertia,
+    box,
   };
 }

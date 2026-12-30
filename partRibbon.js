@@ -1,6 +1,21 @@
 // Arrays are compact columns in the CommandManager. Keep the complete command
 // list available to command search even for tools in a split button menu.
 export const partTabs = {
+  Evaluate: [
+    "Measure",
+    "Mass Properties",
+    "Section Properties",
+    "Check Geometry",
+    "|",
+    "Zebra Stripes",
+    "Section View",
+    "|",
+    "Zoom to Fit",
+    "Wireframe",
+    "Edges",
+    "|",
+    "Export STL",
+  ],
   Features: [
     "Extruded Boss/Base",
     "Revolved Boss/Base",
@@ -47,6 +62,9 @@ export const partTabs = {
   ],
 };
 export const flyouts = {
+  "Zebra Stripes": ["Zebra Stripes", "Zebra Settings"],
+  "Section View": ["Section View", "Edit Section"],
+  "Export STL": ["Export STL", "Export Selected STL"],
   Line: ["Line", "Centerline", "Midpoint Line"],
   Rectangle: [
     "Rectangle",
@@ -65,6 +83,7 @@ export const flyouts = {
   "3 Point Arc": ["Centerpoint Arc", "Tangent Arc", "3 Point Arc"],
   Polygon: ["Regular Polygon", "Polygon"],
   "Sketch Fillet": ["Sketch Fillet", "Sketch Chamfer"],
+  "Convert Entities": ["Convert Entities", "Convert Selected Edges"],
   "Trim Entities": ["Trim Entities", "Extend Entities", "Split Entities"],
   "Linear Sketch Pattern": ["Linear Sketch Pattern", "Circular Sketch Pattern"],
   "Move Entities": [

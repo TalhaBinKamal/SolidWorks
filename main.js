@@ -4,6 +4,10 @@ import { solidPicker } from "./blendPicker";
 import { openBlendPanel, selectionBox } from "./blendPanel";
 import { sketchPicker } from "./sketchCorners";
 import { patternPanel, modifierPanel, placementPanel } from "./modifiers";
+import { propertyInputs } from "./propertyInputs";
+import { featureId, independentCopy, linkInstance, updateFeatures, inputSketches } from "./featureLinks";
+import { windowSelection, entityEditor, sketchIssues } from "./sketchInteraction";
+import { evaluateReport } from "./evaluate";
 import { partTabs, partRibbon, flyouts } from "./partRibbon";
 import {
   sketchTools,
@@ -204,7 +208,8 @@ let showOrigin = true;
 let showSketches = true;
 let showShadows = true;
 let realView = true;
-let zebraMode = false;
+let zebraMode = false, zebraSettings = {direction: 0, stripes: 10, thickness: 50, invert: false};
+let priorShading = "Shaded With Edges";
 let exploded = false;
 let displayPaneOpen = false;
 let rollbackIdx = null; // null = at bottom (all active)
@@ -320,6 +325,17 @@ const sectionLayer = createSectionLayer(scene, model);
 function createZebraMaterial() {
   return new T.ShaderMaterial({
     clipping: true,
+    uniforms: {
+      stripes: { value: Math.PI * zebraSettings.stripes },
+      direction: {
+        value: new T.Vector2(
+          Math.sin((zebraSettings.direction * Math.PI) / 180),
+          Math.cos((zebraSettings.direction * Math.PI) / 180),
+        ),
+      },
+      threshold: { value: Math.cos((zebraSettings.thickness * Math.PI) / 100) },
+      polarity: { value: zebraSettings.invert ? -1 : 1 },
+    },
     side: T.DoubleSide,
     vertexShader: `
       #include <clipping_planes_pars_vertex>
@@ -333,11 +349,15 @@ function createZebraMaterial() {
     `,
     fragmentShader: `
       #include <clipping_planes_pars_fragment>
+      uniform vec2 direction;
+      uniform float stripes, threshold, polarity;
       varying vec3 vNormalView;
       void main() {
         #include <clipping_planes_fragment>
-        float s = sin(vNormalView.y * 28.0 + vNormalView.x * 10.0);
-        float c = smoothstep(-0.08, 0.08, s);
+        vec3 reflected = reflect(vec3(0.,0.,-1.), normalize(vNormalView));
+        float s = polarity * sin(dot(direction, reflected.xy) * stripes);
+        float width = max(0.015, fwidth(s)*0.65);
+        float c = smoothstep(threshold-width, threshold+width, s);
         gl_FragColor = vec4(mix(vec3(0.08, 0.1, 0.14), vec3(0.96, 0.98, 1.0), c), 1.0);
       }
     `,
@@ -434,6 +454,18 @@ const VIEW_VECTORS = {
 
 function fit(name, target = model) {
   if (inSketchMode) {
+    const box = new T.Box2();
+    for (const e of activeSketch()?.entities || [])
+      for (const p of trace(e)) box.expandByPoint(new T.Vector2(...p));
+    for (const loop of sketchSupport?.loops || [])
+      for (const p of loop) box.expandByPoint(new T.Vector2(...p));
+    if (!box.isEmpty()) {
+      const size=box.getSize(new T.Vector2()), c=box.getCenter(new T.Vector2());
+      scale=T.MathUtils.clamp(.75*Math.min(area.clientWidth/(size.x||1), area.clientHeight/(size.y||1)),.05,150);
+      panX=-c.x*scale; panY=c.y*scale;
+      draw();
+      return;
+    }
     panX = panY = 0;
     scale = sketchSupport
       ? Math.min(
@@ -449,26 +481,31 @@ function fit(name, target = model) {
   const box = new T.Box3().setFromObject(target);
   const mid = box.isEmpty() ? new T.Vector3() : box.getCenter(new T.Vector3());
 
+  // Keep the entire bounding sphere in front of the camera as it orbits.
+  // Orthographic scale is set by zoom, independent of camera distance.
+  const distance = Math.max(1200, box.getSize(new T.Vector3()).length() * 1.1);
+  camera.far = Math.max(20000, 3 * distance);
   if (name && VIEW_VECTORS[name]) {
     view = name;
     camera.up.set(0, 1, 0);
     camera.position
       .copy(mid)
-      .addScaledVector(new T.Vector3(...VIEW_VECTORS[name]).normalize(), 1200);
+      .addScaledVector(new T.Vector3(...VIEW_VECTORS[name]).normalize(), distance);
   } else {
-    camera.position.add(mid.clone().sub(orbit.target));
+    camera.position.sub(orbit.target).setLength(distance).add(mid);
   }
   orbit.target.copy(mid);
   orbit.update();
   camera.updateMatrixWorld();
 
   const ext = new T.Box3();
+  const vertex = new T.Vector3();
   target.children.forEach((o) => {
     const p = o.geometry?.attributes?.position;
     if (!p) return;
     for (let i = 0; i < p.count; i++) {
       ext.expandByPoint(
-        new T.Vector3()
+        vertex
           .fromBufferAttribute(p, i)
           .applyMatrix4(o.matrixWorld)
           .applyMatrix4(camera.matrixWorldInverse),
@@ -819,7 +856,7 @@ function rebuild() {
       );
     } else {
       let mat;
-      if (zebraMode) {
+      if (zebraMode && !isWire) {
         mat = createZebraMaterial();
       } else {
         const baseColor = isHLR || isHLV ? "#f8fafd" : f.color || docMat.color;
@@ -829,7 +866,9 @@ function rebuild() {
             isHLR || isHLV ? 0x000000 : realView ? docMat.specular : 0x333a44,
           shininess: isHLR || isHLV ? 0 : realView ? docMat.shininess : 22,
           side: T.DoubleSide,
-          wireframe: isWire,
+          // Keep a pickable mesh while drawing only CAD edges in wireframe.
+          colorWrite: !isWire,
+          depthWrite: !isWire,
           transparent: !!(f.transparent || isHLV),
           opacity: isHLV ? 0.55 : f.transparent ? 0.48 : 1,
           polygonOffset: true,
@@ -841,12 +880,13 @@ function rebuild() {
       obj.castShadow = showShadows && !isWire && !isHLR && !isHLV;
       obj.receiveShadow = showShadows && !isWire && !isHLR && !isHLV;
 
-      if (showEdges && !isWire) {
+      if (showEdges || isWire) {
         const edgeGeom = modelEdges(g);
         obj.add(
           new T.LineSegments(
             edgeGeom,
             new T.LineBasicMaterial({
+              depthTest: !isWire,
               color: isSel ? 0x004ec4 : 0x1d252e,
             }),
           ),
@@ -907,25 +947,34 @@ function rebuild() {
   render();
 }
 
+let autosaveFailed = false;
 function autosave() {
   try {
+    // Avoid serializing hundreds of MB for a web storage slot of a few MB.
+    if (doc.items.reduce((sum, f) => sum + (f.positions?.length || 0), 0) > 3000000)
+      throw Error("Large model");
     localStorage.setItem("cad1", JSON.stringify(doc));
+    autosaveFailed = false;
   } catch {
+    autosaveFailed = true;
     // A tessellated import can exceed Safari's storage quota.
     notice("Autosave unavailable. Use File → Save to download this project.");
   }
 }
 
 function change(fn, zoom = false) {
+  const priorDoc = doc;
   const prev = JSON.stringify(doc);
   try {
     fn();
+    if(doc===priorDoc)updateFeatures(doc,prev);
     rebuild();
     if (zoom) fit();
     autosave();
     undo.push(prev);
     if (undo.length > 60) undo.shift();
     redo = [];
+    return true;
   } catch (e) {
     doc = JSON.parse(prev);
     sel = -1;
@@ -959,7 +1008,7 @@ const ribbons = {
   Features: partTabs.Features.flat().join(","),
   Sketch: partTabs.Sketch.flat().join(","),
   Evaluate:
-    "Measure,Mass Properties,|,Zebra Stripes,Section View,|,Zoom to Fit,Wireframe,Edges,|,Export STL",
+    partTabs.Evaluate.flat().join(","),
   ...specialtyTabs,
   DimXpert: "Smart Dimension,Measure,Mass Properties,|,Make Drawing",
   Assembly:
@@ -988,7 +1037,7 @@ const menus = {
   Insert:
     "Sketch,|,Extruded Boss/Base,Revolved Boss/Base,Extruded Cut,Hole Wizard,|,Fillet,Chamfer,Shell,|,Sheet Metal:Base Flange/Tab,Surfaces:Planar Surface,Mold Tools:Tooling Split,Structure System:Frame,Weldments:Structural Member,|,Reference Plane,|,Block,Cylinder,Sphere,Insert Part",
   Tools:
-    "Measure,Mass Properties,Zebra Stripes,|,Appearance,Edit Material,Options",
+    "Measure,Mass Properties,Section Properties,Check Geometry,Zebra Stripes,|,Appearance,Edit Material,Options",
   Window: "Tile View:Isometric,Feature Tree,Collapse Tree",
   Help: "Quick Help",
 };
@@ -1006,6 +1055,7 @@ function renderButtons(list, mode = "") {
         actName === tool ||
         (isDrawingDoc() && actName === drwTool) ||
         (actName === "Grid Snap" && snap) ||
+        (actName === "Edges" && displayStyle === "Shaded With Edges") ||
         (actName === "Wireframe" && displayStyle === "Wireframe") ||
         (actName === "Flatten" && item()?.flat) ||
         (actName === item()?.analysis?.command) ||
@@ -1558,11 +1608,12 @@ function tree() {
     doc.items.forEach((f, i) => {
       if (q && !f.name.toLowerCase().includes(q)) return;
       const suppressed = i >= limit;
-      const hasKids = !line(f) && (f.sketchName || f.ops?.length || f.edgeBlends?.length || f.type==="SheetMetal" || f.analysis);
+      const inputs=inputSketches(f,doc.items);
+      const hasKids = !line(f) && (inputs.length || f.shell>0 || f.sketchName || f.ops?.length || f.edgeBlends?.length || f.type==="SheetMetal" || f.analysis);
       const kidKey = "feat-" + i;
       const kidsOpen = expandedNodes.has(kidKey);
       html += makeRow(
-        (f.hidden ? "(Hidden) " : "") + f.name,
+        (f.hidden ? "(Hidden) " : "") + f.name + (f.instance?" · "+f.instance.command:""),
         featureIconName(f),
         "id" + i,
         {
@@ -1574,6 +1625,8 @@ function tree() {
         },
       );
       if (hasKids && kidsOpen) {
+        for(const input of inputs)html+=makeRow(doc.items[input].name,"SketchNode","profile:"+input+":-1",{indent:2});
+        if(f.shell>0)html+=makeRow("Shell ("+fmtLen(f.shell)+" "+activeUnit().len+")","Shell","edit-shell:"+i,{indent:2});
         if (f.analysis)
           html += makeRow(f.analysis.command, f.analysis.command, "id" + i, {
             indent: 2,
@@ -1617,7 +1670,16 @@ function tree() {
           });
         };
         edgeFeatures(0);
+        let holeEnd=0;
         (f.ops || []).forEach((op, oi) => {
+          if(oi<holeEnd){edgeFeatures(oi+1);return;}
+          if(op.holeSpec){
+            const spec=op.holeSpec;
+            holeEnd=oi+spec.count;
+            html+=makeRow(op.item.name+" ("+(1+spec.positions.length)+" × Ø"+fmtLen(op.item.radius*2)+" "+activeUnit().len+")","Hole Wizard","hole:"+i+":"+oi,{indent:2});
+            edgeFeatures(oi+1);
+            return;
+          }
           const editable =
             op.item.type === "Sketch" && (op.item.depth || op.item.revolve);
           html += makeRow(
@@ -2188,6 +2250,7 @@ function openHeadsDropdown(kind, btn) {
 
 $("#unit-btn").onclick = (e) => {
   e.stopPropagation();
+  if(propOpen)return notice("Finish the command before changing document units.");
   const rect = $("#unit-btn").getBoundingClientRect();
   const pop = openMenuPopover(
     Object.keys(UNITS).map((k) => ({
@@ -2367,6 +2430,22 @@ function openPropertyManager(title, groups, cb, opts = {}) {
   mgrTab = "PropertyManager";
 
   const fieldKeys = [];
+  const factor = activeUnit().factor;
+  const lengths = new Set();
+  for (const group of groups) {
+    for (const [k, spec] of Object.entries(group.fields)) {
+      if (!spec.internalLength) continue;
+      lengths.add(k);
+      spec.label =
+        (spec.label || k[0].toUpperCase() + k.slice(1)) +
+        " (" +
+        activeUnit().len +
+        ")";
+      for (const key of ["value", "min", "max"])
+        if (spec[key] != null)
+          spec[key] = +(spec[key] * factor).toPrecision(12);
+    }
+  }
   const groupsHtml = groups
     .map((g) => {
       const rows = Object.entries(g.fields)
@@ -2408,12 +2487,14 @@ function openPropertyManager(title, groups, cb, opts = {}) {
     </div>
     <div class="pm-foot">Units: ${activeUnit().label} (${activeUnit().len} / deg)</div>`;
 
+  propertyInputs(propForm, activeUnit());
   const readValues = () => {
     const out = {};
     for (const k of fieldKeys) {
       const node = propForm.elements.namedItem(k);
       if (!node) continue;
-      if (node.type === "checkbox") out[k] = node.checked;
+      if (lengths.has(k)) out[k] = +(+node.value / factor).toPrecision(12);
+      else if (node.type === "checkbox") out[k] = node.checked;
       else if (node.type === "number" || node.tagName === "SELECT")
         out[k] = +node.value;
       else out[k] = node.value;
@@ -2433,13 +2514,23 @@ function openPropertyManager(title, groups, cb, opts = {}) {
   propForm.onsubmit = (e) => {
     e.preventDefault();
     if (propForm.querySelector(".pm-ok").disabled) return;
+    const expression = propForm.querySelector(".pm-expression input");
+    if (expression) {
+      expression.focus();
+      return;
+    }
     const vals = readValues();
     closePropertyManager();
     cb(vals);
   };
 
   if (opts.onPreview) {
-    const runPreview = () => opts.onPreview(readValues());
+    const runPreview = () => {
+      propForm.querySelector(".pm-ok").disabled = false;
+      opts.onPreview(readValues());
+      if (!propForm.checkValidity())
+        propForm.querySelector(".pm-ok").disabled = true;
+    };
     propForm.oninput = runPreview;
     propForm.onchange = null;
     runPreview();
@@ -2620,7 +2711,10 @@ function endSketch(discardEmpty = true, cancel = false) {
     notice("A solid needs a profile. Draw a contour or cancel your edits.");
     return false;
   }
-  if (!cancel && (doc.items[activeSketchIdx]?.edgeBlends?.length || sk?.contours?.length)) {
+  if (
+    !cancel &&
+    (doc.items[activeSketchIdx]?.edgeBlends?.length || sk?.contours?.length)
+  ) {
     try {
       geometry(doc.items[activeSketchIdx]).dispose();
     } catch (error) {
@@ -2643,6 +2737,21 @@ function endSketch(discardEmpty = true, cancel = false) {
     rollbackIdx = rb;
   } else {
     solveSketch(sk);
+    if (doc.items[activeSketchIdx]?.cadId) {
+      const draftState = structuredClone(doc);
+      try {
+        for (const child of updateFeatures(doc, before)) {
+          const g = geometry(child);
+          const empty = !g.attributes.position?.count;
+          g.dispose();
+          if (empty) throw Error("Edit leaves " + child.name + " empty.");
+        }
+      } catch (e) {
+        doc = draftState;
+        notice("Cannot rebuild dependent feature · " + e.message);
+        return false;
+      }
+    }
     sel = activeSketchIdx;
     if (JSON.stringify(doc) !== before) {
       undo.push(before);
@@ -2656,6 +2765,7 @@ function endSketch(discardEmpty = true, cancel = false) {
   tool = "";
   points = [];
   sketchStart = null;
+  sketchWindow = lastEntityTap = null;
   pendingFeature = "";
   sketchSupport = null;
   supportSnaps = [];
@@ -2676,7 +2786,12 @@ function saveSketchStep(prev) {
   sketchStart.undo.push(prev);
   if (sketchStart.undo.length > 60) sketchStart.undo.shift();
   sketchStart.redo = [];
-  if (!doc.items[activeSketchIdx]?.edgeBlends?.length && !activeSketch()?.contours?.length) autosave();
+  if (
+    !doc.items[activeSketchIdx]?.cadId &&
+    !doc.items[activeSketchIdx]?.edgeBlends?.length &&
+    !activeSketch()?.contours?.length
+  )
+    autosave();
 }
 function stepSketch(back) {
   const a = back ? sketchStart.undo : sketchStart.redo;
@@ -2695,7 +2810,12 @@ function stepSketch(back) {
   points = [];
   dimPick = sketchDrag = null;
   closeModifyDim();
-  if (!doc.items[activeSketchIdx]?.edgeBlends?.length && !activeSketch()?.contours?.length) autosave();
+  if (
+    !doc.items[activeSketchIdx]?.cadId &&
+    !doc.items[activeSketchIdx]?.edgeBlends?.length &&
+    !activeSketch()?.contours?.length
+  )
+    autosave();
   draw();
   ui();
 }
@@ -2708,6 +2828,7 @@ function commitSketchMutation(fn) {
   draw(lastSketchCursor);
   ui();
 }
+
 function showDimensionPanel() {
   const dimensions = activeSketch()?.dimensions || [];
   dimensionPane.innerHTML = `
@@ -2882,7 +3003,14 @@ function sketchCursor(e) {
   const r = draft.getBoundingClientRect();
   const rawX = (e.clientX - r.left - w / 2 - panX) / scale,
     rawY = (h / 2 + panY - (e.clientY - r.top)) / scale;
-  if (tool === "Smart Dimension" || dimDrag || cornerPicker || sketchEditPick) {
+  if (
+    !tool ||
+    ["Trim Entities", "Split Entities", "Extend Entities"].includes(tool) ||
+    tool === "Smart Dimension" ||
+    dimDrag ||
+    cornerPicker ||
+    sketchEditPick
+  ) {
     dimShift = e.shiftKey;
     lastSnap = null;
     return [rawX, rawY];
@@ -2931,12 +3059,18 @@ function draw(cur) {
   const [w, h] = dims();
   const sk = dimPreviewSketch || activeSketch();
   const others = doc.items.filter(
-    (f, idx) => idx !== activeSketchIdx && line(f) && !f.hidden && f.plane === plane,
+    (f, idx) =>
+      idx !== activeSketchIdx && line(f) && !f.hidden && f.plane === plane,
   );
   const u = activeUnit();
-  const dimensioning = tool === "Smart Dimension" && sk && cur && modifyDimEl.hidden;
-  const hoverRef = dimensioning ? pickReference(sk, cur, 8 / scale, sketchSupport?.loops) : null;
-  const dimPreview = dimensioning ? proposeDimension(sk, dimPick, cur, dimShift, dimMode) : null;
+  const dimensioning =
+    tool === "Smart Dimension" && sk && cur && modifyDimEl.hidden;
+  const hoverRef = dimensioning
+    ? pickReference(sk, cur, 8 / scale, sketchSupport?.loops)
+    : null;
+  const dimPreview = dimensioning
+    ? proposeDimension(sk, dimPick, cur, dimShift, dimMode)
+    : null;
   if (dimReference && dimPreview) dimPreview.driven = true;
   updateDimensionPanel(dimPreview);
   draft.innerHTML = renderSketchSvg({
@@ -2946,7 +3080,9 @@ function draw(cur) {
     sketch: sk,
     otherSketches: [
       ...(sketchSupport ? [] : others),
-      ...(sketchEditPick && dimPreviewSketch ? [activeSketch()] : []),
+      ...(sketchEditPick && dimPreviewSketch && activeSketch()
+        ? [activeSketch()]
+        : []),
     ],
     panX,
     panY,
@@ -2963,9 +3099,130 @@ function draw(cur) {
     dimPreview,
     dimReferences: dimensioning ? [hoverRef, ...(dimPick || [])] : [],
   });
-  if (cornerPicker) draft.insertAdjacentHTML("beforeend", cornerPicker.markup(
-    ([x, y]) => [w / 2 + panX + x * scale, h / 2 + panY - y * scale],
-  ));
+  if (sketchWindow?.end) {
+    const {
+      start: [a, b],
+      end: [x, y],
+    } = sketchWindow;
+    const crossing = x < a;
+    draft.insertAdjacentHTML(
+      "beforeend",
+      '<rect pointer-events="none" x="' +
+        (w / 2 + panX + Math.min(a, x) * scale) +
+        '" y="' +
+        (h / 2 + panY - Math.max(b, y) * scale) +
+        '" width="' +
+        Math.abs(x - a) * scale +
+        '" height="' +
+        Math.abs(y - b) * scale +
+        '" fill-opacity=".12" ' +
+        (crossing
+          ? 'fill="#37b54b" stroke="#148337" stroke-dasharray="5,3"'
+          : 'fill="#438aea" stroke="#125eac"') +
+        "/>",
+    );
+  }
+  if (cornerPicker)
+    draft.insertAdjacentHTML(
+      "beforeend",
+      cornerPicker.markup(([x, y]) => [
+        w / 2 + panX + x * scale,
+        h / 2 + panY - y * scale,
+      ]),
+    );
+}
+
+function convertEdges() {
+  const edges = [];
+  for (const [i, loop] of sketchSupport.loops.entries()) {
+    const entity = profileFromLoop(loop);
+    if (entity.kind === "circle") edges.push({ ...entity, loop: i });
+    else
+      loop.forEach(([x1, y1], k) => {
+        const [x2, y2] = loop[(k + 1) % loop.length];
+        edges.push({ x1, y1, x2, y2, kind: "line", loop: i });
+      });
+  }
+  const pick = new Set();
+  const insert = (sk, construction) => {
+    for (const edge of pick) {
+      const { loop, ...entity } = edge;
+      sk.entities.push({ ...entity, id: nextEntId(sk), construction });
+    }
+  };
+  tool = "";
+  points = [];
+  sketchSel = [];
+  dimPick = null;
+  const picker = {
+    title: "Selected edges",
+    allLabel: "All edges",
+    all() {
+      edges.forEach((e) => pick.add(e));
+    },
+    clear() {
+      pick.clear();
+    },
+    entries: () =>
+      [...pick].map((e) => ({
+        e,
+        label:
+          "Loop " +
+          (e.loop + 1) +
+          " · " +
+          (e.kind === "circle" ? "Circle" : "Edge") +
+          " " +
+          (edges.indexOf(e) + 1),
+      })),
+    remove(row) {
+      pick.delete(row.e);
+    },
+  };
+  let list;
+  openPropertyManager(
+    "Convert Selected Edges",
+    [
+      {
+        title: picker.title,
+        fields: {
+          loop: { label: "Select loop", type: "checkbox", value: false },
+          construction: {
+            label: "For construction",
+            type: "checkbox",
+            value: false,
+          },
+        },
+      },
+    ],
+    (v) => commitSketchMutation((sk) => insert(sk, v.construction)),
+    {
+      icon: "Convert Entities",
+      info: "Pick individual edges or enable Select loop to convert complete boundaries, including holes.",
+      onPreview(v) {
+        list ??= selectionBox(propForm, picker, () => propForm.oninput());
+        propForm.querySelector(".pm-ok").disabled = !list();
+        dimPreviewSketch = structuredClone(
+          activeSketch() || { entities: [], dimensions: [], relations: [] },
+        );
+        insert(dimPreviewSketch, v.construction);
+        draw();
+      },
+      onCleanup() {
+        sketchEditPick = dimPreviewSketch = null;
+        draw();
+      },
+    },
+  );
+  sketchEditPick = (pt, tol) => {
+    const hit = hitTestSketchEntity({ entities: edges }, pt, tol);
+    if (!hit) return notice("Choose a boundary on the supporting face.");
+    const group = propForm.elements.loop.checked
+      ? edges.filter((e) => e.loop === hit.entity.loop)
+      : [hit.entity];
+    const remove = group.every((e) => pick.has(e));
+    for (const edge of group) remove ? pick.delete(edge) : pick.add(edge);
+    propForm.oninput();
+  };
 }
 
 function startSketchCorners(name) {
@@ -3207,9 +3464,57 @@ function drawEntity(p) {
   }
 }
 
-let powerTrimActive = false, ignoreDimensionClick = false;
+function editSketchEntity(id) {
+  const sk = activeSketch();
+  const editor = entityEditor(sk, id, activeUnit());
+  let result;
+  const kind = sk.entities.find((e) => e.id === id).kind;
+  openPropertyManager(
+    "Edit " + kind,
+    [{ title: "Parameters", fields: editor.fields }],
+    () =>
+      commitSketchMutation((s) => {
+        s.entities = result.entities;
+      }),
+    {
+      icon: "Edit Sketch",
+      status: true,
+      onPreview(v) {
+        const message = propForm.querySelector(".work-status"),
+          ok = propForm.querySelector(".pm-ok");
+        try {
+          if (v.point != null) {
+            editor.updatePoint(v.point, propForm.elements);
+            v.px = +propForm.elements.px.value;
+            v.py = +propForm.elements.py.value;
+          }
+          if (!propForm.checkValidity())
+            throw Error("Enter valid coordinates.");
+          result = dimPreviewSketch = editor.plan(v);
+          ok.disabled = false;
+          message.textContent = "Preview · " + id + " · " + activeUnit().len;
+        } catch (e) {
+          ok.disabled = true;
+          dimPreviewSketch = null;
+          message.textContent = e.message;
+        }
+        message.classList.toggle("invalid", ok.disabled);
+        draw();
+      },
+      onCleanup() {
+        dimPreviewSketch = null;
+        draw();
+      },
+    },
+  );
+}
 
-const pickRadius = (e) => e.pointerType === "touch" ? 15 : 8;
+let sketchWindow = null,
+  lastEntityTap = null;
+let powerTrimActive = false,
+  ignoreDimensionClick = false;
+
+const pickRadius = (e) => (e.pointerType === "touch" ? 15 : 8);
 draft.onpointerleave = () => cornerPicker?.move(null);
 draft.onpointerdown = (e) => {
   if (sketchEditPick && e.button === 0)
@@ -3229,8 +3534,13 @@ draft.onpointerdown = (e) => {
     dimPick = null;
     ignoreDimensionClick = true;
     const center = label.querySelector("text").getScreenCTM();
-    dimDrag = { index: +label.dataset.dimIdx, x: e.clientX, y: e.clientY,
-      dx: center.e - e.clientX, dy: center.f - e.clientY };
+    dimDrag = {
+      index: +label.dataset.dimIdx,
+      x: e.clientX,
+      y: e.clientY,
+      dx: center.e - e.clientX,
+      dy: center.f - e.clientY,
+    };
     draft.setPointerCapture(e.pointerId);
     return;
   }
@@ -3256,47 +3566,79 @@ draft.onpointerdown = (e) => {
 
   // Live entity dragging when in Select mode inside active sketch (under-defined blue entities move smoothly!)
   if (!tool && sk) {
-    const hit = hitTestSketchEntity(sk, p, 8 / scale);
+    const hit = hitTestSketchEntity(sk, p, pickRadius(e) / scale);
+    const add = e.shiftKey || e.ctrlKey || e.metaKey;
     if (hit) {
-      if (e.shiftKey || e.ctrlKey) {
-        if (!sketchSel.includes(hit.entity.id)) sketchSel.push(hit.entity.id);
-        else sketchSel = sketchSel.filter((id) => id !== hit.entity.id);
-      } else {
-        sketchSel = [hit.entity.id];
+      const id = hit.entity.id;
+      // Redrawing the SVG removes the original pointer target, so some
+      // browsers do not dispatch a native double-click on that element.
+      const previous = lastEntityTap;
+      lastEntityTap = add ? null : { id, p, time: e.timeStamp };
+      if (
+        !add &&
+        previous?.id === id &&
+        e.timeStamp - previous.time < 400 &&
+        dist(previous.p, p) * scale < 5
+      ) {
+        lastEntityTap = null;
+        return editSketchEntity(id);
       }
-      if (!hit.entity._defined) {
+      if (add)
+        sketchSel = sketchSel.includes(id)
+          ? sketchSel.filter((k) => k !== id)
+          : [...sketchSel, id];
+      else if (!sketchSel.includes(id)) sketchSel = [id];
+      const parts = sk.entities.filter((ent) => sketchSel.includes(ent.id));
+      if (!add && parts.every((ent) => !ent._defined)) {
         sketchDrag = {
-          entity: hit.entity,
           start: p,
-          orig: structuredClone(hit.entity),
+          parts,
+          originals: structuredClone(parts),
           before: JSON.stringify(doc),
+          single: id,
         };
+        draft.setPointerCapture(e.pointerId);
       }
-      draw(p);
-      ui();
     } else {
-      sketchSel = [];
-      draw(p);
-      ui();
+      lastEntityTap = null;
+      if (!add) sketchSel = [];
+      sketchWindow = { start: p, original: sketchSel.slice() };
+      draft.setPointerCapture(e.pointerId);
     }
+    draw(p);
+    ui();
   }
 };
 
 draft.onpointermove = (e) => {
-  if (cornerPicker) return cornerPicker.move(sketchCursor(e), pickRadius(e) / scale);
+  if (cornerPicker)
+    return cornerPicker.move(sketchCursor(e), pickRadius(e) / scale);
   if (sketchEditPick) return;
   if (!sizeBox.hidden || !modifyDimEl.hidden) return;
   if (dimDrag) {
-    if (Math.hypot(e.clientX - dimDrag.x, e.clientY - dimDrag.y) > 3 || dimDrag.point) {
+    if (
+      Math.hypot(e.clientX - dimDrag.x, e.clientY - dimDrag.y) > 3 ||
+      dimDrag.point
+    ) {
       const [tx, ty] = sketchCursor(e);
-      dimDrag.point = { tx: tx + dimDrag.dx / scale, ty: ty - dimDrag.dy / scale };
+      dimDrag.point = {
+        tx: tx + dimDrag.dx / scale,
+        ty: ty - dimDrag.dy / scale,
+      };
       dimPreviewSketch = structuredClone(activeSketch());
       Object.assign(dimPreviewSketch.dimensions[dimDrag.index], dimDrag.point);
       draw();
     }
     return;
   }
-  if (!sketchPan && !sketchDrag && !dimPick && (!tool || tool === "Smart Dimension") && e.target.closest?.("[data-dim-idx]")) return;
+  if (
+    !sketchPan &&
+    !sketchDrag &&
+    !dimPick &&
+    (!tool || tool === "Smart Dimension") &&
+    e.target.closest?.("[data-dim-idx]")
+  )
+    return;
   if (sketchPan) {
     panX = e.clientX - sketchPan[0];
     panY = e.clientY - sketchPan[1];
@@ -3305,19 +3647,45 @@ draft.onpointermove = (e) => {
   }
   const p = sketchCursor(e);
   lastSketchCursor = p;
-  $("#coords").textContent = `X: ${fmtLen(p[0])}  Y: ${fmtLen(p[1])}  Z: ${fmtLen(planeOffset)}`;
+  $("#coords").textContent =
+    `X: ${fmtLen(p[0])}  Y: ${fmtLen(p[1])}  Z: ${fmtLen(planeOffset)}`;
 
+  if (sketchWindow && activeSketch()) {
+    if (dist(p, sketchWindow.start) * scale < 4 && !sketchWindow.end) return;
+    sketchWindow.end = p;
+    const hits = windowSelection(
+      activeSketch().entities,
+      sketchWindow.start,
+      p,
+    );
+    sketchSel = [...new Set([...sketchWindow.original, ...hits])];
+    notice(
+      (p[0] < sketchWindow.start[0] ? "Crossing" : "Window") +
+        " · " +
+        hits.length +
+        " entities",
+    );
+    return draw(p);
+  }
   if (powerTrimActive && tool === "Trim Entities") modifyEdge(p);
 
   // Drag under-defined sketch entity live
   if (sketchDrag && activeSketch()) {
     const dx = p[0] - sketchDrag.start[0];
     const dy = p[1] - sketchDrag.start[1];
-    const o = sketchDrag.orig;
-    const ent = sketchDrag.entity;
-    Object.assign(
-      ent,
-      transformEntity(o, ([x, y]) => [x + dx, y + dy]),
+    if (!sketchDrag.moved && Math.hypot(dx, dy) * scale < 3) return;
+    sketchDrag.moved = true;
+    lastEntityTap = null;
+    const step = snap && !e.altKey ? 5 : 0.001;
+    const delta = [dx, dy].map((n) => Math.round(n / step) * step);
+    sketchDrag.parts.forEach((ent, i) =>
+      Object.assign(
+        ent,
+        transformEntity(sketchDrag.originals[i], ([x, y]) => [
+          x + delta[0],
+          y + delta[1],
+        ]),
+      ),
     );
     solveSketch(activeSketch());
     draw(p);
@@ -3360,15 +3728,25 @@ draft.onpointermove = (e) => {
 
 window.addEventListener("pointerup", (event) => {
   if (dimDrag && activeSketch()) {
-    const {index, point} = dimDrag;
+    const { index, point } = dimDrag;
     dimDrag = dimPreviewSketch = null;
-    if (point) commitSketchMutation(s => Object.assign(s.dimensions[index], point));
+    if (point)
+      commitSketchMutation((s) => Object.assign(s.dimensions[index], point));
     else openModifyDimension(index, event.clientX, event.clientY);
     return;
   }
   powerTrimActive = false;
   sketchPan = null;
+  if (sketchWindow) {
+    sketchWindow = null;
+    draw();
+    ui();
+  }
   if (sketchDrag && activeSketch()) {
+    if (!sketchDrag.moved) {
+      sketchSel = [sketchDrag.single];
+      draw();
+    }
     saveSketchStep(sketchDrag.before);
     sketchDrag = null;
     autosave();
@@ -3376,7 +3754,16 @@ window.addEventListener("pointerup", (event) => {
   }
 });
 
+draft.onpointercancel = () => {
+  if (sketchWindow) sketchSel = sketchWindow.original;
+  if (sketchDrag) doc = JSON.parse(sketchDrag.before);
+  sketchWindow = sketchDrag = sketchPan = dimDrag = null;
+  if (!propOpen) dimPreviewSketch = null;
+  powerTrimActive = false;
+  draw();
+};
 draft.oncontextmenu = (e) => e.preventDefault();
+
 draft.onwheel = (e) => {
   e.preventDefault();
   const r = draft.getBoundingClientRect(),
@@ -3394,7 +3781,11 @@ draft.onwheel = (e) => {
 };
 
 draft.ondblclick = (e) => {
-  if (!modifyDimEl.hidden) return;
+  if (!modifyDimEl.hidden||propOpen) return;
+  if (!tool && activeSketch() && !e.target.closest?.("[data-dim-idx]")) {
+    const hit=hitTestSketchEntity(activeSketch(),sketchCursor(e),pickRadius(e)/scale);
+    if(hit)return editSketchEntity(hit.entity.id);
+  }
   if (
     ["Line", "Centerline", "Polygon", "Spline"].includes(tool) &&
     points.length >= 2
@@ -3435,30 +3826,7 @@ draft.onclick = (e) => {
     points.push(p);
     if (points.length === 2) {
       const [a, b] = points;
-      const isClosedLoop = false;
-      commitSketchMutation((sk) => {
-        const ent = {
-          id: nextEntId(sk),
-          kind: tool === "Centerline" ? "centerline" : "line",
-          x1: a[0],
-          y1: a[1],
-          x2: b[0],
-          y2: b[1],
-        };
-        sk.entities.push(ent);
-        // Auto-apply SolidWorks H / V geometric relations!
-        if (Math.abs(a[1] - b[1]) < 0.05 && Math.abs(a[0] - b[0]) > 0.5) {
-          sk.relations.push({ type: "Horizontal", a: ent.id });
-        } else if (Math.abs(a[0] - b[0]) < 0.05 && Math.abs(a[1] - b[1]) > 0.5) {
-          sk.relations.push({ type: "Vertical", a: ent.id });
-        }
-        if (Math.hypot(a[0], a[1]) < 0.05) {
-          sk.relations.push({ type: "Coincident", a: ent.id, toOrigin: true });
-        }
-      });
-      // If snapped back to an existing endpoint closing a loop, stop chain; otherwise continue chaining!
-      if (lastSnap?.kind === "endpoint" || isClosedLoop) points = [];
-      else points = [b];
+      finishLine(a,b,!e.altKey);
       draw(p);
     } else {
       draw(p);
@@ -3479,6 +3847,55 @@ draft.onclick = (e) => {
   }
 };
 
+function finishLine(a, b, infer = true, dimensioned = false) {
+  let closed = false;
+  commitSketchMutation((sk) => {
+    const ent = {
+      id: nextEntId(sk),
+      kind: tool === "Centerline" ? "centerline" : "line",
+      x1: a[0],
+      y1: a[1],
+      x2: b[0],
+      y2: b[1],
+    };
+    if (infer) {
+      for (const [i, p] of [a, b].entries()) {
+        const other = sk.entities.find(
+          (e) =>
+            e.kind === ent.kind &&
+            [1, 2].some((k) => dist([e["x" + k], e["y" + k]], p) < 1e-6),
+        );
+        if (!other) continue;
+        const endA = dist([other.x1, other.y1], p) < 1e-6 ? 1 : 2;
+        sk.relations.push({
+          type: "Coincident",
+          a: other.id,
+          b: ent.id,
+          endA,
+          endB: i + 1,
+        });
+        if (i) closed = true;
+      }
+      if (Math.abs(a[1] - b[1]) < 1e-6)
+        sk.relations.push({ type: "Horizontal", a: ent.id });
+      if (Math.abs(a[0] - b[0]) < 1e-6)
+        sk.relations.push({ type: "Vertical", a: ent.id });
+      if (Math.hypot(...a) < 1e-6)
+        sk.relations.push({ type: "Coincident", a: ent.id, toOrigin: true });
+    }
+    sk.entities.push(ent);
+    if (dimensioned)
+      sk.dimensions.push({
+        entityId: ent.id,
+        kind: "lineLength",
+        orient: "A",
+        value: dist(a, b),
+        name: "D" + (sk.dimensions.length + 1) + "@" + sk.name,
+      });
+  });
+  points = closed || lastSnap?.kind === "endpoint" ? [] : [b];
+}
+
 // Numeric input during a two-point command. Keep the live rubber band until
 // the user confirms, then create both the profile and its driving dimensions.
 const sizeBox = $("#size-box");
@@ -3487,14 +3904,21 @@ function dismissSize() {
   sizeBox.innerHTML = "";
 }
 function typeSize(key) {
+  const lineMode = tool === "Line" || tool === "Centerline";
   const circle = tool === "Circle",
     centered = tool === "Center Rectangle";
   const [a, b] = [points[0], lastSketchCursor];
   const sx = Math.sign(b[0] - a[0]) || 1,
     sy = Math.sign(b[1] - a[1]) || 1;
   const factor = centered ? 2 : 1;
-  const height = fmtLen(Math.abs(b[1] - a[1]) * factor);
-  const labels = circle ? ["Diameter"] : ["Width", "Height"];
+  const height = lineMode
+    ? +((Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI).toFixed(6)
+    : fmtLen(Math.abs(b[1] - a[1]) * factor);
+  const labels = lineMode
+    ? ["Length", "Angle (°)"]
+    : circle
+      ? ["Diameter"]
+      : ["Width", "Height"];
   sizeBox.innerHTML =
     labels
       .map(
@@ -3527,19 +3951,25 @@ function typeSize(key) {
   inputs[0].focus();
   inputs[0].setSelectionRange(key.length, key.length);
   function update() {
-    const [w, h] = inputs.map((i) =>
-      parseDimensionExpr(i.value, activeUnit().factor),
+    const [w, h] = inputs.map((i, k) =>
+      parseDimensionExpr(i.value, lineMode && k ? 1 : activeUnit().factor),
     );
     if (
       !Number.isFinite(w) ||
       w < 0.1 ||
       w > 100000 ||
-      (!circle && (!Number.isFinite(h) || h < 0.1 || h > 100000))
+      (!circle &&
+        (!Number.isFinite(h) || (!lineMode && h < 0.1) || Math.abs(h) > 100000))
     )
       return;
-    const end = circle
-      ? [a[0] + w / 2, a[1]]
-      : [a[0] + (sx * w) / factor, a[1] + (sy * h) / factor];
+    const end = lineMode
+      ? [
+          a[0] + w * Math.cos((h * Math.PI) / 180),
+          a[1] + w * Math.sin((h * Math.PI) / 180),
+        ]
+      : circle
+        ? [a[0] + w / 2, a[1]]
+        : [a[0] + (sx * w) / factor, a[1] + (sy * h) / factor];
     draw(end);
     return end;
   }
@@ -3562,6 +3992,11 @@ function typeSize(key) {
       if (!end)
         return notice("Enter a positive dimension from 0.1 to 100000 mm");
       dismissSize();
+      if (lineMode) {
+        lastSnap = null;
+        finishLine(a, end, true, true);
+        return draw(end);
+      }
       points.push(end);
       finish(true);
     }
@@ -3606,7 +4041,7 @@ function finish(dimensioned = false) {
         fillets: [0, 0, 0, 0],
       };
       if (Math.hypot(a[0], a[1]) < 0.05) {
-        sk.relations.push({ type: "Coincident", a: ent.id, toOrigin: true });
+        sk.relations.push({ type: "Coincident", a: ent.id, toOrigin: true, right:b[0]<a[0], top:b[1]<a[1] });
       }
     } else if (curTool === "Center Rectangle") {
       const dx = Math.abs(b[0] - a[0]),
@@ -3630,7 +4065,7 @@ function finish(dimensioned = false) {
         kind: "circle",
         cx: a[0],
         cy: a[1],
-        r: Math.max(0.5, dist(a, b)),
+        r: dist(a,b),
       };
       if (Math.hypot(a[0], a[1]) < 0.05) {
         sk.relations.push({ type: "Coincident", a: ent.id, toOrigin: true });
@@ -4017,7 +4452,9 @@ function normalView(support) {
   const frame = new T.Matrix4().fromArray(support.matrix);
   const z = new T.Vector3().setFromMatrixColumn(frame, 2);
   orbit.target.setFromMatrixPosition(frame);
-  camera.position.copy(orbit.target).addScaledVector(z, 1200);
+  const distance = Math.max(1200, new T.Box3().setFromObject(model).getSize(new T.Vector3()).length() * 1.1);
+  camera.far = Math.max(20000, 3 * distance);
+  camera.position.copy(orbit.target).addScaledVector(z, distance);
   camera.quaternion.setFromRotationMatrix(frame);
   camera.updateMatrixWorld();
   camera.zoom = Math.min(
@@ -5190,7 +5627,7 @@ function editRevolve(f, cut, editing = false, opIndex = -1) {
           if (!propForm.checkValidity())
             throw Error("Check the axis and angle.");
           previewGroup.add(
-            new T.Mesh(geometry({ ...f, ...params(v), ops: [] }), mat),
+            new T.Mesh(geometry({ ...f, ...params(v), ops: editing&&opIndex<0?f.ops:[] }), mat),
           );
           ok.disabled = false;
           msg.textContent =
@@ -5222,7 +5659,11 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
   const targets = doc.items
     .map((v, i) => i)
     .filter(
-      (i) => i !== sourceIndex && !line(doc.items[i]) && !isSurface(doc.items[i]) && !doc.items[i].hidden,
+      (i) =>
+        i !== sourceIndex &&
+        !line(doc.items[i]) &&
+        !isSurface(doc.items[i]) &&
+        !doc.items[i].hidden,
     );
   const names = targets.map((i) => doc.items[i].name);
   if (!editing && cut && !names.length)
@@ -5236,7 +5677,14 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
   const canMerge = !editing && !cut && targets.length > 0;
   const frame = profileFrame(f);
   const z = new T.Vector3().setFromMatrixColumn(frame, 2);
-  const base = geometry({ ...f, ops: [], edgeBlends: [], shell: 0, depth: 0, faceOffset: 0 });
+  const base = geometry({
+    ...f,
+    ops: [],
+    edgeBlends: [],
+    shell: 0,
+    depth: 0,
+    faceOffset: 0,
+  });
   const center = new T.Box3()
     .setFromBufferAttribute(base.attributes.position)
     .getCenter(new T.Vector3());
@@ -5265,11 +5713,18 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
   conditions.push("Up to Surface", "Offset from Surface");
   const contours = contourControls(f, extractSketchShapes(f), frame);
   let endZ = f.endZ;
-  const isSurfaceEnd = condition => condition === "Up to Surface" || condition === "Offset from Surface";
+  const isSurfaceEnd = (condition) =>
+    condition === "Up to Surface" || condition === "Offset from Surface";
   const groups = [
     {
       title: "From",
-      fields: { offset: { label: "Offset (mm)", value: f.faceOffset || 0 } },
+      fields: {
+        offset: {
+          internalLength: true,
+          label: "Offset",
+          value: f.faceOffset || 0,
+        },
+      },
     },
     {
       title: "Direction 1",
@@ -5279,8 +5734,17 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
           options: conditions,
           value: Math.max(0, conditions.indexOf(f.endCondition)),
         },
-        depth: { label: "Depth (D1, mm)", value: f.depth || 25, min: 0.1 },
-        clearance: { label: "Clearance (mm)", value: f.clearance || 0 },
+        depth: {
+          internalLength: true,
+          label: "Depth D1",
+          value: f.depth || 25,
+          min: 0.1,
+        },
+        clearance: {
+          internalLength: true,
+          label: "Clearance",
+          value: f.clearance || 0,
+        },
         reverse: {
           label: "Reverse Direction",
           type: "checkbox",
@@ -5311,7 +5775,8 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
       title: "Direction 2 & Thin Feature",
       fields: {
         depth2: {
-          label: "D2 (mm)",
+          internalLength: true,
+          label: "D2",
           value: f.endCondition === "Through All - Both" ? 0 : f.depth2 || 0,
           min: 0,
         },
@@ -5321,7 +5786,8 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
           value: f.thin ?? !f.closed,
         },
         thinWall: {
-          label: "Thickness (mm)",
+          internalLength: true,
+          label: "Thickness",
           value: f.thinWall || 3,
           min: 0.05,
         },
@@ -5336,19 +5802,24 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
     const both = endCondition === "Through All - Both";
     const surface = isSurfaceEnd(endCondition);
     const depth = surface
-      ? (endZ == null ? 0 : Math.abs(endZ - v.offset) - (endCondition === "Offset from Surface" ? v.clearance : 0))
-      : both ? Math.max(
-          throughDepth(mesh, frame, false, v.offset),
-          throughDepth(mesh, frame, true, v.offset),
-        )
-      : endCondition === "Through All"
-        ? throughDepth(mesh, frame, v.reverse, v.offset)
-        : v.depth;
+      ? endZ == null
+        ? 0
+        : Math.abs(endZ - v.offset) -
+          (endCondition === "Offset from Surface" ? v.clearance : 0)
+      : both
+        ? Math.max(
+            throughDepth(mesh, frame, false, v.offset),
+            throughDepth(mesh, frame, true, v.offset),
+          )
+        : endCondition === "Through All"
+          ? throughDepth(mesh, frame, v.reverse, v.offset)
+          : v.depth;
     return {
       endCondition,
       contours: contours?.indices(v),
       endZ: surface ? endZ : undefined,
-      clearance: endCondition === "Offset from Surface" ? v.clearance : undefined,
+      clearance:
+        endCondition === "Offset from Surface" ? v.clearance : undefined,
       depth,
       depth2: both ? depth : v.depth2,
       draft: v.draft,
@@ -5401,8 +5872,10 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
         fields.depth2.disabled = both;
         const mid = params.endCondition === "Mid Plane";
         const surface = isSurfaceEnd(params.endCondition);
-        fields.clearance.closest(".pm-row").hidden = params.endCondition !== "Offset from Surface";
-        fields.clearance.disabled = params.endCondition !== "Offset from Surface";
+        fields.clearance.closest(".pm-row").hidden =
+          params.endCondition !== "Offset from Surface";
+        fields.clearance.disabled =
+          params.endCondition !== "Offset from Surface";
         if (contours) fields.pickContours.closest(".pm-group").hidden = v.thin;
         fields.depth.disabled = through || surface;
         fields.thinWall.disabled = !v.thin;
@@ -5414,16 +5887,18 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
             camera,
             fields.depth,
             fields.reverse,
+            activeUnit(),
           );
         const delta = mid ? (params.depth + params.depth2) / 2 : params.depth;
         const dir = z.clone().multiplyScalar(!mid && params.reverse ? -1 : 1);
         depthHandle.update(
           center.clone().addScaledVector(z, v.offset),
           dir,
-          Math.max(0,delta),
+          Math.max(0, delta),
           surface ? fmtLen(params.depth) + " " + activeUnit().len : through,
         );
         const valid =
+          propForm.checkValidity() &&
           params.depth > 0 &&
           (v.thin
             ? extractThinFeatureShapes(f, v.thinWall)
@@ -5439,13 +5914,42 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
               ? "Through All in both directions."
               : "Through All · Click the arrow to reverse."
             : "Drag the arrow to set depth. Click it to reverse.";
-        if (surface) propForm.querySelector(".pm-info").textContent = valid
-          ? "Pick another parallel face to change the end. Depth " + fmtLen(params.depth) + " " + activeUnit().len
-          : "Pick a parallel end face and check that the clearance leaves positive depth.";
+        if (surface)
+          propForm.querySelector(".pm-info").textContent = valid
+            ? "Pick another parallel face to change the end. Depth " +
+              fmtLen(params.depth) +
+              " " +
+              activeUnit().len
+            : "Pick a parallel end face and check that the clearance leaves positive depth.";
         if (valid) {
           let g;
           try {
-            g = geometry({ ...f, ...params, ops: [] });
+            g = geometry({
+              ...f,
+              ...params,
+              ops: editing && !embedded ? f.ops : [],
+            });
+            if (cut && !editing) {
+              const target = model.children.find(
+                (o) => o.userData.id === targets[v.target],
+              );
+              const overlap = new T.Box3()
+                .setFromBufferAttribute(g.attributes.position)
+                .intersect(
+                  new T.Box3().setFromBufferAttribute(
+                    target.geometry.attributes.position,
+                  ),
+                );
+              if (
+                overlap.isEmpty() ||
+                Math.min(...overlap.getSize(new T.Vector3()).toArray()) < 1e-7
+              ) {
+                g.dispose();
+                throw Error(
+                  "The cut misses the selected body. Check direction, position and depth.",
+                );
+              }
+            }
           } catch (error) {
             propForm.querySelector(".pm-ok").disabled = true;
             propForm.querySelector(".pm-info").textContent = error.message;
@@ -5453,7 +5957,7 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
           }
           const mesh = new T.Mesh(g, previewMat);
           mesh.renderOrder = 3;
-          const lines = new T.LineSegments(new T.EdgesGeometry(g, 20), edgeMat);
+          const lines = new T.LineSegments(modelEdges(g), edgeMat);
           lines.renderOrder = 4;
           previewGroup.add(mesh, lines);
         }
@@ -5471,9 +5975,12 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
       },
     },
   );
-  pickFeatureTarget(targets, contours, (support,hit) => {
+  pickFeatureTarget(targets, contours, (support, hit) => {
     if (!isSurfaceEnd(conditions[+fields.endCondition.value])) return false;
-    if (!support || Math.abs(new T.Vector3().fromArray(support.matrix,8).dot(z)) < 0.999999) {
+    if (
+      !support ||
+      Math.abs(new T.Vector3().fromArray(support.matrix, 8).dot(z)) < 0.999999
+    ) {
       notice("Choose a flat face parallel to the sketch.");
       return true;
     }
@@ -5550,7 +6057,7 @@ function toggleMeasure() {
   measuring = openMeasure({
     viewport: area, canvas, draft, sheet: sheet2d, model, camera, scene,
     mode: isDrawingDoc() ? "sheet" : inSketchMode ? "sketch" : "model",
-    pick, doc, initial: inSketchMode || isDrawingDoc() ? null : initial,
+    pick, doc, download, initial: inSketchMode || isDrawingDoc() ? null : initial,
     sketch: activeSketch(), frame: sketchStart?.frame,
     sectionLayer, zonal: sectionState.zonal, unit: activeUnit(),
     ico, escape, notice, render, close: toggleMeasure, addSensor: editSensor,
@@ -5560,6 +6067,7 @@ function toggleMeasure() {
 
 function act(n) {
   if (modal.open) return;
+  lastEntityTap=null;
   dismissSize();
   faceBar.hidden = true;
   if (n === "Measure") return toggleMeasure();
@@ -5632,12 +6140,19 @@ function act(n) {
     }
     return;
   }
-  if (n === "Convert Entities") {
+  if (["Section Properties","Check Geometry","Mass Properties","Properties"].includes(n)) {
+    if (propOpen) return notice("Accept or cancel the preview before evaluating the model.");
+    return evaluateReport(n, {model, doc, selection:sel, support:selectedFace?.support,
+      sketch:inSketchMode ? activeSketch() : line(item()) ? item() : null,
+      section:sectionState,openModal,units:UNITS,escape,download,notice});
+  }
+  if (n === "Convert Entities"||n==="Convert Selected Edges") {
     if (!inSketchMode && selectedFace?.support) enterSketchMode();
     if (!sketchSupport?.loops.length)
       return notice(
         "Select a flat face and start a sketch to convert its edges.",
       );
+    if(n==="Convert Selected Edges")return convertEdges();
     return commitSketchMutation((sk) => {
       for (const loop of sketchSupport.loops)
         sk.entities.push({ id: nextEntId(sk), ...profileFromLoop(loop) });
@@ -5712,7 +6227,14 @@ function act(n) {
     return;
   }
 
-  let editBlend;
+  let editBlend,editHole;
+  if(n.startsWith("hole:")){
+    if(propOpen||inSketchMode)return notice("Finish the current command first.");
+    const [,idx,k]=n.split(":");
+    sel=+idx; editHole=+k;
+    if(!item()?.ops?.[editHole]?.holeSpec||item().hidden)return notice("Show the original body to edit the hole.");
+    clearFace();n="Hole Wizard";
+  }
   if (n.startsWith("blend:")) {
     if (propOpen || inSketchMode) return notice("Finish or cancel the current command first.");
     const [, idx, k] = n.split(":");
@@ -5735,6 +6257,11 @@ function act(n) {
       edge.dispatchEvent(new Event("input", { bubbles: true }));
     }
     return;
+  }
+  if (n.startsWith("edit-shell:")&&!propOpen&&!inSketchMode){
+    sel=+n.split(":")[1];
+    clearFace();
+    return act("Shell");
   }
   if (n.startsWith("preset:") && !propOpen && !inSketchMode) {
     sel = +n.slice(7);
@@ -5960,6 +6487,9 @@ function act(n) {
   // Edit Sketch on any selected Sketch / Extrude / Revolve feature!
   if (n === "Edit Sketch" && inSketchMode) return;
   if (n === "Edit Sketch") {
+    const inputs=inputSketches(item(),doc.items);
+    if(inputs.length===1)return enterSketchMode(inputs[0]);
+    if(inputs.length>1)return openPropertyManager("Edit Sketch",[{title:"Input sketches",fields:{profile:{label:"Sketch",options:inputs.map(i=>doc.items[i].name),value:0}}}],v=>enterSketchMode(inputs[v.profile]));
     if (sel >= 0 && doc.items[sel]?.type === "Sketch") {
       enterSketchMode(sel, "");
       return;
@@ -6017,6 +6547,8 @@ function act(n) {
     if (!s || s.type !== "Sketch") return notice("Choose a sketch first.");
     const contours = extractSketchShapes(s);
     const holes = contours.reduce((n, c) => n + c.holes.length, 0);
+    const issues=sketchIssues(s);
+    const affected=[...new Set([...issues.values()].flatMap(set=>[...set]))];
     const ends = s.entities
       .filter(
         (e) =>
@@ -6041,15 +6573,22 @@ function act(n) {
         gaps.length +
         " open endpoints</p><p>" +
         (gaps.length
-          ? "Open ends (mm) " +
+          ? "Open ends ("+activeUnit().len+") " +
             gaps
               .slice(0, 12)
-              .map((a) => a.map((x) => x.toFixed(2)).join(", "))
+              .map((a) => a.map(fmtLen).join(", "))
               .join(" / ")
           : "No isolated endpoints detected.") +
-        "</p><p>Check for crossing contours before creating a solid.</p>",
-      null,
-      { okText: "Close", cancelText: "" },
+        "</p>"+[...issues].map(([reason,ids])=>"<p>"+reason+" · "+escape([...ids].slice(0,20).join(", "))+"</p>").join("")+
+        "<p>Checks sampled curves and straight segments. Open chains may be used for thin features.</p>",
+      () => {
+        if(!affected.length)return;
+        if(!inSketchMode)enterSketchMode(sel);
+        act("Select");
+        sketchSel=affected;
+        draw();ui();
+      },
+      { okText: affected.length?"Select affected":"Close", cancelText: affected.length?"Close":"" },
     );
   }
 
@@ -6113,10 +6652,11 @@ function act(n) {
     return;
   }
   const modifier = n === "Shell";
+  const primitiveEdit=n==="Edit Feature"&&["Block","Cylinder","Sphere"].includes(f?.type);
   if ((pattern || modifier) && (!f || line(f)))
     return notice("Select a solid body first.");
   if (
-    bodyCommands.has(n) ||
+    primitiveEdit || bodyCommands.has(n) ||
     modifier ||
     pattern ||
     specialtyCommands.has(n) ||
@@ -6125,13 +6665,13 @@ function act(n) {
     if (propOpen) return notice("Accept or cancel the current command first.");
     if (exploded) return notice("Collapse the exploded view first.");
     const edit = n === "Edit Feature";
-    const command = edit ? f.command : n;
+    const command = primitiveEdit?f.type:edit ? f.command : n;
     const limit = rollbackIdx ?? doc.items.length;
     const index = sel;
     try {
       return openWorkshop(command, {
         panel: bodyCommands.has(command)
-          ? bodyPanel(command, doc.items.slice(0, limit), f, bounds)
+          ? bodyPanel(command, doc.items.slice(0, limit), f, bounds,edit)
           : placement
           ? placementPanel(n, f, doc.items.slice(0, limit), bounds(f))
           : modifier
@@ -6192,12 +6732,18 @@ function act(n) {
               if (result.consume) removeItem(doc.items.indexOf(result.consume));
               sel = doc.items.indexOf(result.items[0]);
             } else if (result.copies) {
-              for (const part of result.items) sel = doc.items.push(part) - 1;
+              for (const part of result.items) {
+                if(pattern) linkInstance(doc,f,part,command);
+                else independentCopy(part);
+                sel = doc.items.push(part) - 1;
+              }
             } else if (edit || result.replace) {
               doc.items[index] = result.items[0];
               sel = index;
               if (f.type === "SheetMetal") expandedNodes.add("feat-" + sel);
             } else {
+              if(result.items[0]?.type==="Form")
+                for(const parent of result.hide||[])featureId(doc,parent);
               const added = structuredClone(result.items);
               for (const source of result.hide || []) source.hidden = true;
               for (const part of added) {
@@ -6333,10 +6879,11 @@ function act(n) {
       $("#file").click();
       return;
 
+    case "Export Selected STL":
     case "Export STL": {
       const meshes = new T.Group();
       model.children
-        .filter((o) => o.isMesh)
+        .filter((o) => o.isMesh && o.visible && (n === "Export STL" || o.userData.id === sel))
         .forEach((o) => meshes.add(new T.Mesh(o.geometry)));
       if (!meshes.children.length)
         return notice("Create or show a solid body before exporting STL");
@@ -6447,14 +6994,26 @@ function act(n) {
     case "Isometric":
       return fit("Isometric");
     case "Wireframe":
-      displayStyle =
-        displayStyle === "Wireframe" ? "Shaded With Edges" : "Wireframe";
+      if (displayStyle === "Wireframe") displayStyle = priorShading;
+      else { priorShading=displayStyle; displayStyle="Wireframe"; }
       return rebuild();
     case "Edges":
       displayStyle =
         displayStyle === "Shaded With Edges" ? "Shaded" : "Shaded With Edges";
       return rebuild();
+    case "Zebra Settings": {
+      const before = {zebraMode, zebraSettings, displayStyle};
+      const show = v => { zebraMode=true; zebraSettings=v; displayStyle="Shaded"; rebuild(); };
+      return openPropertyManager(n,[{title:"Reflective stripes",fields:{
+        direction:{label:"Direction (°)",value:zebraSettings.direction,min:-360,max:360},
+        stripes:{label:"Stripe count",value:zebraSettings.stripes,min:1,max:100,step:1},
+        thickness:{label:"Light band (%)",value:zebraSettings.thickness,min:1,max:99},
+        invert:{label:"Invert colors",type:"checkbox",value:zebraSettings.invert},
+      }}],show,{icon:"Zebra Stripes", onPreview:v=>{if(propForm.checkValidity())show(v);},
+        onCleanup(){({zebraMode,zebraSettings,displayStyle}=before);rebuild();}});
+    }
     case "Zebra Stripes":
+      if (!zebraMode && displayStyle==="Wireframe") displayStyle=priorShading;
       zebraMode = !zebraMode;
       notice(
         zebraMode
@@ -6551,13 +7110,22 @@ function act(n) {
             v.holeType === 3 ? v.cboreDepth : (preset[3] ?? v.cboreDepth),
         };
       };
-      let host = selectedFace?.support;
+      const saved=editHole==null?null:f.ops[editHole].holeSpec;
+      const defaults=saved?.values||{};
+      const unit=activeUnit();
+      const showLength=n=>+(n*unit.factor).toPrecision(10);
+      let host = saved?.host||selectedFace?.support;
+      if(saved?.host){
+        // A transformed body carries the tool pose with it.
+        const moved=profileFrame(f.ops[editHole].item).multiply(new T.Matrix4().fromArray(saved.toolFrame).invert());
+        host={matrix:moved.multiply(new T.Matrix4().fromArray(saved.host.matrix)).toArray()};
+      }
       let hostPatch = selectedFace?.patch;
       const hit = selectedFace?.point;
       let local = host
         ? new T.Matrix4().fromArray(host.matrix).invert()
         : null;
-      const initial = host ? hit.clone().applyMatrix4(local) : null;
+      const initial = host && hit ? hit.clone().applyMatrix4(local) : null;
       let extent = host
         ? throughDepth(
             model.children.find((o) => o.userData.id === sel),
@@ -6566,7 +7134,7 @@ function act(n) {
             0,
           )
         : sz.y + 1;
-      const positions = [];
+      const positions=structuredClone(saved?.positions||[]);
       function holeTools(v) {
         const locations = v.multi
           ? [...positions, { x: v.x, z: v.z }]
@@ -6607,6 +7175,7 @@ function act(n) {
             v.holeType === 3 ? cbDepth : extent,
           ),
         ];
+        if(v.holeType!==3)tools[0].item.throughHole=true;
         if (v.holeType === 1)
           tools.push(make("Counterbore Head", Math.max(cbDia, dia), cbDepth));
         if (v.holeType === 2)
@@ -6624,7 +7193,7 @@ function act(n) {
       const placeHole = ({hit, support, patch, item}) => {
         if (!support || item !== f) return notice("Pick a flat face on the active solid.");
         const controls = propForm.elements;
-        if (hostPatch !== patch) {
+        if (hostPatch !== patch && !(host && support.matrix.every((x,i)=>Math.abs(x-host.matrix[i])<1e-5))) {
           if (controls.multi.checked && positions.length)
             return notice("Finish these holes or clear Keep previous positions before switching faces.");
           host = support;
@@ -6632,18 +7201,18 @@ function act(n) {
           positions.length = 0;
           local = new T.Matrix4().fromArray(host.matrix).invert();
           extent = throughDepth(hit.object, local.clone().invert(), true, 0);
-          controls.x.previousElementSibling.textContent = "Face X (mm)";
-          controls.z.previousElementSibling.textContent = "Face Y (mm)";
+          controls.x.previousElementSibling.textContent = "Face X ("+unit.len+")";
+          controls.z.previousElementSibling.textContent = "Face Y ("+unit.len+")";
           clearFace();
           faceMark = faceOverlay(hit, patch, true, sectionLayer.planesFor(hit.object));
           scene.add(faceMark);
         } else if (controls.multi.checked) {
           if (positions.length >= 31) return notice("Accept these positions before adding more holes.");
-          positions.push({ x: +controls.x.value, z: +controls.z.value });
+          positions.push({ x: +controls.x.value/unit.factor, z: +controls.z.value/unit.factor });
         }
         const p = hit.point.clone().applyMatrix4(local);
-        controls.x.value = p.x.toFixed(2);
-        controls.z.value = p.y.toFixed(2);
+        controls.x.value = showLength(p.x);
+        controls.z.value = showLength(p.y);
         propForm.oninput();
       };
       openPropertyManager(
@@ -6660,44 +7229,52 @@ function act(n) {
                   "Countersink",
                   "Blind Hole",
                 ],
-                value: 0,
+                value: defaults.holeType??0,
               },
               isoSize: {
                 label: "Standard Size",
                 options: ISO_SIZES.map((s) => s[0]),
-                value: 0,
+                value: defaults.isoSize??0,
               },
-              diameter: { label: "Diameter (mm)", value: 10, min: 0.5 },
+              diameter: { internalLength:true, label: "Diameter", value: defaults.diameter??10, min: 0.01 },
               sinkAngle: {
                 label: "Included angle (°)",
-                value: 90,
+                value: defaults.sinkAngle??90,
                 min: 10,
                 max: 170,
               },
-              cboreDia: { label: "Head Dia (CB/CS)", value: 16, min: 1 },
-              cboreDepth: { label: "Head / Blind Depth", value: 6, min: 0.5 },
+              cboreDia: { internalLength:true,label: "Head diameter", value: defaults.cboreDia??16, min: 0.01 },
+              cboreDepth: { internalLength:true,label: "Head / Blind Depth", value: defaults.cboreDepth??6, min: 0.01 },
             },
           },
           {
             title: "Positions",
             fields: {
               multi: {
-                label: "Keep previous positions", type: "checkbox", value: false,
+                label: "Keep previous positions", type: "checkbox", value: defaults.multi??false,
               },
               x: {
-                label: host ? "Face X (mm)" : "X Position",
-                value: +(initial?.x ?? c.x).toFixed(2),
+                internalLength:true,label: host ? "Face X" : "X Position",
+                value: defaults.x??+(initial?.x ?? c.x).toFixed(5),
               },
               z: {
-                label: host ? "Face Y (mm)" : "Z Position",
-                value: +(initial?.y ?? c.z).toFixed(2),
+                internalLength:true,label: host ? "Face Y" : "Z Position",
+                value: defaults.z??+(initial?.y ?? c.z).toFixed(5),
               },
             },
           },
         ],
         (v) =>
           change(() => {
-            (f.ops ??= []).push(...holeTools(v));
+            const ops=holeTools(v);
+            ops[0].holeSpec={values:v,positions:v.multi?positions:[],count:ops.length,
+              host:host?{matrix:host.matrix}:null,toolFrame:profileFrame(ops[0].item).toArray()};
+            if(saved){
+              f.ops.splice(editHole,saved.count,...ops);
+              for(const blend of f.edgeBlends||[])
+                if(blend.after>=editHole+saved.count)blend.after+=ops.length-saved.count;
+            }else (f.ops??=[]).push(...ops);
+            expandedNodes.add("feat-"+sel);
           }),
         {
           icon: "Hole Wizard",
@@ -6716,11 +7293,25 @@ function act(n) {
               v.holeType !== 3 && (v.holeType !== 1 || !!v.isoSize);
             controls.sinkAngle.disabled = !sink;
             const msg = propForm.querySelector(".work-status");
-            const valid = propForm.checkValidity() && (!head || cbDia > dia);
+            let list=propForm.querySelector(".hole-list");
+            if(!list){
+              list=document.createElement("div");list.className="blend-list hole-list";
+              controls.multi.closest(".pm-group-content").append(list);
+            }
+            list.hidden=!v.multi||!positions.length;
+            list.replaceChildren(...positions.map(({x,z},index)=>{
+              const row=document.createElement("button");row.type="button";
+              row.textContent=(index+1)+" · "+fmtLen(x)+", "+fmtLen(z)+" "+unit.len;
+              row.title="Remove position";
+              row.onclick=()=>{positions.splice(index,1);propForm.oninput();};
+              return row;
+            }));
+            const duplicate=v.multi&&positions.some(p=>Math.hypot(p.x-v.x,p.z-v.z)<1e-6);
+            const valid = !duplicate && propForm.checkValidity() && (!head || cbDia > dia);
             propForm.querySelector(".pm-ok").disabled = !valid;
             msg.classList.toggle("invalid", !valid);
             if (!valid) {
-              msg.textContent =
+              msg.textContent = duplicate?"Select a different hole position.":
                 "Check dimensions. The head must be wider than the bore.";
               return render();
             }
@@ -6728,11 +7319,10 @@ function act(n) {
               (v.multi ? positions.length : 0) +
               1 +
               " × Ø" +
-              dia +
-              " mm" +
-              (head ? " · head Ø" + cbDia + " mm" : "") +
+              showLength(dia)+" "+unit.len +
+              (head ? " · head Ø" + showLength(cbDia)+" "+unit.len : "") +
               (v.holeType === 1 || v.holeType === 3
-                ? " · depth " + cbDepth + " mm"
+                ? " · depth " + showLength(cbDepth)+" "+unit.len
                 : "");
             previewMat.depthTest = false;
             previewMat.opacity = 0.48;
@@ -6767,34 +7357,6 @@ function act(n) {
     case "Extruded Boss/Base": {
       if (!f || !line(f)) return chooseSupport(n);
       return editExtrusion(f, n === "Extruded Cut");
-    }
-
-    case "Mass Properties":
-    case "Properties": {
-      const targetMeshes = f && !line(f)
-        ? model.children.filter((o) => o.isMesh && o.userData.id === sel)
-        : model.children.filter((o) => o.isMesh);
-      const box = f ? bounds(f) : new T.Box3().setFromObject(model);
-      const s = box.isEmpty() ? new T.Vector3() : box.getSize(new T.Vector3());
-      const mp = massProperties(targetMeshes, doc.material);
-      const u = activeUnit();
-      const vol = mp.volumeMm3 * Math.pow(u.factor, 3);
-      const areaVal = mp.surfaceAreaMm2 * Math.pow(u.factor, 2);
-      const massVal = mp.massGrams * u.massFactor;
-      return openModal(
-        "Mass Properties",
-        `<table class="mp-table">
-          <tr><th>Target</th><td><b>${escape(f?.name || doc.name)}</b></td></tr>
-          <tr><th>Material</th><td>${escape(mp.material)} (${mp.density} g/cm³)</td></tr>
-          <tr><th>Mass</th><td><b>${massVal.toFixed(2)} ${u.mass}</b></td></tr>
-          <tr><th>Volume</th><td>${vol.toFixed(2)} ${u.len}³</td></tr>
-          <tr><th>Surface Area</th><td>${areaVal.toFixed(2)} ${u.len}²</td></tr>
-          <tr><th>Center of Mass</th><td>X: ${fmtLen(mp.centerOfMass.x)}, Y: ${fmtLen(mp.centerOfMass.y)}, Z: ${fmtLen(mp.centerOfMass.z)} ${u.len}</td></tr>
-          <tr><th>Bounding Box (X × Y × Z)</th><td>${fmtLen(s.x)} × ${fmtLen(s.y)} × ${fmtLen(s.z)} ${u.len}</td></tr>
-        </table>`,
-        null,
-        { okText: "Close", cancelText: "" },
-      );
     }
 
     case "Appearance":
@@ -6900,7 +7462,7 @@ function act(n) {
 
     case "Duplicate":
       return change(() => {
-        const copy = structuredClone(f);
+        const copy = independentCopy(structuredClone(f));
         copy.name += "-" + (doc.items.length + 1);
         move(copy, "x", size(f).x + 10);
         sel = doc.items.push(copy) - 1;
@@ -7342,10 +7904,15 @@ function openSaveAsDialog(initialFormatId) {
   syncSaveAsUi();
 }
 
-async function handleImportFile(file, mode = "Open") {
+async function handleImportFile(selection, mode = "Open") {
+  const files = Array.from(selection || []);
+  const assembly = files.find(f => /\.sldasm$/i.test(f.name));
+  const file = assembly || files[0];
   if (!file) return;
   const isOcct = /\.(ige?s|ste?p|bre?p)$/i.test(file.name);
   try {
+    if (files.length > 1 && !assembly)
+      throw Error("Open one document at a time, or select a .SLDASM together with its parts.");
     // 1. Prefer OpenCascade WASM B-Rep kernel for STEP, IGES, and BREP models
     if (isOcct) {
       try {
@@ -7377,10 +7944,11 @@ async function handleImportFile(file, mode = "Open") {
     }
 
     // 2. Full SolidWorks 2014 multi-format reader (SLDPRT/SLDASM/SLDDRW, STEP, IGES, X_T, SAT, VDA, STL, 3MF, AMF, VRML, OBJ, PLY, GLB/GLTF, DAE, USDZ, FBX, OFF, XYZ, DXF, SVG)
-    const res = await importFile(file);
+    const res = await importFile(file, files);
     if (res.kind === "document") {
       const v = res.doc;
-      change(() => {
+      startupPicker.hidden = true;
+      const success = change(() => {
         if (mode === "Open") {
           doc = {
             ...example(),
@@ -7389,7 +7957,8 @@ async function handleImportFile(file, mode = "Open") {
           };
           sel = -1;
           rollbackIdx = null;
-          tab = doc.docType === "Drawing" ? "Sketch" : "Features";
+          exploded = false;
+          tab = doc.docType === "Drawing" ? "Sketch" : doc.docType === "Assembly" ? "Assembly" : "Features";
         } else {
           if (isDrawingDoc() && v.drawing?.entities?.length) {
             ensureDrawing().entities.push(...v.drawing.entities);
@@ -7399,10 +7968,13 @@ async function handleImportFile(file, mode = "Open") {
           }
         }
       }, true);
+      if (!success) throw Error("Could not display this document. Your previous model is still open.");
       if (isDrawingDoc()) fitSheet2d();
-      else if (res.format === "Parasolid") fit("Isometric");
+      else if (res.format === "Parasolid" || res.format === "SOLIDWORKS") fit("Isometric");
       notice(res.summary);
-      if (res.warning) openModal("Parasolid Import", `<p>${escape(res.warning)}</p>`, null, { cancelText: "" });
+      if (autosaveFailed && res.format === "SOLIDWORKS")
+        res.warning += " This model exceeds browser autosave capacity. Use File → Save to download a .scadweb project before closing.";
+      if (res.warning) openModal(res.format + " Import", `<p>${escape(res.warning)}</p>`, null, { cancelText: "" });
       return;
     }
 
@@ -7516,9 +8088,9 @@ async function handleImportFile(file, mode = "Open") {
 
 $("#file").onchange = async (e) => {
   const input = e.target;
-  const f = input.files?.[0];
+  const files = Array.from(input.files || []);
   const mode = input.dataset.mode || "Open";
-  if (f) await handleImportFile(f, mode);
+  if (files.length) await handleImportFile(files, mode);
   input.value = "";
 };
 
@@ -7545,7 +8117,7 @@ window.addEventListener("drop", async (e) => {
   e.preventDefault();
   dragDepth = 0;
   dropOverlay.hidden = true;
-  await handleImportFile(e.dataTransfer.files[0], "Open");
+  await handleImportFile(e.dataTransfer.files, "Open");
 });
 
 window.onkeydown = (e) => {
@@ -7624,6 +8196,7 @@ window.onkeydown = (e) => {
     return;
   }
   if (e.key === "Escape") {
+    if(sketchWindow||sketchDrag)return draft.onpointercancel();
     stopPicking();
     if (!inSketchMode) pendingFeature = "";
     selectedPlane = false;
@@ -7668,10 +8241,16 @@ window.onkeydown = (e) => {
     rebuild();
     return;
   }
+  if(inSketchMode&&!propOpen&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="a"){
+    e.preventDefault();
+    act("Select");
+    sketchSel=activeSketch()?.entities.map(e=>e.id)||[];
+    draw();ui();return;
+  }
   if (inSketchMode && !e.ctrlKey && !e.metaKey) {
     if (
       points.length === 1 &&
-      ["Circle", "Rectangle", "Center Rectangle"].includes(tool) &&
+      ["Circle", "Rectangle", "Center Rectangle","Line","Centerline"].includes(tool) &&
       /^[0-9.]$/.test(e.key)
     ) {
       e.preventDefault();

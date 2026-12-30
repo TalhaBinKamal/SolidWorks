@@ -1,3 +1,4 @@
+import { openSolidWorks } from "./solidworksImport";
 import { wirePoints } from "./sketcher";
 import { arcGeometry } from "./dimensions";
 // SOLIDWORKS 2014 Multi-Format CAD File I/O Engine
@@ -314,6 +315,7 @@ export const OPEN_ACCEPT = [
   ".svg",
   ".sldprt",
   ".sldasm",
+  ".zip",
   ".slddrw",
 ].join(",");
 
@@ -3228,12 +3230,35 @@ function fitDrawingEntitiesToSheet(entities, fmtName = "A3 (ISO)") {
 // ============================================================================
 // MAIN IMPORT DISPATCHER (ALL SOLIDWORKS 2014 READ FORMATS)
 // ============================================================================
-export async function importFile(file) {
+export async function importFile(file, files = [file]) {
   const name = file.name || "Imported";
   const baseName = name.includes(".")
     ? name.replace(/\.[^./\\]+$/, "") || "Imported"
     : name || "Imported";
   let ext = name.includes(".") ? (name.split(".").pop() || "").toLowerCase() : "";
+  // Only a text project can use the old web-document reader. Native
+  // SOLIDWORKS files can start with arbitrary bytes, including a literal "{".
+  if (ext === "zip") return openSolidWorks([file]);
+  if (ext === "sldasm" || ext === "sldprt") {
+    const head = new Uint8Array(await file.slice(0, 512).arrayBuffer());
+    const isProject = !head.includes(0) && new TextDecoder().decode(head).trimStart().startsWith("{");
+    if (!isProject) {
+      try {
+        return await openSolidWorks(files);
+      } catch (error) {
+        if (error.name === "AbortError" || head[0] !== 0xd0 || head[1] !== 0xcf) throw error;
+        // Preserve legacy OLE files with an embedded ASCII Parasolid stream.
+        const latin = new TextDecoder("latin1").decode(await file.arrayBuffer());
+        const offset = latin.indexOf("**ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        if (offset < 0) throw error;
+        try {
+          const positions = legacyFacets(latin.slice(offset));
+          return {kind:"mesh",name:baseName,format:ext.toUpperCase(),positions,
+            summary:"Opened embedded Parasolid mesh from " + name};
+        } catch {throw error;}
+      }
+    }
+  }
   const buf = await file.arrayBuffer();
   const bytes = new Uint8Array(buf);
 
@@ -3319,8 +3344,14 @@ export async function importFile(file) {
       "json",
     ].includes(ext)
   ) {
-    const text = new TextDecoder("utf-8").decode(bytes);
-    const parsed = JSON.parse(text);
+    let parsed;
+    try {
+      const text = new TextDecoder("utf-8", {fatal:true}).decode(bytes);
+      if (!text.trimStart().startsWith("{")) throw Error();
+      parsed = JSON.parse(text);
+    } catch {
+      throw Error("This file is not a readable web project. Open a .scadweb project, a supported .SLDASM or .SLDPRT, or export a drawing as DXF.");
+    }
     if (!parsed || (!Array.isArray(parsed.items) && !parsed.drawing)) {
       throw new Error(`Invalid SOLIDWORKS document structure in ${name}`);
     }
