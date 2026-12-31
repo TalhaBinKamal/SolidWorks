@@ -1,3 +1,4 @@
+import { modelMaterial } from "./bodyMaterials.js";
 import { sheetSketch, sheetDimensionSvg } from "./sheetDimensions";
 // Interactive SolidWorks 2014 Standalone 2D Engineering Drawing (.SLDDRW) Engine
 // Supports ISO/ANSI sheet formats, borders, zone grids, title block, full 2D CAD drafting,
@@ -176,7 +177,7 @@ export function renderSheetSvgContent(doc, opts = {}) {
       <text x="${tbX + col3 + 2}" y="${tbY + 31.5}">REV</text>
     </g>
     <g font-family="Tahoma, Arial" fill="#11161d">
-      <text x="${tbX + 3}" y="${tbY + 10.5}" font-size="3.8" font-weight="bold">${esc(doc.material || "Plain Carbon Steel")}</text>
+      <text x="${tbX + 3}" y="${tbY + 10.5}" font-size="3.8" font-weight="bold">${esc(modelMaterial(doc) || "Plain Carbon Steel")}</text>
       <text x="${tbX + 3}" y="${tbY + 24.5}" font-size="3.3">${esc(cp.Finish || "As Machined")}</text>
       <text x="${tbX + col1 + 3}" y="${tbY + 11}" font-size="5.6" font-weight="bold">${esc(doc.name)}</text>
       <text x="${tbX + col1 + 3}" y="${tbY + 24.5}" font-size="3.4">${esc((cp.PartNo || "SW2014-DWG-01") + (cp.Description ? " — " + cp.Description : ""))}</text>

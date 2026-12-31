@@ -400,7 +400,9 @@ function collectMeshData(meshes, unitKey = "mm") {
     const g = m.geometry.clone();
     g.applyMatrix4(m.matrixWorld);
     if (scale !== 1) g.scale(scale, scale, scale);
-    const matColor = m.material?.color;
+    const matColor = m.userData.appearanceColor != null
+      ? new T.Color(m.userData.appearanceColor)
+      : m.material?.color;
     const bodyColor = matColor
       ? [matColor.r, matColor.g, matColor.b]
       : [0.75, 0.78, 0.82];
@@ -1856,7 +1858,7 @@ function exportEDrawingsHTML(doc, previewDataUrl, massInfo) {
 <body>
 <header>
   <h1>SOLIDWORKS 2014 eDrawings Review — ${esc(doc.name)} (${esc(doc.docType || "Part")})</h1>
-  <span>Material: <b>${esc(doc.material || "Plain Carbon Steel")}</b> · Units: <b>${esc(doc.units || "MMGS")}</b></span>
+  <span>Material: <b>${esc(massInfo?.material || doc.material || "Plain Carbon Steel")}</b> · Units: <b>${esc(doc.units || "MMGS")}</b></span>
 </header>
 <main>
   <section class="card preview"><img src="${previewDataUrl}" alt="${esc(doc.name)}"/></section>

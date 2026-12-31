@@ -90,6 +90,14 @@ Select the pattern solid. **Draft Analysis** colors triangles by their angle to 
 
 Create a **Primary Member** or **Structural Member** from endpoints or straight sketch segments. Choose rectangular tube, pipe, angle, channel, I beam, solid bar or round bar. **Frame** creates separate posts and rails. **Secondary Member** spans aligned parallel members. Use **Trim/Extend** to move the cut planes and **Corner Management** to miter either end. Add a **Gusset** or **End Cap** on a selected member. **Cut List** groups members and downloads CSV with centerline cut lengths in millimeters. Check miters, allowances, cope geometry and joint fit separately. Structure System uses the classic UI styling for a workflow introduced after the 2014 desktop release.
 
+## Materials and appearance
+
+Select a body in the tree or on the model. Right-click it and choose **Edit Material** or **Appearance**. On a touch screen, use the multicolor sphere in the right task pane. Check **Apply to** before accepting. **Entire model** includes hidden bodies.
+
+- **Edit Material** assigns density. Clear **Use material color and remove transparency** to keep the existing finish.
+- **Appearance** previews color and transparency. The swatches change color only. Use **Shaded** or **Shaded With Edges** to see colors.
+- **Evaluate → Mass Properties** uses each body's density. Unspecified bodies use an estimated steel density. Save a **.scadweb** project to preserve individual assignments. Edits to imported bodies do not rewrite native SOLIDWORKS files.
+
 ## Evaluate
 
 - **Mass Properties** shows mass, volume, area, center of mass, bounding box, inertia at the center and origin, and principal moments and axes. The marker uses all visible solids. Choose a target, units and precision in the report. Overlapping bodies are counted separately.

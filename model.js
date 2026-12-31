@@ -902,7 +902,8 @@ export function geometry(f) {
 // Compute mesh volume (mm^3), surface area (mm^2), mass (g), and center of mass (mm)
 // across all visible solid meshes using signed tetrahedron integration.
 export function massProperties(meshes, materialName) {
-  const mat = getMaterial(materialName);
+  const materials = new Set();
+  let weightedVolume = 0;
   // Integrate about a nearby origin to avoid cancellation for translated parts.
   const box = new T.Box3();
   for (const { geometry: g } of meshes)
@@ -968,13 +969,18 @@ export function massProperties(meshes, materialName) {
     }
     const sign = meshVol < 0 ? -1 : 1;
     totalVol += Math.abs(meshVol);
-    com.addScaledVector(meshCom, sign);
-    for (let k = 0; k < 6; k++) moments[k] += sign * second[k];
+    if (!meshVol) continue;
+    const name = mesh.userData?.physicalMaterial || materialName;
+    const density = getMaterial(name).density;
+    materials.add(name);
+    weightedVolume += Math.abs(meshVol) * density;
+    com.addScaledVector(meshCom, sign * density);
+    for (let k = 0; k < 6; k++) moments[k] += sign * density * second[k];
   }
-  if (totalVol > 0) com.divideScalar(totalVol);
+  if (weightedVolume > 0) com.divideScalar(weightedVolume);
   const [xx, yy, zz, xy, xz, yz] = moments.map((m, k) => {
     const [i, j] = pairs[k];
-    return ((m - totalVol * com[i] * com[j]) * mat.density) / 1000;
+    return (m - weightedVolume * com[i] * com[j]) / 1000;
   });
   const inertia = [
     [yy + zz, -xy, -xz],
@@ -982,11 +988,15 @@ export function massProperties(meshes, materialName) {
     [-xz, -yz, xx + yy],
   ];
   if (totalVol > 0) com.add(origin);
-  const volumeCm3 = totalVol / 1000;
-  const massGrams = volumeCm3 * mat.density;
+  const massGrams = weightedVolume / 1000;
+  if (!materials.size) materials.add(materialName);
+  const mat = getMaterial([...materials][0]);
+  const mixed = materials.size > 1;
+  const estimate = materials.has("Unspecified") ? " · unspecified bodies estimated as Plain Carbon Steel" : "";
   return {
-    material: materialName === "Unspecified" ? "Unspecified · estimated using " + mat.name : mat.name,
-    density: mat.density,
+    material: (mixed ? "Mixed materials" : materials.has("Unspecified") ? "Unspecified" : mat.name) + estimate,
+    density: mixed ? weightedVolume / totalVol : mat.density,
+    mixed,
     volumeMm3: totalVol,
     surfaceAreaMm2: totalArea,
     massGrams,

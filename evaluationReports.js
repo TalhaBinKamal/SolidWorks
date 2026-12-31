@@ -217,7 +217,7 @@ export function evaluateReport(cmd, ctx) {
         ? "Values use the local plane axes. Each plane is evaluated separately, including holes. Overlapping bodies are summed."
         : check
           ? "Checks welded triangle edges. Open surfaces and split edges can have unmatched edges. This check does not detect self-intersections."
-          : "Results use model coordinates and the document material. Overlapping bodies are summed. Surface bodies contribute area only.") +
+          : "Results use model coordinates and each body’s assigned material. Overlapping bodies are summed. Surface bodies contribute area only.") +
       '</p><button type="button" id="report-copy">Copy</button> <button type="button" id="report-csv">Save CSV</button>' +
       (isSection || check
         ? ""
@@ -301,7 +301,7 @@ export function evaluateReport(cmd, ctx) {
         );
       } else {
         const m = results;
-        row("Material", m.material + " (" + m.density + " g/cm³)");
+        row("Material", m.material + " (" + (m.mixed ? "average " + format(m.density) : m.density) + " g/cm³)");
         row("Mass", format(m.massGrams * u.massFactor) + " " + u.mass);
         row("Volume", distance(m.volumeMm3, 3));
         row("Surface Area", distance(m.surfaceAreaMm2, 2));

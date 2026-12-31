@@ -1,3 +1,4 @@
+import { modelMaterial } from "./bodyMaterials";
 import { bodyCommands, bodyPanel } from "./bodyCommands";
 import { blendTargets } from "./edgeBlends";
 import { solidPicker } from "./blendPicker";
@@ -931,7 +932,6 @@ function rebuild() {
   explodeLines.clear();
 
   if (!sectionEditor) sectionState = doc.sectionView || newSection();
-  const docMat = getMaterial(doc.material);
   const limit = rollbackIdx === null ? doc.items.length : rollbackIdx;
 
   // If any visible item's mesh was offloaded to local IndexedDB disk while hidden,
@@ -993,6 +993,7 @@ function rebuild() {
       vertices: g.attributes?.position?.count || 0,
     });
     const isSel = i === sel;
+    const bodyMat = getMaterial(f.physicalMaterial || doc.material);
     const itemDisplay = f.displayStyle || displayStyle;
     const isWire = itemDisplay === "Wireframe";
     const isHLR = itemDisplay === "HLR";
@@ -1014,13 +1015,13 @@ function rebuild() {
       if (zebraMode && !isWire) {
         mat = createZebraMaterial();
       } else {
-        const baseColor = isHLR || isHLV ? "#f8fafd" : f.color || docMat.color;
+        const baseColor = isHLR || isHLV ? "#f8fafd" : f.color || bodyMat.color;
         const finish = !isHLR && !isHLV && f.sourceAppearance;
         mat = new T.MeshPhongMaterial({
-          color: isSel ? "#5ca8f8" : baseColor,
+          color: baseColor,
           specular:
-            finish ? new T.Color().setScalar(finish.specular * 0.18) : isHLR || isHLV ? 0x000000 : realView ? docMat.specular : 0x333a44,
-          shininess: finish ? Math.max(1, finish.shininess * 128) : isHLR || isHLV ? 0 : realView ? docMat.shininess : 22,
+            finish ? new T.Color().setScalar(finish.specular * 0.18) : isHLR || isHLV ? 0x000000 : realView ? bodyMat.specular : 0x333a44,
+          shininess: finish ? Math.max(1, finish.shininess * 128) : isHLR || isHLV ? 0 : realView ? bodyMat.shininess : 22,
           side: T.DoubleSide,
           // Keep a pickable mesh while drawing only CAD edges in wireframe.
           colorWrite: !isWire,
@@ -1062,11 +1063,13 @@ function rebuild() {
       solidOffsets.push([c, c.clone().add(shift)]);
     }
 
+    obj.userData.physicalMaterial = f.physicalMaterial;
+    obj.userData.appearanceColor = f.color || bodyMat.color;
     obj.userData.baseColor = line(f)
       ? 0x165bc2
       : isHLR || isHLV
         ? "#f8fafd"
-        : f.color || docMat.color;
+        : f.color || bodyMat.color;
     obj.userData.id = i;
     if (obj.isMesh) decorations(obj, f);
     model.add(obj);
@@ -1532,7 +1535,7 @@ function isSolidWorksMesh(f) {
 
 $("#import-info").onclick = () => {
   const count = doc.items.filter(isSolidWorksMesh).length;
-  const material = doc.material === "Unspecified"
+  const material = doc.items.some(o => isSolidWorksMesh(o) && (o.physicalMaterial || doc.material) === "Unspecified")
     ? "<p>Physical material is unspecified. Use Edit Material to assign a density before relying on mass estimates.</p>"
     : "";
   openModal("SOLIDWORKS Import", `<p>${count} imported display mesh${count === 1 ? "" : "es"}.</p>
@@ -1756,7 +1759,7 @@ function tree() {
         ? `<div class="tree-dp">
             <button type="button" data-dp-hide="${dpIndex}" title="Hide/Show">${f.hidden ? "○" : "👁"}</button>
             <button type="button" data-dp-wire="${dpIndex}" title="Display Mode">${f.displayStyle === "Wireframe" ? "◇" : "◼"}</button>
-            <button type="button" data-dp-col="${dpIndex}" title="Appearance"><span class="swatch" style="background:${f.color || getMaterial(doc.material).color}"></span></button>
+            <button type="button" data-dp-col="${dpIndex}" title="Appearance"><span class="swatch" style="background:${f.color || getMaterial(f.physicalMaterial || doc.material).color}"></span></button>
             <button type="button" data-dp-trans="${dpIndex}" title="Transparency">${f.transparent ? "◌" : "●"}</button>
           </div>`
         : "";
@@ -1839,7 +1842,7 @@ function tree() {
       });
     }
 
-    html += makeRow(`Material <${doc.material}>`, "Material", "Edit Material", {
+    html += makeRow(`Material <${selectedMaterial()}>`, "Material", "Edit Material", {
       indent: 1,
     });
 
@@ -2056,7 +2059,7 @@ function renderAltManager() {
       <div class="mgr-section">
         <h4>Active Material &amp; Appearances</h4>
         <div class="mgr-section-body">
-          <div>Material: <b>${escape(doc.material)}</b></div>
+          <div>Material: <b>${escape(selectedMaterial())}</b></div>
           <button type="button" class="td-list-btn" data-act="Edit Material">${ico("Material")} Edit Material...</button>
           <button type="button" class="td-list-btn" data-act="Appearance">${ico("Appearance")} Edit Color Appearance...</button>
         </div>
@@ -2204,7 +2207,9 @@ function openTaskPane(id) {
   } else if (id === "Appearance") {
     body = `
       <div class="td-card">
-        <h5>Metal &amp; Plastic Appearances</h5>
+        <button type="button" class="td-list-btn" data-act="Edit Material">${ico("Material")} Edit Material…</button>
+        <button type="button" class="td-list-btn" data-act="Appearance">${ico("Appearance")} Edit Color &amp; Transparency…</button>
+        <h5>Appearance colors only</h5>
         <div class="swatch-grid">
           ${MATERIALS.map(
             (m) =>
@@ -2305,14 +2310,13 @@ function openTaskPane(id) {
   taskDrawer.querySelectorAll("[data-apply-mat]").forEach((b) => {
     b.onclick = () => {
       const m = getMaterial(b.dataset.applyMat);
-      change(() => {
-        if (item()) item().color = m.color;
-        else {
-          doc.material = m.name;
-          doc.items.forEach((o) => { if (!o.sourceAppearance) delete o.color; });
-        }
-      });
-      notice(`Applied appearance: ${m.name}`);
+      if (propOpen) return notice("Finish or cancel the active command first.");
+      const target = item();
+      if (line(target)) return notice("Select a body to change its appearance.");
+      const bodies = target ? [target] : doc.items.filter(o => !line(o));
+      if (!bodies.length) return notice("Create a body first.");
+      if (change(() => bodies.forEach(o => o.color = m.color)))
+        notice(`Applied ${m.name} color to ${target?.name || "all bodies"}.`);
     };
   });
   taskDrawer.querySelectorAll("[data-scene]").forEach((b) => {
@@ -2694,6 +2698,7 @@ function showContextMenu(e, itemIdx = -1) {
         "Smart Dimension",
         "|",
         "Hide/Show",
+        "Edit Material",
         "Appearance",
         "Fillet",
         "Chamfer",
@@ -2730,6 +2735,10 @@ function showContextMenu(e, itemIdx = -1) {
 }
 
 $("#tree").addEventListener("contextmenu", (e) => {
+  if (e.target.closest('[data-act="Edit Material"]')) {
+    e.preventDefault();
+    return act("Edit Material");
+  }
   const row = e.target.closest("[data-item-idx]");
   showContextMenu(e, row ? +row.dataset.itemIdx : -1);
 });
@@ -5620,7 +5629,7 @@ function presentFace(e, hit, patch) {
   }
   for (const o of model.children) {
     const on = !patch && o.userData.id === sel;
-    o.material.color?.set(on ? "#5ca8f8" : o.userData.baseColor);
+    o.material.color?.set(on && !o.isMesh ? "#5ca8f8" : o.userData.baseColor);
     if (o.children[0]?.isLineSegments && !o.children[0].material.isLineDashedMaterial)
       o.children[0].material.color.set(on ? 0x004ec4 : 0x1d252e);
   }
@@ -5642,8 +5651,8 @@ function presentFace(e, hit, patch) {
   if (e.button !== 0 || pickingPlane) return;
   faceBar.innerHTML = renderButtons(
     support
-      ? "Face Sketch:Sketch,NormalTo,|,Extruded Boss/Base,Extruded Cut,Hole Wizard,|,Edit Feature,Hide/Show"
-      : "Edit Feature,Hide/Show,Appearance",
+      ? "Face Sketch:Sketch,NormalTo,|,Extruded Boss/Base,Extruded Cut,Hole Wizard,|,Edit Feature,Hide/Show,Edit Material,Appearance"
+      : "Edit Feature,Hide/Show,Edit Material,Appearance",
     "icon",
   );
   for (const b of faceBar.querySelectorAll("button")) {
@@ -7379,6 +7388,167 @@ function toggleMeasure() {
   ui();
 }
 
+function selectedMaterial() {
+  const body = item();
+  return body && !line(body)
+    ? body.physicalMaterial || doc.material
+    : modelMaterial(doc);
+}
+
+// Target actual bodies, even when the command was launched from a face.
+function bodyTargets() {
+  const bodies = doc.items.filter((o) => !line(o));
+  const labels = [
+    "Entire model",
+    ...bodies.map((o, i) => i + 1 + ". " + o.name),
+  ];
+  return { bodies, labels, scope: bodies.indexOf(item()) + 1 };
+}
+
+function editBodyMaterial() {
+  const { bodies, labels, scope } = bodyTargets();
+  const initial =
+    bodies.length === 1 &&
+    !bodies[0].physicalMaterial &&
+    doc.docType !== "Assembly"
+      ? 0
+      : scope;
+  openModal(
+    "Material — SOLIDWORKS Materials",
+    `<div class="pm-row"><label for="mat-target">Apply to</label>
+      <select id="mat-target" name="scope" style="width:240px">${labels
+        .map(
+          (name, i) =>
+            `<option value="${i}" ${i === initial ? "selected" : ""}>${escape(name)}</option>`,
+        )
+        .join("")}</select></div>
+    <div class="pm-row"><label for="mat-name">Material</label>
+      <select id="mat-name" name="mat" required style="width:240px">
+      <option value="" disabled>Choose a material</option>
+      ${MATERIALS.map((m) => `<option value="${escape(m.name)}">${escape(m.name)} (${m.density} g/cm³)</option>`).join("")}
+      </select></div>
+    <label><input name="applyColor" type="checkbox" checked> Use material color and remove transparency</label>
+    <p class="pm-info">Clear the checkbox to keep existing colors. Entire model replaces individual material assignments, including hidden bodies.</p>`,
+    (frm) => {
+      const chosen = frm.elements.mat.value;
+      const index = +frm.elements.scope.value;
+      const target = bodies[index - 1];
+      if (
+        change(() => {
+          for (const body of target ? [target] : bodies) {
+            if (frm.elements.applyColor.checked) {
+              delete body.color;
+              body.transparent = false;
+            } else {
+              body.color ??= getMaterial(
+                body.physicalMaterial || doc.material,
+              ).color;
+            }
+            if (target) body.physicalMaterial = chosen;
+            else delete body.physicalMaterial;
+          }
+          if (!target) doc.material = chosen;
+        })
+      )
+        notice(`${labels[index]} — ${chosen}`);
+    },
+    { okText: "Apply" },
+  );
+  const fields = modalForm.elements;
+  const refresh = () => {
+    const target = bodies[+fields.scope.value - 1];
+    const current = target
+      ? target.physicalMaterial || doc.material
+      : modelMaterial(doc);
+    fields.mat.value = MATERIALS.some((m) => m.name === current) ? current : "";
+  };
+  fields.scope.onchange = refresh;
+  refresh();
+}
+
+function editBodyAppearance() {
+  const { bodies, labels, scope } = bodyTargets();
+  if (!bodies.length) return notice("Create or open a body first.");
+  clearFace();
+  const colorOf = (body) =>
+    body.color || getMaterial(body.physicalMaterial || doc.material).color;
+  const initial = bodies[scope - 1] || bodies[0];
+  const previews = model.children
+    .filter((o) => o.isMesh && o.material.color)
+    .map((o) => ({
+      body: doc.items[o.userData.id],
+      mat: o.material,
+      color: o.material.color.clone(),
+      opacity: o.material.opacity,
+      transparent: o.material.transparent,
+    }));
+  function preview(v) {
+    for (const { body, mat, color, opacity, transparent } of previews) {
+      const active = v && (!v.scope || bodies[v.scope - 1] === body);
+      if (active) mat.color.set(v.color);
+      else mat.color.copy(color);
+      mat.opacity = active
+        ? v.transparent
+          ? 1 - (body.sourceAppearance?.transparency || 0.52)
+          : 1
+        : opacity;
+      const blend = active ? v.transparent : transparent;
+      if (blend !== mat.transparent) {
+        mat.transparent = blend;
+        mat.needsUpdate = true;
+      }
+    }
+    render();
+  }
+  openPropertyManager(
+    "Appearances",
+    [
+      {
+        title: "Color",
+        fields: {
+          scope: { label: "Apply to", options: labels, value: scope },
+          color: {
+            label: "Surface Color",
+            type: "color",
+            value: colorOf(initial),
+          },
+          transparent: {
+            label: "Transparent",
+            type: "checkbox",
+            value: !!initial.transparent,
+          },
+        },
+      },
+    ],
+    (v) => {
+      const target = bodies[v.scope - 1];
+      if (
+        change(() => {
+          for (const body of target ? [target] : bodies) {
+            body.color = v.color;
+            body.transparent = v.transparent;
+          }
+        })
+      )
+        notice("Appearance applied to " + labels[v.scope]);
+    },
+    {
+      icon: "Appearance",
+      info: "Color and transparency affect the display only. Use Edit Material to change density. Use a shaded view to see colors.",
+      onPreview: preview,
+      onCleanup: () => preview(null),
+    },
+  );
+  const fields = propForm.elements;
+  fields.scope.oninput = () => {
+    const body = bodies[+fields.scope.value - 1];
+    if (!body) return;
+    fields.color.value = colorOf(body);
+    fields.transparent.checked = !!body.transparent;
+  };
+  fields.color.onchange = () => propForm.oninput?.();
+}
+
 function act(n) {
   if (modal.open) return;
   lastEntityTap=null;
@@ -8260,23 +8430,8 @@ function act(n) {
       );
 
     case "Edit Material":
-      return openModal(
-        "Material — SOLIDWORKS Materials",
-        `<div class="pm-row" style="margin-bottom:8px"><label>Select Material</label><select name="mat" style="width:230px">${MATERIALS.map(
-          (m) =>
-            `<option value="${escape(m.name)}" ${doc.material === m.name ? "selected" : ""}>${escape(m.category)} — ${escape(m.name)} (${m.density} g/cm³)</option>`,
-        ).join("")}</select></div>
-        <p class="pm-info">Assign a material for mass calculations. Imported appearance colors are preserved.</p>`,
-        (frm) => {
-          const chosen = frm.elements.mat.value;
-          change(() => {
-            doc.material = chosen;
-            doc.items.forEach((o) => { if (!o.sourceAppearance) delete o.color; });
-          });
-          notice(`Material assigned: ${chosen}`);
-        },
-        { okText: "Apply" },
-      );
+      if (propOpen) return notice("Finish or cancel the active command first.");
+      return editBodyMaterial();
 
     case "Feature Tree":
       $("#filter input").value = "";
@@ -8524,7 +8679,7 @@ function act(n) {
       );
       const cp = doc.customProps || {};
       const sheet = drawing(renderer, model, doc.name, {
-        material: doc.material,
+        material: mp.material,
         massGrams: mp.massGrams,
         units: doc.units,
         partNo: cp.PartNo,
@@ -8836,34 +8991,7 @@ function act(n) {
     }
 
     case "Appearance":
-      return openPropertyManager(
-        "Appearances",
-        [
-          {
-            title: "Color",
-            fields: {
-              color: {
-                label: "Surface Color",
-                type: "color",
-                value: f?.color || getMaterial(doc.material).color,
-              },
-              transparent: {
-                label: "Translucent Glass",
-                type: "checkbox",
-                value: !!f?.transparent,
-              },
-            },
-          },
-        ],
-        (v) =>
-          change(() => {
-            (f ? [f] : doc.items).forEach((o) => {
-              o.color = v.color;
-              o.transparent = v.transparent;
-            });
-          }),
-        { icon: "Appearance" },
-      );
+      return editBodyAppearance();
   }
 
   if (!f && n === "Smart Dimension") {
@@ -9158,7 +9286,7 @@ async function captureExportCanvas(captureMode = "auto") {
 
   if (captureMode === "sheet") {
     return drawing(renderer, model, doc.name, {
-      material: doc.material,
+      material: modelMaterial(doc),
       units: doc.units,
       customProps: doc.customProps,
     });
@@ -9382,6 +9510,14 @@ function openSaveAsDialog(initialFormatId) {
   syncSaveAsUi();
 }
 
+function insertBodies(source) {
+  for (const body of source.items || []) {
+    if (!line(body) && !body.physicalMaterial && source.material)
+      body.physicalMaterial = source.material;
+    doc.items.push(body);
+  }
+}
+
 async function handleImportFile(selection, mode = "Open") {
   const files = Array.from(selection || []);
   const assembly = files.find(f => /\.sldasm$/i.test(f.name));
@@ -9409,7 +9545,7 @@ async function handleImportFile(selection, mode = "Open") {
               rollbackIdx = null;
             } else {
               sel = doc.items.length;
-              doc.items.push(...v.items);
+              insertBodies(v);
             }
           }, true);
           fit("Isometric");
@@ -9442,7 +9578,7 @@ async function handleImportFile(selection, mode = "Open") {
             ensureDrawing().entities.push(...v.drawing.entities);
           } else {
             sel = doc.items.length;
-            doc.items.push(...(v.items || []));
+            insertBodies(v);
           }
         }
       }, res.format !== "SOLIDWORKS" && res.format !== "Parasolid");
