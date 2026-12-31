@@ -690,6 +690,7 @@ try {
   await ok();
   const saved = await state();
   await p.reload();
+  await p.click("#startup-picker [data-recent]");
   await p.waitForFunction(() =>
     document.querySelector("#tree")?.textContent.includes("Swept-Boss"),
   );

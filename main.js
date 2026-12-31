@@ -105,11 +105,12 @@ import {
   hydrateDocFromDisk,
   offloadInactiveMeshes,
   saveProjectToDisk,
+  recentProjects,
   loadProjectFromDisk,
   pushHistoryToDisk,
   getDiskStats,
   clearUnusedDiskMeshes,
-  clearAllLocalDisk,
+  clearHistoryOnDisk,
   requestPersistentStorage,
   formatBytes,
 } from "./diskStore.js";
@@ -192,35 +193,25 @@ const SCENES = {
     "linear-gradient(180deg, #273242 0%, #44556b 55%, #677a94 100%)",
 };
 
-function loadDoc() {
-  const saved = JSON.parse(localStorage.getItem("cad1") || "null");
-  if (saved?._diskBacked) {
-    return {
-      ...example(),
-      name: saved.name || "Restoring…",
-      docType: saved.docType || "Part",
-      items: [],
-      _restoringFromDisk: true,
-    };
-  }
-  if (!saved || !Array.isArray(saved.items)) return example();
+function blankDocument(docType = "Part", name = "", sheetFormat = "A3 (ISO)") {
   return {
-    docType: "Part",
-    material: "Plain Carbon Steel",
+    name,
+    docType,
     units: "MMGS",
+    material: "Plain Carbon Steel",
     customProps: {
-      Description: "",
+      Description: docType === "Drawing" ? "2D Engineering Drawing" : "",
       PartNo: "SW2014-001",
       DrawnBy: "Engineer",
       Revision: "A",
     },
     planes: [],
-    drawing: createDefaultDrawing("A3 (ISO)"),
-    ...saved,
+    items: [],
+    drawing: createDefaultDrawing(sheetFormat),
   };
 }
 
-let doc = loadDoc();
+let doc = blankDocument();
 let sel = -1;
 let tab = doc.docType === "Drawing" ? "Sketch" : "Features";
 let mgrTab = "FeatureManager";
@@ -1129,8 +1120,255 @@ function refreshDiskBadge() {
   }, 120);
 }
 
+// Tabs own document data and history. Only the active tab has a WebGL scene.
+const documents = [];
+let activeDocument = null;
+let tabMarkup = "";
+const documentBar = $("#document-tabs");
+const newKey = () =>
+  "doc-" + Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+const iconFor = (type) =>
+  ico(
+    type === "Drawing"
+      ? "DrawingDoc"
+      : type === "Assembly"
+        ? "AssemblyDoc"
+        : "PartDoc",
+  );
+
+function nextName(type) {
+  const base = type === "Assembly" ? "Assem" : type;
+  let n = 1;
+  while (documents.some((t) => t.doc.name === base + n)) n++;
+  return base + n;
+}
+
+function renderDocuments() {
+  if (activeDocument) activeDocument.doc = doc;
+  const html = documents
+    .map((t, i) => {
+      const name = escape(t.doc.name);
+      return `<div class="design-tab ${t === activeDocument ? "current" : ""}">
+      <button type="button" role="tab" aria-selected="${t === activeDocument}" data-design="${i}" title="${name}">${iconFor(t.doc.docType)}<span>${name}</span></button>
+      <button type="button" data-close-design="${i}" title="Close ${name}" aria-label="Close ${name}">×</button></div>`;
+    })
+    .join("");
+  if (html === tabMarkup) return;
+  tabMarkup = html;
+  documentBar.innerHTML = html;
+  documentBar
+    .querySelector(".current")
+    ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+function rememberWorkspace() {
+  if (!activeDocument) return;
+  Object.assign(activeDocument, {
+    doc,
+    undo,
+    redo,
+    sel,
+    tab,
+    plane,
+    planeOffset,
+    displayStyle,
+    exploded,
+    rollbackIdx,
+    expandedNodes,
+    view,
+    viewHistory,
+    drwCam,
+    configs,
+    activeConfig,
+    zebraMode,
+    camera: {
+      pos: camera.position.clone(),
+      target: orbit.target.clone(),
+      up: camera.up.clone(),
+      zoom: camera.zoom,
+      far: camera.far,
+    },
+  });
+}
+
+function useWorkspace(t) {
+  activeDocument = t;
+  doc = t?.doc || blankDocument();
+  undo = t?.undo || [];
+  redo = t?.redo || [];
+  sel = t?.sel ?? -1;
+  tab =
+    t?.tab ||
+    (isDrawingDoc()
+      ? "Sketch"
+      : doc.docType === "Assembly"
+        ? "Assembly"
+        : "Features");
+  plane = t?.plane || "Front";
+  planeOffset = t?.planeOffset || 0;
+  displayStyle = t?.displayStyle || "Shaded With Edges";
+  exploded = !!t?.exploded;
+  zebraMode = !!t?.zebraMode;
+  rollbackIdx = t?.rollbackIdx ?? null;
+  expandedNodes = t?.expandedNodes || new Set(["root", "sheet1", "sensors"]);
+  configs = t?.configs || ["Default"];
+  activeConfig = t?.activeConfig || "Default";
+  view = t?.view || "Isometric";
+  viewHistory = t?.viewHistory || [];
+  drwCam = t?.drwCam || { x: -20, y: -15, w: 460, h: 327 };
+  drwTool = pendingFeature = "";
+  drwPts = [];
+  sheetRefs = [];
+  drwSel = -1;
+  drwCur = drwDragging = drwPanning = zoomStart = null;
+  zoomAreaActive = selectedPlane = false;
+  zoomBox.hidden = startupPicker.hidden = liveDimPill.hidden = true;
+  mgrTab = "FeatureManager";
+  $("#filter input").value = "";
+  if (activeTaskTab) openTaskPane(activeTaskTab);
+  closePopups();
+  stopPicking();
+  dismissSize();
+  rebuild();
+  if (t?.camera) {
+    const pose = t.camera;
+    camera.position.copy(pose.pos);
+    camera.up.copy(pose.up);
+    orbit.target.copy(pose.target);
+    camera.zoom = pose.zoom;
+    camera.far = pose.far;
+    camera.updateProjectionMatrix();
+    orbit.update();
+    render();
+  } else {
+    if (isDrawingDoc()) fitSheet2d();
+    else fit("Isometric");
+    viewHistory = [];
+  }
+  if (!t) showStartupPicker();
+}
+
+function canLeaveDesign() {
+  if (propOpen || inSketchMode || drwPts.length || sheetRefs.length) {
+    notice("Finish or cancel the active command before changing documents.");
+    return false;
+  }
+  return true;
+}
+
+function activateDesign(next) {
+  if (!canLeaveDesign()) return false;
+  const previous = activeDocument;
+  rememberWorkspace();
+  const isNew = !documents.includes(next);
+  if (isNew) documents.push(next);
+  try {
+    useWorkspace(next);
+  } catch (err) {
+    if (isNew) documents.splice(documents.indexOf(next), 1);
+    useWorkspace(previous);
+    throw err;
+  }
+  autosave();
+  return true;
+}
+
+function openDesign(data, options = {}) {
+  return activateDesign({ key: newKey(), doc: data, ...options });
+}
+
+async function closeDesign(t) {
+  if (!t || !canLeaveDesign()) return;
+  closePopups();
+  // A long-lived tab may have aged out of the recent list. Refresh it before closing.
+  const saved = (t.saved = saveProjectToDisk(t.doc, t.key));
+  if (!(await saved)) {
+    openModal(
+      "Close document",
+      `<p>Could not save ${escape(t.doc.name)} in Recent Files. Cancel and use File → Save for a backup, or close and discard these changes.</p>`,
+      () => {
+        if (saved === t.saved) removeDesign(t);
+      },
+      { okText: "Discard and close" },
+    );
+    return;
+  }
+  if (saved === t.saved && canLeaveDesign()) removeDesign(t);
+}
+
+function removeDesign(t) {
+  const index = documents.indexOf(t);
+  if (index < 0) return;
+  documents.splice(index, 1);
+  if (activeDocument !== t) return renderDocuments();
+  const next = documents[index] || documents[index - 1];
+  useWorkspace(next || null);
+  if (next) autosave();
+}
+
+documentBar.onclick = (e) => {
+  const button = e.target.closest("button");
+  if (!button) return;
+  if (button.dataset.closeDesign != null)
+    return closeDesign(documents[button.dataset.closeDesign]);
+  const next = documents[button.dataset.design];
+  if (next && next !== activeDocument) activateDesign(next);
+};
+
+// Migrate the single autosave used by older versions, without displaying it.
+const migrated = (async () => {
+  let legacy;
+  try {
+    legacy = localStorage.getItem("cad1");
+  } catch {}
+  if ((await recentProjects()).length) return;
+  let old;
+  try {
+    old = JSON.parse(legacy);
+  } catch {}
+  if (!Array.isArray(old?.items))
+    old = await loadProjectFromDisk("active_doc", false);
+  if (old) await saveProjectToDisk(old, "active_doc");
+})().catch(() => {});
+
+async function populateRecent(container) {
+  await migrated;
+  if (activeDocument) await activeDocument.saved;
+  const entries = await recentProjects();
+  if (!container?.isConnected) return;
+  container.innerHTML = entries.length
+    ? ""
+    : "<p>No recent files on this device.</p>";
+  for (const entry of entries) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.recent = entry.key;
+    button.innerHTML = `${iconFor(entry.type)}<span>${escape(entry.name)}</span><small>${escape(entry.type)} · ${new Date(entry.savedAt).toLocaleString()}</small>`;
+    button.onclick = async () => {
+      if (!canLeaveDesign()) return;
+      try {
+        const opened = documents.find((t) => t.key === entry.key);
+        const data = opened ? null : await loadProjectFromDisk(entry.key);
+        if (!container?.isConnected || !container.getClientRects().length)
+          return;
+        if (!opened && !data)
+          throw Error("Local copy unavailable. Open the original file.");
+        if (modal.open) modal.close();
+        if (opened) activateDesign(opened);
+        else openDesign(data, { key: entry.key });
+      } catch (e) {
+        button.textContent = e.message;
+      }
+    };
+    container.append(button);
+  }
+}
+
 function autosave() {
-  if (doc._restoringFromDisk) return;
+  const current = activeDocument;
+  if (!current) return;
+  current.doc = doc;
+  renderDocuments();
   // Intern large meshes into deduplicated compact binary TypedArrays on IndexedDB
   for (const it of doc.items || []) internMeshFromItem(it);
   const totalFloats = (doc.items || []).reduce(
@@ -1138,17 +1376,18 @@ function autosave() {
     0,
   );
   // Always persist the full project (including huge assemblies) to local IndexedDB disk
-  saveProjectToDisk(doc)
-    .then((ok) => {
-      if (ok) {
-        autosaveFailed = false;
-        offloadInactiveMeshes(doc).catch(() => {});
-        refreshDiskBadge();
-      }
-    })
-    .catch(() => {});
+  const project = doc;
+  const pending = current.saved = saveProjectToDisk(project,current.key);
+  pending.then(ok => {
+    if (activeDocument !== current || doc !== project || current.saved !== pending) return;
+    autosaveFailed = !ok;
+    if (ok) {
+      offloadInactiveMeshes(project).catch(() => {});
+      refreshDiskBadge();
+    } else notice("Recent Files unavailable. Use File → Save to keep your changes.");
+  });
 
-  // Keep small documents mirrored in localStorage for instant boot & test compatibility;
+  // Mirror the last small document for compatibility with existing local projects.
   // large models write only a lightweight disk pointer to localStorage and live on IndexedDB.
   try {
     if (totalFloats > 150000) {
@@ -1257,7 +1496,7 @@ const drawingRibbons = {
 const activeRibbons = () => (isDrawingDoc() ? drawingRibbons : ribbons);
 
 const menus = {
-  File: "New,Open,Save,Save As,|,Rename,New 2D Drawing:DrawingDoc,Make Drawing,Export STL,|,FileProperties,Print,|,Sample Part",
+  File: "New,Open,Close,Save,Save As,|,Rename,New 2D Drawing:DrawingDoc,Make Drawing,Export STL,|,FileProperties,Print,|,Sample Part",
   Edit: "Undo,Redo,|,Edit Feature,Duplicate,Delete,|,Rebuild",
   View: "Zoom to Fit,Zoom to Area,Previous View,|,Isometric,Front,Top,Right,NormalTo,|,Section View,Wireframe,Edges,|,Hide/Show",
   Insert:
@@ -1545,7 +1784,8 @@ $("#import-info").onclick = () => {
 
 function ui() {
   $("#import-info").hidden = !doc.items.some(isSolidWorksMesh);
-  const fullTitle = `SOLIDWORKS 2014 - [${doc.name}${docExt()}]`;
+  renderDocuments();
+  const fullTitle = activeDocument ? `SOLIDWORKS 2014 - [${doc.name}${docExt()}]` : "SOLIDWORKS 2014";
   document.title = fullTitle;
   $("#title").textContent = fullTitle;
 
@@ -1572,7 +1812,7 @@ function ui() {
   $("#section-edit").hidden = !sectionState.active || inDrw || propOpen || inSketchMode;
   $("#axis").style.display = inDrw ? "none" : "";
   $("#viewname").hidden = inDrw;
-  $("#rollback-bar").hidden = inDrw;
+  $("#rollback-bar").hidden = inDrw || !activeDocument;
   if (inDrw) renderSheet2d();
 
   dimensionPane.hidden = propOpen || !inSketchMode || tool !== "Smart Dimension";
@@ -1644,7 +1884,10 @@ function ui() {
   }
   $("#unit-btn").textContent = activeUnit().label + " ▴";
 
-  if (measuring) {
+  if (!activeDocument) {
+    statusEl.textContent = "No document";
+    notice("Create a design or open a recent file.");
+  } else if (measuring) {
     measuring.status();
   } else if (propOpen) {
     notice("Adjust the parameters · Green check to accept · Esc to cancel");
@@ -1696,6 +1939,10 @@ function featureIconName(f) {
 }
 
 function tree() {
+  if (!activeDocument) {
+    $("#tree").textContent = "";
+    return;
+  }
   const q = $("#filter input").value.toLowerCase().trim();
   $("#filter-clear").hidden = !q;
 
@@ -2264,20 +2511,15 @@ function openTaskPane(id) {
     b.onclick = () => {
       if (propOpen || inSketchMode)
         return notice("Finish or cancel the active command first.");
-      change(() => {
-        doc = presets[b.dataset.preset]();
-        const sampleTab = {
+      const sample = presets[b.dataset.preset]();
+      const sampleTab = {
           "Sheet Metal Tray": "Sheet Metal",
           "Lofted Surface": "Surfaces",
           "Split Mold": "Mold Tools",
           "Welded Frame": "Structure System",
         }[b.dataset.preset];
-        tab = sampleTab || "Features";
-        sel = sampleTab && doc.items.length === 1 ? 0 : -1;
-        if (tab === "Sheet Metal") expandedNodes.add("feat-0");
-        rollbackIdx = null;
-      });
-      fit("Isometric");
+      openDesign(sample,{tab:sampleTab || "Features", sel:sampleTab && sample.items.length === 1 ? 0 : -1});
+      if (tab === "Sheet Metal") { expandedNodes.add("feat-0"); ui(); }
     };
   });
   taskDrawer.querySelectorAll("[data-lib]").forEach((b) => {
@@ -2539,7 +2781,7 @@ async function openLocalDiskDialog() {
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         <button type="button" id="ld-offload" style="padding:4px 9px;border:1px solid #8ea6c1;background:linear-gradient(#fff,#dce6f4);border-radius:2px;cursor:pointer">Offload Hidden Parts to Disk</button>
         <button type="button" id="ld-prune" style="padding:4px 9px;border:1px solid #8ea6c1;background:linear-gradient(#fff,#dce6f4);border-radius:2px;cursor:pointer">Prune Unused Disk Meshes</button>
-        <button type="button" id="ld-clear" style="padding:4px 9px;border:1px solid #8ea6c1;background:linear-gradient(#fff,#dce6f4);border-radius:2px;cursor:pointer">Clear Local Disk Cache</button>
+        <button type="button" id="ld-clear" style="padding:4px 9px;border:1px solid #8ea6c1;background:linear-gradient(#fff,#dce6f4);border-radius:2px;cursor:pointer">Clear Undo Cache</button>
       </div>
     </div>`;
   openModal("Local Disk Storage (IndexedDB)", body, null, false);
@@ -2568,10 +2810,9 @@ async function openLocalDiskDialog() {
   const clearBtn = $("#ld-clear");
   if (clearBtn) {
     clearBtn.onclick = async () => {
-      await clearAllLocalDisk();
-      await saveProjectToDisk(doc);
+      await clearHistoryOnDisk();
       refreshDiskBadge();
-      notice("Local disk cache refreshed for the active document.");
+      notice("Cleared cached undo snapshots. Recent Files are preserved.");
       modal.close();
     };
   }
@@ -5979,59 +6220,9 @@ const DRW_TOOLS = [
 ];
 
 function createNewDocument(docType, name, sheetFormat = "A3 (ISO)") {
-  startupPicker.hidden = true;
-  closePropertyManager();
-  endSketch();
-  selectedPlane = false;
-  plane = "Front";
-  planeOffset = 0;
-  drwTool = "";
-  drwPts = [];
-  drwCur = null;
-  drwSel = -1;
-  sheetRefs = [];
-
-  change(() => {
-    doc = {
-      name:
-        name ||
-        (docType === "Assembly"
-          ? "Assem1"
-          : docType === "Drawing"
-            ? "Drawing1"
-            : "Part1"),
-      docType,
-      material: "Plain Carbon Steel",
-      units: doc.units || "MMGS",
-      customProps: {
-        Description:
-          docType === "Drawing" ? "2D Engineering Drawing" : "",
-        PartNo: "SW2014-001",
-        DrawnBy: "Engineer",
-        Revision: "A",
-      },
-      planes: [],
-      items: [],
-      drawing: createDefaultDrawing(sheetFormat),
-    };
-    sel = -1;
-    rollbackIdx = null;
-    tab =
-      docType === "Drawing"
-        ? "Sketch"
-        : docType === "Assembly"
-          ? "Assembly"
-          : "Features";
-  });
-
-  if (docType === "Drawing") {
-    fitSheet2d();
-    notice(
-      `New 2D Engineering Drawing (${sheetFormat}) created · Select Line, Rectangle, Circle, Hidden Line, or Smart Dimension to draw`,
-    );
-  } else {
-    fit("Isometric");
-  }
+  const fresh = blankDocument(docType, name || nextName(docType), sheetFormat);
+  fresh.units = doc.units || "MMGS";
+  openDesign(fresh);
 }
 
 function fitSheet2d() {
@@ -6736,10 +6927,10 @@ function showStartupPicker() {
   startupPicker.innerHTML = `
     <div class="sp-head">
       <span>New SOLIDWORKS Document</span>
-      <button type="button" id="sp-close" title="Continue with current workspace">×</button>
+      <button type="button" id="sp-close" title="Dismiss">×</button>
     </div>
     <div class="sp-body">
-      <div class="sp-sub">Novice — Choose a SOLIDWORKS 2014 document type to start:</div>
+      <div class="sp-sub">Create a document or open a recent file.</div>
       <div class="sp-cards">
         <button type="button" class="sp-card selected" data-sp-type="Part">
           ${ico("PartDoc")}<span>Part</span>
@@ -6759,7 +6950,9 @@ function showStartupPicker() {
           .join("")}</select></div>
       </div>
     </div>
+    <section class="recent-panel"><strong>Recent Files</strong><div class="recent-list"></div></section>
     <div class="sp-foot">
+      <button type="button" id="sp-open">Open…</button>
       <button type="button" id="sp-sample">Open Sample Part</button>
       <div class="sp-foot-right">
         <button type="button" class="primary" id="sp-ok">Start Document</button>
@@ -6774,7 +6967,7 @@ function showStartupPicker() {
       .forEach((c) => c.classList.toggle("selected", c.dataset.spType === t));
     $("#sp-desc").textContent = descriptions[t];
     $("#sp-name").value =
-      t === "Assembly" ? "Assem1" : t === "Drawing" ? "Drawing1" : "Part1";
+      nextName(t);
     $("#sp-fmt-row").hidden = t !== "Drawing";
   };
 
@@ -6795,16 +6988,9 @@ function showStartupPicker() {
       $("#sp-name").value.trim(),
       $("#sp-fmt").value,
     );
-  $("#sp-sample").onclick = () => {
-    startupPicker.hidden = true;
-    change(() => {
-      doc = example();
-      sel = -1;
-      rollbackIdx = null;
-      tab = "Features";
-    });
-    fit("Isometric");
-  };
+  $("#sp-sample").onclick = () => openDesign(example());
+  $("#sp-open").onclick = () => act("Open");
+  populateRecent(startupPicker.querySelector(".recent-list"));
   $("#sp-close").onclick = () => (startupPicker.hidden = true);
   $("#sp-cancel").onclick = () => (startupPicker.hidden = true);
 }
@@ -7554,6 +7740,12 @@ function act(n) {
   lastEntityTap=null;
   dismissSize();
   faceBar.hidden = true;
+  if (n === "Close") return closeDesign(activeDocument);
+  if (!activeDocument && !["New","Open","Sample Part","New 2D Drawing","Options","Quick Help"].includes(n)) {
+    showStartupPicker();
+    return;
+  }
+  if (["New","Open","Sample Part"].includes(n) && !canLeaveDesign()) return;
   if (n === "Measure") return toggleMeasure();
   if (measuring) {
     if (/^id[0-9]+$/.test(n) && !inSketchMode && !isDrawingDoc())
@@ -7581,7 +7773,7 @@ function act(n) {
     stopPicking();
     pendingFeature = "";
   }
-  startupPicker.hidden = true;
+  if (activeDocument) startupPicker.hidden = true;
   closePopups();
 
   if (
@@ -7804,11 +7996,12 @@ function act(n) {
     if (inSketchMode && !endSketch()) return;
     if (isDrawingDoc() && n === "2D Drawing") return;
     if (n === "New 2D Drawing") {
-      createNewDocument("Drawing", "Drawing1", "A3 (ISO)");
+      createNewDocument("Drawing", nextName("Drawing"), "A3 (ISO)");
       return;
     }
     doc.docType = "Drawing";
     ensureDrawing();
+    autosave();
     tab = "Sketch";
     drwTool = "";
     ui();
@@ -8299,16 +8492,18 @@ function act(n) {
             ${ico("DrawingDoc")}<span>Drawing</span><small>2D engineering sheet</small>
           </button>
         </div>
-        <div class="pm-row"><label>Document Name</label><input name="name" type="text" required value="Part1" style="width:210px"/></div>
+        <div class="pm-row"><label>Document Name</label><input name="name" type="text" required value="${nextName("Part")}" style="width:210px"/></div>
         <div class="pm-row" id="new-fmt-row" hidden style="margin-top:6px"><label>Sheet Format</label><select name="format" style="width:210px">${Object.keys(SHEET_FORMATS)
           .map((fm) => `<option value="${escape(fm)}">${escape(fm)}</option>`)
-          .join("")}</select></div>`,
+          .join("")}</select></div>
+        <section class="recent-panel"><strong>Recent Files</strong><div class="recent-list"></div></section>`,
         (frm) => {
           const nm = frm.elements.name.value.trim() || "Part1";
           const fmt = frm.elements.format?.value || "A3 (ISO)";
           createNewDocument(chosenType, nm, fmt);
         },
       );
+      populateRecent(modalForm.querySelector(".recent-list"));
       modalForm.querySelectorAll(".new-doc-card").forEach((c) => {
         c.onclick = () => {
           modalForm
@@ -8316,12 +8511,7 @@ function act(n) {
             .forEach((x) => x.classList.remove("selected"));
           c.classList.add("selected");
           chosenType = c.dataset.dtype;
-          modalForm.elements.name.value =
-            chosenType === "Assembly"
-              ? "Assem1"
-              : chosenType === "Drawing"
-                ? "Drawing1"
-                : "Part1";
+          modalForm.elements.name.value = nextName(chosenType);
           $("#new-fmt-row").hidden = chosenType !== "Drawing";
         };
       });
@@ -8329,19 +8519,7 @@ function act(n) {
     }
 
     case "Sample Part":
-      return openModal(
-        "Open Sample Part",
-        `<p>Replace the current workspace with the default Bearing Support part?</p>`,
-        () => {
-          change(() => {
-            doc = example();
-            sel = -1;
-            rollbackIdx = null;
-            tab = "Features";
-          });
-          fit("Isometric");
-        },
-      );
+      return openDesign(example());
 
     case "Rename":
       return openModal(
@@ -8355,17 +8533,15 @@ function act(n) {
     case "Redo":
       return historyStep(redo, undo);
     case "Save": {
-      if (doc.items?.some((f) => f.meshRef && !f.positions && !resolveMeshSync(f.meshRef))) {
-        hydrateDocFromDisk(doc, { includeHidden: true }).then(() => {
-          download(webProject(doc, doc.name, resolveMeshSync), "scadweb");
-          notice(`Saved ${doc.name}.scadweb — use File → Save As (STEP / IGES / STL) to open in Windows SOLIDWORKS`);
-          offloadInactiveMeshes(doc).catch(() => {});
-        });
-      } else {
-        download(webProject(doc, doc.name, resolveMeshSync), "scadweb");
-        notice(`Saved ${doc.name}.scadweb — use File → Save As (STEP / IGES / STL) to open in Windows SOLIDWORKS`);
-      }
-      return;
+      const project = doc;
+      const save = () => {
+        const data = webProject(project, project.name, resolveMeshSync);
+        downloadBlob(new Blob([data]), project.name + ".scadweb");
+        notice(`Saved ${project.name}.scadweb`);
+      };
+      if (project.items.some(f => f.meshRef && !f.positions && !resolveMeshSync(f.meshRef)))
+        return hydrateDocFromDisk(project, {includeHidden:true}).then(save);
+      return save();
     }
     case "Save As":
       return openSaveAsDialog();
@@ -9520,36 +9696,53 @@ function insertBodies(source) {
 
 async function handleImportFile(selection, mode = "Open") {
   const files = Array.from(selection || []);
-  const assembly = files.find(f => /\.sldasm$/i.test(f.name));
+  const assembly = files.find((f) => /\.sldasm$/i.test(f.name));
   const file = assembly || files[0];
-  if (!file) return;
+  if (!file || !canLeaveDesign()) return;
+  // Keep assembly dependencies together. Independent documents open in their own tabs.
+  if (
+    files.length > 1 &&
+    (!assembly || files.every((f) => /\.sldasm$/i.test(f.name)))
+  ) {
+    for (const f of files) {
+      await handleImportFile([f], mode);
+      if (modal.open)
+        await new Promise((resolve) =>
+          modal.addEventListener("close", resolve, { once: true }),
+        );
+    }
+    return;
+  }
+  const destination = activeDocument;
+  function receive(project, options) {
+    if (mode === "Open") return openDesign(project, options);
+    if (!destination || destination !== activeDocument || !canLeaveDesign())
+      throw Error("Return to the original design to insert this part.");
+    return change(() => {
+      if (isDrawingDoc() && project.drawing?.entities?.length)
+        ensureDrawing().entities.push(...project.drawing.entities);
+      else {
+        if (isDrawingDoc()) {
+          doc.docType = "Part";
+          tab = "Features";
+        }
+        sel = doc.items.length;
+        insertBodies(project);
+      }
+    }, true);
+  }
   const isOcct = /\.(ige?s|ste?p|bre?p)$/i.test(file.name);
   try {
-    if (files.length > 1 && !assembly)
-      throw Error("Open one document at a time, or select a .SLDASM together with its parts.");
     // 1. Prefer OpenCascade WASM B-Rep kernel for STEP, IGES, and BREP models
     if (isOcct) {
       try {
         const v = await openIges(file);
         if (v === null) return; // user cancelled
         if (v && Array.isArray(v.items) && v.items.length) {
-          change(() => {
-            if (mode === "Open") {
-              doc = {
-                ...example(),
-                drawing: createDefaultDrawing("A3 (ISO)"),
-                ...v,
-              };
-              tab = doc.docType === "Drawing" ? "Sketch" : "Features";
-              sel = -1;
-              rollbackIdx = null;
-            } else {
-              sel = doc.items.length;
-              insertBodies(v);
-            }
-          }, true);
-          fit("Isometric");
-          notice(`Opened ${file.name} via OpenCascade B-Rep kernel (${v.items.length} solid${v.items.length > 1 ? "s" : ""})`);
+          if (!receive({ ...blankDocument(), ...v })) return;
+          notice(
+            `Opened ${file.name} via OpenCascade B-Rep kernel (${v.items.length} solid${v.items.length > 1 ? "s" : ""})`,
+          );
           return;
         }
       } catch {
@@ -9561,36 +9754,24 @@ async function handleImportFile(selection, mode = "Open") {
     const res = await importFile(file, files);
     if (res.kind === "document") {
       const v = res.doc;
-      startupPicker.hidden = true;
-      const success = change(() => {
-        if (mode === "Open") {
-          doc = {
-            ...example(),
-            drawing: createDefaultDrawing("A3 (ISO)"),
-            ...v,
-          };
-          sel = -1;
-          rollbackIdx = null;
-          exploded = false;
-          tab = doc.docType === "Drawing" ? "Sketch" : doc.docType === "Assembly" ? "Assembly" : "Features";
-        } else {
-          if (isDrawingDoc() && v.drawing?.entities?.length) {
-            ensureDrawing().entities.push(...v.drawing.entities);
-          } else {
-            sel = doc.items.length;
-            insertBodies(v);
-          }
-        }
-      }, res.format !== "SOLIDWORKS" && res.format !== "Parasolid");
-      if (!success) throw Error("Could not display this document. Your previous model is still open.");
-      if (isDrawingDoc()) fitSheet2d();
-      else if (res.format === "Parasolid" || res.format === "SOLIDWORKS") fit("Isometric");
+      const success = receive({ ...blankDocument(), ...v });
+      if (!success)
+        throw Error(
+          "Could not display this document. Your previous model is still open.",
+        );
+      if (mode !== "Open" && isDrawingDoc()) fitSheet2d();
       notice(res.summary);
       const storageWarning = autosaveFailed
         ? "Browser autosave is unavailable for this model. Use File → Save to download a .scadweb project before closing."
         : "";
       const warning = [res.warning, storageWarning].filter(Boolean).join(" ");
-      if (warning) openModal((res.format || "SOLIDWORKS") + " Import", `<p>${escape(warning)}</p>`, null, { cancelText: "" });
+      if (warning)
+        openModal(
+          (res.format || "SOLIDWORKS") + " Import",
+          `<p>${escape(warning)}</p>`,
+          null,
+          { cancelText: "" },
+        );
       return;
     }
 
@@ -9602,54 +9783,19 @@ async function handleImportFile(selection, mode = "Open") {
         positions: res.positions,
         scale: 1,
       };
-      change(() => {
-        if (mode === "Open") {
-          doc = {
-            name: res.name,
-            docType: "Part",
-            material: doc.material || "Plain Carbon Steel",
-            units: doc.units || "MMGS",
-            customProps: {
-              Description: `Imported ${res.format} Solid`,
-              PartNo: res.name,
-              DrawnBy: "Engineer",
-              Revision: "A",
-            },
-            planes: [],
-            drawing: createDefaultDrawing("A3 (ISO)"),
-            items: [importedFeat],
-          };
-          sel = 0;
-          rollbackIdx = null;
-          tab = "Features";
-        } else {
-          if (isDrawingDoc()) {
-            doc.docType = "Part";
-            tab = "Features";
-          }
-          sel = doc.items.length;
-          doc.items.push(importedFeat);
-        }
-      }, true);
-      fit("Isometric");
-      notice(res.summary);
+      const project = blankDocument("Part", res.name);
+      project.customProps.Description = `Imported ${res.format} Solid`;
+      project.customProps.PartNo = res.name;
+      project.items.push(importedFeat);
+      if (receive(project, { sel: 0 })) notice(res.summary);
       return;
     }
 
     if (res.kind === "2d") {
       if (isDrawingDoc()) {
-        change(() => {
-          const drw = ensureDrawing();
-          if (mode === "Open") {
-            doc.name = res.name;
-            drw.entities = [...res.drawingEnts];
-            drwSel = -1;
-          } else {
-            drw.entities.push(...res.drawingEnts);
-          }
-        });
-        fitSheet2d();
-        notice(res.summary);
+        const project = blankDocument("Drawing", res.name);
+        project.drawing.entities = [...res.drawingEnts];
+        if (receive(project)) fitSheet2d();
       } else {
         const sk = {
           type: "Sketch",
@@ -9660,45 +9806,21 @@ async function handleImportFile(selection, mode = "Open") {
           relations: [],
         };
         solveSketch(sk);
-        change(() => {
-          if (mode === "Open") {
-            doc = {
-              name: res.name,
-              docType: "Part",
-              material: doc.material || "Plain Carbon Steel",
-              units: doc.units || "MMGS",
-              customProps: {
-                Description: `Imported ${res.format} Sketch`,
-                PartNo: res.name,
-                DrawnBy: "Engineer",
-                Revision: "A",
-              },
-              planes: [],
-              drawing: createDefaultDrawing("A3 (ISO)"),
-              items: [sk],
-            };
-            sel = 0;
-            rollbackIdx = null;
-            tab = "Sketch";
-          } else {
-            sel = doc.items.length;
-            doc.items.push(sk);
-          }
-        }, true);
-        fit("Front");
-        notice(`${res.summary} — ready to Extrude or Edit Sketch`);
+        const project = blankDocument("Part", res.name);
+        project.items.push(sk);
+        project.customProps.Description = `Imported ${res.format} Sketch`;
+        project.customProps.PartNo = res.name;
+        if (receive(project, { sel: 0, tab: "Sketch" })) fit("Front");
       }
+      notice(res.summary);
     }
   } catch (err) {
     if (err.name === "AbortError") return notice("Open cancelled.");
     const msg = err?.message || "Unable to read the selected CAD file.";
     notice(msg);
-    openModal(
-      "SOLIDWORKS File Open",
-      `<p>${escape(msg)}</p>`,
-      null,
-      { cancelText: "" },
-    );
+    openModal("SOLIDWORKS File Open", `<p>${escape(msg)}</p>`, null, {
+      cancelText: "",
+    });
   }
 }
 
@@ -9706,6 +9828,7 @@ $("#file").onchange = async (e) => {
   const input = e.target;
   const files = Array.from(input.files || []);
   const mode = input.dataset.mode || "Open";
+  input.dataset.mode = "Open";
   if (files.length) await handleImportFile(files, mode);
   input.value = "";
 };
@@ -9938,42 +10061,7 @@ resize();
 rebuild();
 if (isDrawingDoc()) fitSheet2d();
 else fit("Isometric");
-if (!doc._restoringFromDisk) showStartupPicker();
+showStartupPicker();
 new ResizeObserver(resize).observe(area);
 
-// Initialize persistent local disk storage (IndexedDB) and restore any large
-// disk-backed project seamlessly across reloads.
 requestPersistentStorage().then(() => refreshDiskBadge());
-if (doc._restoringFromDisk) {
-  loadProjectFromDisk().then((restored) => {
-    if (restored && Array.isArray(restored.items)) {
-      doc = {
-        docType: "Part",
-        material: "Plain Carbon Steel",
-        units: "MMGS",
-        customProps: {
-          Description: "",
-          PartNo: "SW2014-001",
-          DrawnBy: "Engineer",
-          Revision: "A",
-        },
-        planes: [],
-        drawing: createDefaultDrawing("A3 (ISO)"),
-        ...restored,
-      };
-      delete doc._restoringFromDisk;
-      tab = doc.docType === "Drawing" ? "Sketch" : doc.docType === "Assembly" ? "Assembly" : "Features";
-      startupPicker.hidden = true;
-      rebuild();
-      if (isDrawingDoc()) fitSheet2d();
-      else fit("Isometric");
-      notice(`Restored "${doc.name}" directly from local disk storage (IndexedDB).`);
-    } else {
-      doc = example();
-      rebuild();
-      fit("Isometric");
-      showStartupPicker();
-    }
-    refreshDiskBadge();
-  });
-}

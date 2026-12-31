@@ -6,6 +6,13 @@ An interactive browser-based 3D CAD application styled and organized like **SOLI
 
 Use Node.js 22.13+ or 24+. Run `npm ci` and `npm run dev`. Run `npm test` to build and check the app with Chromium or Chrome. Build static files with `npm run build`.
 
+## Working with multiple designs
+
+- The app starts with **New SOLIDWORKS Document**. Choose a template, open a file, or select a design from **Recent Files**. Refreshing the page leaves designs closed.
+- Use **+** or **File → New** for another document or the recent list. **Open** accepts multiple independent files. Keep an assembly and its referenced parts together when importing them. **Insert Part** adds components to the active model.
+- Select a document tab above the mode buttons to switch designs. Each has its own undo history and view while open. Finish or cancel an active edit first. Use **×** on a tab or **File → Close** to close it.
+- Recent Files stores up to 15 local project copies in this browser on this device. Opening a recent entry already in a tab activates that tab. Clearing site data removes the copies. Use **File → Save** to download a portable backup. The original files on disk are unchanged.
+
 ## SOLIDWORKS 2014 Interface & Features
 
 - **Startup New SOLIDWORKS Document Dialog**: Just like SOLIDWORKS 2014, launching the app (or choosing `File → New`) presents the 3 document templates — **Part** (`.SLDPRT`), **Assembly** (`.SLDASM`), and **Drawing** (`.SLDDRW` standalone 2D engineering drawing with sheet size selection).

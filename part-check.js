@@ -313,7 +313,7 @@ try {
     [51, 51],
   );
   await p.reload();
-  await p.click("#sp-close");
+  await p.click("#startup-picker [data-recent]");
   await p.waitForSelector('[data-act="id0"]');
   await command("id0");
   await command("Edit Feature");

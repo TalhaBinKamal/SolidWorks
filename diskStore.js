@@ -409,49 +409,85 @@ export async function offloadInactiveMeshes(doc) {
 // ============================================================================
 // DISK-BACKED PROJECT AUTOSAVE & RESTORE
 // ============================================================================
-export async function saveProjectToDisk(doc) {
+// Store the lightweight list and the corresponding document in one transaction.
+// Opening the picker never reads the geometry of recent assemblies.
+export async function recentProjects() {
   const db = await openDB();
-  if (!db) return false;
-  const manifest = dehydrateDoc(doc);
-  if (pendingWrites.size) {
-    await Promise.all([...pendingWrites.values()]);
-  }
+  if (!db) return [];
+  const store = db.transaction(STORE_PROJECT).objectStore(STORE_PROJECT);
   return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STORE_PROJECT, "readwrite");
-      tx.objectStore(STORE_PROJECT).put({
-        key: "active_doc",
-        doc: manifest,
-        savedAt: Date.now(),
-      });
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => resolve(false);
-      tx.onabort = () => resolve(false);
-    } catch {
-      resolve(false);
-    }
+    const req = store.get("recent");
+    req.onsuccess = () => resolve(req.result?.entries || []);
+    req.onerror = () => resolve([]);
   });
 }
 
-export async function loadProjectFromDisk() {
+let writeQueue = Promise.resolve();
+export function saveProjectToDisk(doc, key) {
+  const manifest = dehydrateDoc(doc);
+  const entry = {
+    key,
+    name: doc.name,
+    type: doc.docType || "Part",
+    savedAt: Date.now(),
+  };
+  const writes = [...pendingWrites.values()];
+  writeQueue = writeQueue
+    .then(async () => {
+      const db = await openDB();
+      if (!db) return false;
+      await Promise.all(writes);
+      const failed = (item) =>
+        (item.meshRef && ramMeshes.get(item.meshRef)?.persisted === false) ||
+        item.ops?.some((op) => op.item && failed(op.item));
+      if (manifest.items.some(failed)) return false;
+      return new Promise((resolve) => {
+        const tx = db.transaction(STORE_PROJECT, "readwrite");
+        const store = tx.objectStore(STORE_PROJECT);
+        store.put({ key, doc: manifest, savedAt: entry.savedAt });
+        const req = store.get("recent");
+        req.onsuccess = () => {
+          const entries = [
+            entry,
+            ...(req.result?.entries || []).filter((e) => e.key !== key),
+          ];
+          for (const old of entries.splice(15)) store.delete(old.key);
+          store.put({ key: "recent", entries });
+        };
+        tx.oncomplete = () => resolve(true);
+        tx.onabort = () => resolve(false);
+      });
+    })
+    .catch(() => false);
+  return writeQueue;
+}
+
+export async function loadProjectFromDisk(key, hydrate = true) {
   const db = await openDB();
   if (!db) return null;
   const entry = await new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STORE_PROJECT, "readonly");
-      const req = tx.objectStore(STORE_PROJECT).get("active_doc");
-      req.onsuccess = () => resolve(req.result || null);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
+    const req = db
+      .transaction(STORE_PROJECT)
+      .objectStore(STORE_PROJECT)
+      .get(key);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => resolve(null);
   });
-  if (!entry?.doc || !Array.isArray(entry.doc.items)) return null;
-  await hydrateDocFromDisk(entry.doc, { includeHidden: false });
+  if (!Array.isArray(entry?.doc?.items)) return null;
+  if (!hydrate) return entry.doc;
+  await hydrateDocFromDisk(entry.doc, { includeHidden: true });
+  const missing = (item) =>
+    (item.meshRef && !item.positions) ||
+    item.ops?.some((op) => op.item && missing(op.item));
+  if (entry.doc.items.some(missing))
+    throw Error(
+      "Some geometry is missing from browser storage. Open the original file instead.",
+    );
   return entry.doc;
 }
 
 // ============================================================================
+
 // DISK-BACKED UNDO / REDO HISTORY
 // ============================================================================
 let nextHistoryId = 1;
@@ -563,37 +599,41 @@ export async function getDiskStats() {
 }
 
 export async function clearUnusedDiskMeshes(doc) {
+  await writeQueue;
   const keep = new Set();
-  if (Array.isArray(doc?.items)) {
-    for (const it of doc.items) {
-      const ref = getItemMeshRef(it);
-      if (ref) keep.add(ref);
-    }
+  function collect(item) {
+    const ref = getItemMeshRef(item);
+    if (ref) keep.add(ref);
+    for (const op of item.ops || []) if (op.item) collect(op.item);
   }
+  doc.items.forEach(collect);
   const db = await openDB();
   if (!db) return 0;
-  let removed = 0;
-  await new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STORE_MESHES, "readwrite");
+  return new Promise(resolve => {
+    const tx = db.transaction([STORE_PROJECT, STORE_MESHES], "readwrite");
+    let removed = 0;
+    const projects = tx.objectStore(STORE_PROJECT).openCursor();
+    projects.onsuccess = () => {
+      const cursor = projects.result;
+      if (cursor) {
+        cursor.value.doc?.items.forEach(collect);
+        cursor.continue();
+        return;
+      }
       const store = tx.objectStore(STORE_MESHES);
-      const req = store.getAllKeys();
-      req.onsuccess = () => {
-        for (const key of req.result || []) {
-          if (!keep.has(key)) {
-            store.delete(key);
-            ramMeshes.delete(key);
-            removed++;
-          }
+      const keys = store.getAllKeys();
+      keys.onsuccess = () => {
+        for (const key of keys.result) {
+          if (keep.has(key)) continue;
+          store.delete(key);
+          ramMeshes.delete(key);
+          removed++;
         }
       };
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
+    };
+    tx.oncomplete = () => resolve(removed);
+    tx.onabort = () => resolve(0);
   });
-  return removed;
 }
 
 export async function clearAllLocalDisk() {

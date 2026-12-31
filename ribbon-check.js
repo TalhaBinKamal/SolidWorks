@@ -232,12 +232,12 @@ try {
         if (
           name === "Hide/Show" ||
           name === "Delete" ||
-          name === "New 2D Drawing" ||
           name === "Clear Analysis" ||
           name === "Flatten"
         ) {
           if (save() !== before) click('[data-act="Undo"]');
         }
+        if (name === "New 2D Drawing") click('[data-design="0"]');
         if (!$("#task-drawer").hidden) $("#td-close")?.click();
         if (state === "dialog" || rows.length % 8 === 0) await tick();
       }
