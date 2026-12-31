@@ -115,7 +115,7 @@ export function modifyDimension({
       copy.dimensions.some((q) => {
         if (q.driven) return false;
         const actual = measureDimension(copy, q);
-        return Number.isFinite(actual) && Math.abs(actual - q.value) > 0.0001;
+        return !Number.isFinite(actual) || Math.abs(actual - q.value) > 0.0001;
       })
     )
       return error("Conflicting dimensions. Select Driven for a reference.");

@@ -170,6 +170,7 @@ try {
   await sheet.click('#ribbon [data-act="Smart Dimension"]');
   await sheetPoint(130, 80);
   await sheetPoint(130, 55);
+  await sheet.click("#md-ok");
   assert.equal(await sheet.textContent("#sheet2d .sw-dim text"), "95.00");
   await sheet.click('#tabs [data-act="Evaluate"]');
   await sheet.click('#ribbon [data-act="Measure"]');

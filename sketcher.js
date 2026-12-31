@@ -373,22 +373,24 @@ export function solveSketch(sketch) {
       if (["spacing", "angle", "diameter", "radius"].includes(d.kind)) {
         driveDimension(sketch, d, val);
       } else if (d.kind === "rectWidth" && ent.kind === "rect") {
+        const size = ent.preserveDirection && ent.x2 < ent.x1 ? -val : val;
         if (ent.centered) {
           const cx = (ent.x1 + ent.x2) / 2;
-          ent.x1 = cx - val / 2;
-          ent.x2 = cx + val / 2;
+          ent.x1 = cx - size / 2;
+          ent.x2 = cx + size / 2;
         } else {
-          ent.x2 = ent.x1 + val;
+          ent.x2 = ent.x1 + size;
         }
       } else if (d.kind === "rectHeight" && ent.kind === "rect") {
+        const size = ent.preserveDirection && ent.y2 < ent.y1 ? -val : val;
         if (ent.centered) {
           const cy = (ent.y1 + ent.y2) / 2;
-          ent.y1 = cy - val / 2;
-          ent.y2 = cy + val / 2;
+          ent.y1 = cy - size / 2;
+          ent.y2 = cy + size / 2;
         } else {
-          ent.y2 = ent.y1 + val;
+          ent.y2 = ent.y1 + size;
         }
-      } else if (d.kind === "lineLength" && (ent.kind === "line" || ent.kind === "centerline")) {
+      } else if (d.kind === "lineLength" && (ent.kind === "line" || ent.kind === "centerline" || ent.kind === "slot")) {
         const dx = ent.x2 - ent.x1,
           dy = ent.y2 - ent.y1;
         const ang = Math.atan2(dy, dx);

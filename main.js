@@ -25,7 +25,7 @@ import { legacyXT } from "./parasolid";
 import { openIges } from "./iges";
 import { sensorStatus, sensorDialog } from "./measureSensors";
 import { openMeasure } from "./measure";
-import { sheetPick, sheetSketch, sheetPreview, deleteSheetEntity } from "./sheetDimensions";
+import { sheetDimensionEdit, sheetPick, sheetSketch, sheetPreview, deleteSheetEntity } from "./sheetDimensions";
 import { pickReference, proposeDimension, sameDimension } from "./dimensions";
 import { modifyDimension } from "./modifyDimension";
 import { createSectionLayer, initialOffset, newSection } from "./section";
@@ -271,6 +271,7 @@ let sheetRefs = [], sheetShift = false;
 let drwCam = { x: -20, y: -15, w: 460, h: 327 };
 let drwPanning = null;
 let drwDragging = null;
+let sheetPreviewItems = null, sheetLabelDrag = null;
 
 const isDrawingDoc = () => doc.docType === "Drawing";
 const ensureDrawing = () => (doc.drawing ??= createDefaultDrawing("A3 (ISO)"));
@@ -1249,7 +1250,7 @@ function useWorkspace(t) {
 }
 
 function canLeaveDesign() {
-  if (propOpen || inSketchMode || drwPts.length || sheetRefs.length) {
+  if (propOpen || inSketchMode || sheetLabelDrag || !modifyDimEl.hidden || drwPts.length || sheetRefs.length) {
     notice("Finish or cancel the active command before changing documents.");
     return false;
   }
@@ -6249,10 +6250,22 @@ function renderSheet2d() {
   if (!isDrawingDoc()) return;
   const u = activeUnit();
   updatePlacementButton();
-  const preview = drwTool === "Smart Dimension"
-    ? sheetPreview(sheetSketch(ensureDrawing().entities), sheetRefs, drwCur, doc.units, sheetShift, drwCam.w * 0.007)
-    : previewMarkup(drwTool, drwPts, drwCur, u.factor, u.len);
-  const { inner } = renderSheetSvgContent(doc, {
+  const preview = !modifyDimEl.hidden
+    ? ""
+    : drwTool === "Smart Dimension"
+      ? sheetPreview(
+          sheetSketch(ensureDrawing().entities),
+          sheetRefs,
+          drwCur,
+          doc.units,
+          sheetShift,
+          drwCam.w * 0.007,
+        )
+      : previewMarkup(drwTool, drwPts, drwCur, u.factor, u.len);
+  const visibleDoc = sheetPreviewItems
+    ? { ...doc, drawing: { ...doc.drawing, entities: sheetPreviewItems } }
+    : doc;
+  const { inner } = renderSheetSvgContent(visibleDoc, {
     selId: drwSel,
     preview,
   });
@@ -6308,7 +6321,6 @@ function addDrawingEntity(ent) {
   liveDimPill.hidden = true;
   entityPaneDismissed = false;
   change(() => {
-    if (ent.dimension) sheetSketch(drw.entities, true);
     drw.entities.push(ent);
     drwSel = drw.entities.length - 1;
   });
@@ -6339,10 +6351,54 @@ function finishDrwChain() {
   renderSheet2d();
 }
 
+function editSheetDimension(target, x, y, proposal) {
+  const drawing = ensureDrawing();
+  const edit = sheetDimensionEdit(drawing.entities, target, proposal);
+  if (!edit)
+    return notice(
+      "The reference geometry is missing. Select the geometry again.",
+    );
+  drwPts = [];
+  sheetRefs = [];
+  drwCur = null;
+  liveDimPill.hidden = true;
+  modifyDimension({
+    el: modifyDimEl,
+    sk: edit.sk,
+    index: edit.index,
+    proposed: edit.proposed,
+    x,
+    y,
+    unit: activeUnit(),
+    preview(copy) {
+      sheetPreviewItems = copy ? edit.result(copy) : null;
+      renderSheet2d();
+    },
+    finish(result) {
+      const items = sheetPreviewItems;
+      sheetPreviewItems = null;
+      closeModifyDim();
+      if (!result) return renderSheet2d();
+      change(() => {
+        if (result === "delete") {
+          deleteSheetEntity(drawing.entities, edit.target);
+          drwSel = -1;
+        } else {
+          drawing.entities = items;
+          drwSel = edit.target;
+        }
+      });
+      if (drwTool === "Smart Dimension")
+        notice("Pick another dimension or click a value to edit it.");
+    },
+  });
+}
+
 function editDrawingEntity(idx) {
   const drw = ensureDrawing();
   const e = drw.entities[idx];
   if (!e) return;
+  if (e.dimension) return editSheetDimension(idx, ...lastMouse);
   const fields = { name: { value: e.name || e.type } };
   if (e.type === "Note") {
     fields.text = { label: "Note Text", value: e.text || "" };
@@ -6542,6 +6598,15 @@ sheet2d.addEventListener("wheel", (e) => {
 });
 
 sheet2d.addEventListener("pointerdown", (e) => {
+  if (!modifyDimEl.hidden || propOpen) return;
+  const label = e.target.closest(".sw-dim[data-dim-idx]");
+  if (label && !sheetRefs.length && e.button === 0 && (!drwTool || drwTool === "Smart Dimension")) {
+    e.preventDefault();
+    const index = +label.closest("[data-ent]").dataset.ent;
+    sheetLabelDrag = { index, x: e.clientX, y: e.clientY, pointer: e.pointerId };
+    sheet2d.setPointerCapture(e.pointerId);
+    return;
+  }
   if (e.button === 1 || e.button === 2) {
     e.preventDefault();
     drwPanning = {
@@ -6660,9 +6725,8 @@ sheet2d.addEventListener("pointerdown", (e) => {
     if (result.entity) {
       drwPts = [];
       sheetRefs = [];
-      result.entity.name = "Dimension" + (drw.entities.length + 1);
-      addDrawingEntity(result.entity);
-      notice("Select an edge, arc, circle or two points to dimension.");
+      e.preventDefault();
+      return editSheetDimension(drw.entities.length, e.clientX, e.clientY, result.entity);
     } else {
       sheetRefs = result.refs;
       drwPts = [pt];
@@ -6808,6 +6872,25 @@ sheet2d.addEventListener("pointerdown", (e) => {
 });
 
 sheet2d.addEventListener("pointermove", (e) => {
+  // Keep the label under the pointer stable until its click or drag starts.
+  if (!sheetLabelDrag && !drwDragging && !drwPanning && !sheetRefs.length &&
+      drwTool === "Smart Dimension" && e.target.closest(".sw-dim[data-dim-idx]")) return;
+  if (!modifyDimEl.hidden) return;
+  if (sheetLabelDrag) {
+    const { index, x, y, pointer } = sheetLabelDrag;
+    if (e.pointerId !== pointer || Math.hypot(e.clientX - x, e.clientY - y) < 3) return;
+    const m = sheet2d.getScreenCTM().inverse();
+    const items = ensureDrawing().entities.slice();
+    const original = items[index];
+    items[index] = {
+      ...original,
+      ox: original.ox + (e.clientX - x) * m.a,
+      oy: original.oy + (e.clientY - y) * m.d,
+    };
+    sheetPreviewItems = items;
+    renderSheet2d();
+    return;
+  }
   if (drwPanning) {
     if (!drwPanning.moved && Math.hypot(e.clientX - drwPanning.sx, e.clientY - drwPanning.sy) < 4) return;
     drwPanning.moved = true;
@@ -6867,7 +6950,21 @@ sheet2d.addEventListener("pointermove", (e) => {
   }
 });
 
+sheet2d.addEventListener("pointercancel", () => {
+  if (!sheetLabelDrag) return;
+  sheetLabelDrag = sheetPreviewItems = null;
+  renderSheet2d();
+});
+
 window.addEventListener("pointerup", (e) => {
+  if (sheetLabelDrag?.pointer === e.pointerId) {
+    const { index } = sheetLabelDrag;
+    const moved = sheetPreviewItems;
+    sheetLabelDrag = sheetPreviewItems = null;
+    if (moved) change(() => { ensureDrawing().entities = moved; });
+    else editSheetDimension(index, e.clientX, e.clientY);
+    return;
+  }
   const rightClick = e.button === 2 && drwPanning && !drwPanning.moved;
   drwPanning = null;
   if (rightClick && drwTool && !propOpen) {
@@ -6881,6 +6978,7 @@ window.addEventListener("pointerup", (e) => {
 });
 
 sheet2d.addEventListener("dblclick", () => {
+  if (!modifyDimEl.hidden) return;
   if (drwTool) {
     if (drwPts.length && ["Line", "Hidden Line", "Centerline", "Polygon"].includes(drwTool)) endPlacement();
     return;
@@ -7737,6 +7835,12 @@ function editBodyAppearance() {
 
 function act(n) {
   if (modal.open) return;
+  if (isDrawingDoc() && sheetLabelDrag) return;
+  if (isDrawingDoc() && !modifyDimEl.hidden) {
+    if (n === "Finish") return $("#md-ok").click();
+    if (n === "Cancel Sketch" || n === "Select") return $("#md-cancel").click();
+    return notice("Accept or cancel the dimension first.");
+  }
   lastEntityTap=null;
   dismissSize();
   faceBar.hidden = true;
@@ -7907,6 +8011,8 @@ function act(n) {
   // Standalone 2D Drawing entity selection from tree
   if (n.startsWith("ent")) {
     drwSel = +n.slice(3);
+    if (ensureDrawing().entities[drwSel]?.dimension && !propOpen)
+      return editSheetDimension(drwSel, ...lastMouse);
     renderSheet2d();
     ui();
     return;
@@ -9407,7 +9513,7 @@ document.addEventListener("click", (e) => {
 });
 
 $("#tree").ondblclick = () => {
-  if (measuring || modal.open) return;
+  if (measuring || modal.open || !modifyDimEl.hidden) return;
   if (isDrawingDoc()) {
     if (drwSel >= 0) editDrawingEntity(drwSel);
     return;
@@ -9871,6 +9977,7 @@ window.onkeydown = (e) => {
     $("#md-cancel").click();
     return;
   }
+  if (isDrawingDoc() && !modifyDimEl.hidden) return;
   if (propOpen && e.key === "Escape") {
     e.preventDefault();
     closePropertyManager();
@@ -9991,6 +10098,11 @@ window.onkeydown = (e) => {
       typeSize(e.key === "Tab" ? "" : e.key, true);
       return;
     }
+  }
+  if (isDrawingDoc() && !propOpen && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "d") {
+    e.preventDefault();
+    if (drwTool !== "Smart Dimension") act("Smart Dimension");
+    return;
   }
   if (inSketchMode && !e.ctrlKey && !e.metaKey) {
     const shortcut = {

@@ -2604,3 +2604,6 @@ input:disabled + .pm-formula {
   #new-design, [data-close-design] { min-width: 34px; }
   .recent-list button { min-height: 36px; }
 }
+
+#sheet2d .sw-dim[data-dim-idx] { cursor: pointer; }
+#sheet2d .sw-dim[data-dim-idx]:hover rect { fill: #fff2bb; }

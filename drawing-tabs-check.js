@@ -78,6 +78,7 @@ try {
   for (const t of ["Sketch", "Annotation", "Evaluate"]) {
     await tab(t);
     await tool("Smart Dimension", [130, 80], [130, 55]);
+    await click("#md-ok");
     assert.equal(
       await sheet.locator(".sw-dim text").last().textContent(),
       "95.00",

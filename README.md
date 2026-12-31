@@ -144,7 +144,8 @@ Sections affect the display and selection only. The underlying solid, mass prope
 - Move the pointer above or beside the geometry to choose a horizontal or vertical measurement. Hold Shift for aligned length, or set **Direction** in the left panel. Select two nonparallel lines and move between the rays to choose the angle. Shift switches the diameter or radius of a circular selection.
 - Click to place the label. In **Modify**, type a value, expression, or length with units. Use the wheel or slider to preview changes. Enter accepts one undoable change. Escape discards the preview. **Driven** displays a reference measurement in parentheses and leaves geometry unchanged.
 - Drag an existing label to reposition it. Click its value, or its entry in **Sketch Dimensions**, to edit precision, change the value, or delete the dimension.
-- On a 2D sheet, pick geometry and click to place a measured annotation. New annotations follow changes to the referenced sheet entities. Edit the geometry itself to change its size.
+- In **2D Drawing**, press **D** or choose **Smart Dimension** from Sketch, Annotation or Evaluate. Pick sheet geometry, place the label, type a value in **Modify**, and press Enter. Click or tap an existing value to edit it again. Drag the value to reposition it. The sheet uses the same unit and expression input as part sketches.
+- Sheet dimensions can resize lines, rectangles, circles, arcs and straight slots, and adjust supported distances and angles. **Driven** follows the geometry. Measurements between fixed sheet points and individual polygon sides are reference only. Inserted model views are images. Edit the source part to change the 3D model.
 
 The sketch solver supports common dimensions and relations. Complex coupled constraints can remain unsolved. Verify the preview before using a dimensioned sketch for a feature.
 

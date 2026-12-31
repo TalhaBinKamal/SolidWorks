@@ -2,6 +2,7 @@ import {
   pickReference,
   proposeDimension,
   measureDimension,
+  sameDimension,
   dimensionSvg,
   referenceSvg,
 } from "./dimensions";
@@ -25,6 +26,8 @@ export function sheetSketch(items, assign = false) {
       entities.push({
         id,
         kind: "rect",
+        centered: e.type === "Center Rectangle",
+        preserveDirection: true,
         x1: e.x1,
         y1: -e.y1,
         x2: e.x2,
@@ -50,7 +53,8 @@ export function sheetSketch(items, assign = false) {
       for (let i = 1; i < pts.length; i++)
         entities.push({
           id: id + "." + i,
-          kind: "line",
+          kind: e.type === "Straight Slot" ? "slot" : "line",
+          ...(e.type === "Straight Slot" ? { r: e.r || 8 } : {}),
           x1: pts[i - 1][0],
           y1: -pts[i - 1][1],
           x2: pts[i][0],
@@ -97,6 +101,7 @@ function sheetPropose(sk, refs, p, shift) {
     );
     if (d) {
       d.free = line;
+      d.driven = d.readOnly = true;
       d.refs = refs;
     }
     return d;
@@ -162,4 +167,125 @@ export function sheetPreview(sk, refs, p, units, shift, tol) {
       )
     : "";
   return `<g transform="scale(${1 / 3.5})">${marks}</g>${dim}`;
+}
+
+// Build a disposable, Y-up sketch so previewing or cancelling a dimension
+// never writes IDs, dimensions or coordinates into the document.
+export function sheetDimensionEdit(items, target, proposal) {
+  const source = items.map((e) => ({ ...e }));
+  const sk = sheetSketch(source, true);
+  sk.name = "Sheet1";
+  sk.dimensions = [];
+  sk.relations = [];
+  const indices = [];
+
+  // Chained sheet lines store their common vertex twice. Keep the succeeding
+  // segment attached when a driving length moves that vertex.
+  const tails = new Map();
+  for (const e of sk.entities) {
+    if (e.kind !== "line") continue;
+    const prev = tails.get([e.x1, e.y1].join());
+    if (prev)
+      sk.relations.push({
+        type: "Coincident",
+        a: prev,
+        b: e.id,
+        endA: 2,
+        endB: 1,
+      });
+    tails.set([e.x2, e.y2].join(), e.id);
+  }
+
+  if (proposal && !proposal.dimension.free) {
+    const existing = items.findIndex(
+      (e) =>
+        e.dimension &&
+        !e.dimension.free &&
+        sameDimension(e.dimension, proposal.dimension),
+    );
+    if (existing >= 0) {
+      target = existing;
+      proposal = null;
+    }
+  }
+  if (proposal) {
+    target = source.length;
+    source.push({ ...proposal });
+  }
+  const current = source[target];
+  if (!current?.dimension) return null;
+  delete current.label;
+  for (const [i, e] of source.entries()) {
+    if (!e.dimension || (e.dimension.free && i !== target)) continue;
+    const d = { ...e.dimension, tx: e.ox, ty: -e.oy };
+    if (d.free) {
+      sk.entities.push({ ...d.free });
+      d.driven = d.readOnly = true;
+    }
+    // Earlier releases stored the value from the first placement only.
+    d.value = measureDimension(sk, d);
+    if (!Number.isFinite(d.value)) continue;
+    indices.push(i);
+    sk.dimensions.push(d);
+  }
+  const index = indices.indexOf(target);
+  if (index < 0) return null;
+  const dimension = sk.dimensions[index];
+  if (!dimension.name) {
+    let n = 1;
+    while (sk.dimensions.some((d) => d.name === "D" + n + "@Sheet1")) n++;
+    dimension.name = "D" + n + "@Sheet1";
+  }
+  if (proposal) current.name = dimension.name;
+
+  function result(copy) {
+    const solved = new Map(copy.entities.map((e) => [e.id, e]));
+    const output = source.map((item) => {
+      const e = { ...item };
+      const id = "s" + e.sheetId;
+      const shape = solved.get(id) || solved.get(id + ".1");
+      if (!shape) return e;
+      const { x1, y1, x2, y2, cx, cy, r } = shape;
+      switch (shape.kind) {
+        case "rect":
+          Object.assign(e, { x1, y1: -y1, x2, y2: -y2 });
+          break;
+        case "circle":
+          Object.assign(e, { cx, cy: -cy, r });
+          if (/^Circle Ø[\d.]+$/.test(e.name))
+            e.name = "Circle Ø" + (2 * r).toFixed(1);
+          break;
+        case "arc":
+          Object.assign(e, {
+            p1: [x1, -y1],
+            p2: [x2, -y2],
+            p3: [shape.x3, -shape.y3],
+          });
+          break;
+        case "slot":
+          Object.assign(e, { p1: [x1, -y1], p2: [x2, -y2], r });
+          break;
+        case "polygon":
+          e.points = shape.points.map(flip);
+          break;
+        case "line":
+          e.points = e.points.map((_, i) => {
+            if (!i) return [x1, -y1];
+            const part = solved.get(id + "." + i);
+            return [part.x2, -part.y2];
+          });
+          break;
+      }
+      return e;
+    });
+    indices.forEach((i, j) => (output[i].dimension = copy.dimensions[j]));
+    return output;
+  }
+  return {
+    sk,
+    index,
+    target,
+    proposed: proposal ? dimension : undefined,
+    result,
+  };
 }
