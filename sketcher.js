@@ -379,7 +379,26 @@ export function solveSketch(sketch) {
           ent.x1 = cx - size / 2;
           ent.x2 = cx + size / 2;
         } else {
-          ent.x2 = ent.x1 + size;
+          const x1Pinned = sketch.dimensions.some(
+            (q) =>
+              !q.driven &&
+              q.kind === "spacing" &&
+              q.refs?.[1]?.id === ent.id &&
+              ((q.refs[1].type === "edge" && q.refs[1].i === 3) ||
+                (q.refs[1].type === "vertex" &&
+                  (q.refs[1].i === 0 || q.refs[1].i === 3))),
+          );
+          const x2Pinned = sketch.dimensions.some(
+            (q) =>
+              !q.driven &&
+              q.kind === "spacing" &&
+              q.refs?.[1]?.id === ent.id &&
+              ((q.refs[1].type === "edge" && q.refs[1].i === 1) ||
+                (q.refs[1].type === "vertex" &&
+                  (q.refs[1].i === 1 || q.refs[1].i === 2))),
+          );
+          if (x2Pinned && !x1Pinned) ent.x1 = ent.x2 - size;
+          else ent.x2 = ent.x1 + size;
         }
       } else if (d.kind === "rectHeight" && ent.kind === "rect") {
         const size = ent.preserveDirection && ent.y2 < ent.y1 ? -val : val;
@@ -388,7 +407,26 @@ export function solveSketch(sketch) {
           ent.y1 = cy - size / 2;
           ent.y2 = cy + size / 2;
         } else {
-          ent.y2 = ent.y1 + size;
+          const y1Pinned = sketch.dimensions.some(
+            (q) =>
+              !q.driven &&
+              q.kind === "spacing" &&
+              q.refs?.[1]?.id === ent.id &&
+              ((q.refs[1].type === "edge" && (q.refs[1].i || 0) === 0) ||
+                (q.refs[1].type === "vertex" &&
+                  ((q.refs[1].i || 0) === 0 || q.refs[1].i === 1))),
+          );
+          const y2Pinned = sketch.dimensions.some(
+            (q) =>
+              !q.driven &&
+              q.kind === "spacing" &&
+              q.refs?.[1]?.id === ent.id &&
+              ((q.refs[1].type === "edge" && q.refs[1].i === 2) ||
+                (q.refs[1].type === "vertex" &&
+                  (q.refs[1].i === 2 || q.refs[1].i === 3))),
+          );
+          if (y2Pinned && !y1Pinned) ent.y1 = ent.y2 - size;
+          else ent.y2 = ent.y1 + size;
         }
       } else if (d.kind === "lineLength" && (ent.kind === "line" || ent.kind === "centerline" || ent.kind === "slot")) {
         const dx = ent.x2 - ent.x1,

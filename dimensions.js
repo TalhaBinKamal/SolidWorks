@@ -213,7 +213,15 @@ export function proposeDimension(sk, refs, p, shift = false, mode = "auto") {
       : dimensionOrientation(u, v, p, shift);
   if (!sk || !refs?.length || !p) return null;
   let [r, s] = refs;
-  if (s && (!s.id || s.type === "origin")) [r, s] = [s, r];
+  const isAnchored = (ref) =>
+    !ref?.id ||
+    ref.type === "origin" ||
+    sk.relations?.some(
+      (rel) =>
+        rel.a === ref.id &&
+        (rel.type === "Fix" || (rel.type === "Coincident" && rel.toOrigin)),
+    );
+  if (s && isAnchored(s) && !isAnchored(r)) [r, s] = [s, r];
   let a = resolve(sk, r),
     b = resolve(sk, s);
   if (!a || (!r.id && !s?.id)) return null;
@@ -398,13 +406,117 @@ export function driveDimension(sk, d, val) {
     if (d.orient === "V") v[0] = 0;
     const [dx, dy] = add([0, 0], unit(v), val - length(v));
     const e = b.e;
-    if (e.controls) e.controls = e.controls.map((p) => add(p, [dx, dy]));
+    const refB = d.refs[1];
+    if (e.kind === "rect" && (refB?.type === "edge" || refB?.type === "vertex")) {
+      // Windows SOLIDWORKS behavior: moving a single rectangle edge or corner
+      // adjusts only that edge/corner while keeping the other edges fixed,
+      // unless a driving width/height dimension locks that span.
+      const hasLockedW = sk.dimensions?.some(
+        (q) => !q.driven && q.entityId === e.id && q.kind === "rectWidth",
+      );
+      const hasLockedH = sk.dimensions?.some(
+        (q) => !q.driven && q.entityId === e.id && q.kind === "rectHeight",
+      );
+      const originAnchored = sk.relations?.some(
+        (rel) => rel.type === "Coincident" && rel.toOrigin && rel.a === e.id,
+      );
+      const i = refB.i || 0;
+      const moveAxis = (primary, opposite, delta, locked) => {
+        if (Math.abs(delta) <= eps) return;
+        if (locked) {
+          e[primary] += delta;
+          e[opposite] += delta;
+        } else if (e.centered && originAnchored) {
+          e[primary] += delta;
+          e[opposite] -= delta;
+        } else {
+          const next = e[primary] + delta;
+          if (Math.abs(next - e[opposite]) < 1e-4) {
+            e[primary] = next;
+            e[opposite] += delta;
+          } else {
+            e[primary] = next;
+          }
+        }
+      };
+      if (refB.type === "edge") {
+        if (i === 0) {
+          moveAxis("y1", "y2", dy, hasLockedH);
+          if (Math.abs(dx) > eps) {
+            e.x1 += dx;
+            e.x2 += dx;
+          }
+        } else if (i === 2) {
+          moveAxis("y2", "y1", dy, hasLockedH);
+          if (Math.abs(dx) > eps) {
+            e.x1 += dx;
+            e.x2 += dx;
+          }
+        } else if (i === 3) {
+          moveAxis("x1", "x2", dx, hasLockedW);
+          if (Math.abs(dy) > eps) {
+            e.y1 += dy;
+            e.y2 += dy;
+          }
+        } else if (i === 1) {
+          moveAxis("x2", "x1", dx, hasLockedW);
+          if (Math.abs(dy) > eps) {
+            e.y1 += dy;
+            e.y2 += dy;
+          }
+        }
+      } else {
+        const xKey = i === 1 || i === 2 ? "x2" : "x1";
+        const xOpp = xKey === "x1" ? "x2" : "x1";
+        const yKey = i === 2 || i === 3 ? "y2" : "y1";
+        const yOpp = yKey === "y1" ? "y2" : "y1";
+        moveAxis(xKey, xOpp, dx, hasLockedW);
+        moveAxis(yKey, yOpp, dy, hasLockedH);
+      }
+    } else if (
+      (e.kind === "line" || e.kind === "centerline") &&
+      refB?.type === "vertex" &&
+      !sk.dimensions?.some(
+        (q) => !q.driven && q.entityId === e.id && q.kind === "lineLength",
+      )
+    ) {
+      const k = refB.i ? 2 : 1;
+      const isH = sk.relations?.some(
+        (rel) => rel.a === e.id && rel.type === "Horizontal",
+      );
+      const isV = sk.relations?.some(
+        (rel) => rel.a === e.id && rel.type === "Vertical",
+      );
+      if (isV) {
+        e.x1 += dx;
+        e.x2 += dx;
+      } else {
+        e["x" + k] += dx;
+      }
+      if (isH) {
+        e.y1 += dy;
+        e.y2 += dy;
+      } else {
+        e["y" + k] += dy;
+      }
+    } else if (e.controls) e.controls = e.controls.map((p) => add(p, [dx, dy]));
     else if (e.kind === "circle" || e.kind === "point") {
       e.cx += dx;
       e.cy += dy;
-    } else if (e.kind === "polygon")
-      e.points = e.points.map((p) => add(p, [dx, dy]));
-    else
+    } else if (e.kind === "polygon") {
+      if (refB?.type === "edge") {
+        const n = e.points.length;
+        const i = refB.i || 0;
+        const j = (i + 1) % n;
+        e.points[i] = add(e.points[i], [dx, dy]);
+        e.points[j] = add(e.points[j], [dx, dy]);
+      } else if (refB?.type === "vertex") {
+        const i = refB.i || 0;
+        e.points[i] = add(e.points[i], [dx, dy]);
+      } else {
+        e.points = e.points.map((p) => add(p, [dx, dy]));
+      }
+    } else
       for (let i = 1; i <= (e.kind === "arc" ? 3 : 2); i++) {
         e["x" + i] += dx;
         e["y" + i] += dy;

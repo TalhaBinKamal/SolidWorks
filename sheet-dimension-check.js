@@ -155,8 +155,98 @@ try {
   assert.equal(spacing[1].cx, 135);
   assert.equal(circles[1].cx, 110);
   assert.equal(circles[0].sheetId, undefined);
+
+  // Windows SOLIDWORKS behavior: changing spacing between two parallel rectangle
+  // edges moves ONLY the dimensioned edge while leaving the other edges stationary.
+  let nested = [
+    { type: "Rectangle", x1: 100, y1: 80, x2: 220, y2: 170 },
+    { type: "Rectangle", x1: 110, y1: 95, x2: 200, y2: 160 },
+  ];
+  nested = drive(
+    nested,
+    [
+      [150, 80],
+      [150, 95],
+      [180, 60],
+    ],
+    "spacing",
+    25,
+  );
+  assert.equal(nested[0].y1, 80);
+  assert.equal(nested[0].y2, 170);
+  assert.equal(nested[1].y1, 105); // ONLY top edge moved from 95 -> 105
+  assert.equal(nested[1].y2, 160); // bottom edge did NOT move
+  assert.equal(nested[1].x1, 110); // left edge did NOT move
+  assert.equal(nested[1].x2, 200); // right edge did NOT move
+
+  // Dimension bottom, left, and right wall thicknesses independently
+  nested = drive(
+    nested,
+    [
+      [150, 170],
+      [150, 160],
+      [180, 185],
+    ],
+    "spacing",
+    12,
+  );
+  assert.equal(nested[1].y1, 105);
+  assert.equal(nested[1].y2, 158);
+  nested = drive(
+    nested,
+    [
+      [100, 130],
+      [110, 130],
+      [105, 60],
+    ],
+    "spacing",
+    18,
+  );
+  assert.equal(nested[1].x1, 118);
+  assert.equal(nested[1].x2, 200);
+  nested = drive(
+    nested,
+    [
+      [220, 130],
+      [200, 130],
+      [210, 60],
+    ],
+    "spacing",
+    15,
+  );
+  assert.equal(nested[1].x1, 118);
+  assert.equal(nested[1].x2, 205);
+
+  // When a rectangle HAS a driving rectHeight dimension, changing top-edge
+  // spacing preserves the locked height (shifting both top & bottom together).
+  let lockedRect = [
+    { type: "Rectangle", x1: 100, y1: 80, x2: 220, y2: 170 },
+    { type: "Rectangle", x1: 110, y1: 95, x2: 200, y2: 135 },
+  ];
+  lockedRect = drive(
+    lockedRect,
+    [
+      [200, 115],
+      [212, 115],
+    ],
+    "rectHeight",
+    40,
+  );
+  lockedRect = drive(
+    lockedRect,
+    [
+      [150, 80],
+      [150, 95],
+      [180, 60],
+    ],
+    "spacing",
+    25,
+  );
+  assert.equal(lockedRect[1].y1, 105);
+  assert.equal(lockedRect[1].y2, 145);
+
   console.log(
-    "Verified sheet coordinates, angles, arcs, lines, slots, centers and spacing",
+    "Verified sheet coordinates, angles, arcs, lines, slots, centers, independent rectangle edges and spacing",
   );
 } finally {
   await server.close();
