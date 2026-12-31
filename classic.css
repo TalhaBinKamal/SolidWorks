@@ -2560,7 +2560,7 @@ input:disabled + .pm-formula {
 }
 #document-bar {
   flex: none;
-  height: 27px;
+  height: 28px;
   border-top: 1px solid #a5b3c7;
   background: linear-gradient(#e9edf4, #c6cfdd);
   padding: 0 6px;
