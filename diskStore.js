@@ -411,13 +411,13 @@ export async function offloadInactiveMeshes(doc) {
 // ============================================================================
 // Store the lightweight list and the corresponding document in one transaction.
 // Opening the picker never reads the geometry of recent assemblies.
-export async function recentProjects() {
+export async function recentProjects(missing = []) {
   const db = await openDB();
   if (!db) return [];
   const store = db.transaction(STORE_PROJECT).objectStore(STORE_PROJECT);
   return new Promise((resolve) => {
     const req = store.get("recent");
-    req.onsuccess = () => resolve(req.result?.entries || []);
+    req.onsuccess = () => resolve(req.result?.entries ?? missing);
     req.onerror = () => resolve([]);
   });
 }
@@ -492,13 +492,13 @@ export async function loadProjectFromDisk(key, hydrate = true) {
 // ============================================================================
 let nextHistoryId = 1;
 
-export function pushHistoryToDisk(snapshotJson) {
+export function pushHistoryToDisk(snapshotJson, projectKey) {
   const id = `h_${Date.now()}_${nextHistoryId++}`;
   openDB().then((db) => {
     if (!db) return;
     try {
       const tx = db.transaction(STORE_HISTORY, "readwrite");
-      tx.objectStore(STORE_HISTORY).put({ id, json: snapshotJson, savedAt: Date.now() });
+      tx.objectStore(STORE_HISTORY).put({ id, projectKey, json: snapshotJson, savedAt: Date.now() });
     } catch {}
   });
   return id;
@@ -598,15 +598,82 @@ export async function getDiskStats() {
   };
 }
 
+function collectMeshRefs(doc, refs) {
+  function collect(item) {
+    const ref = getItemMeshRef(item);
+    if (ref) refs.add(ref);
+    for (const op of item.ops || []) if (op.item) collect(op.item);
+  }
+  doc?.items?.forEach(collect);
+}
+
+// Serialize with autosaves. Only reclaim meshes belonging to the deleted design,
+// including earlier versions, and protect open tabs outside the recent list.
+export function deleteRecentProject(entry, openTabs) {
+  const deletion = writeQueue.then(async () => {
+    const db = await openDB();
+    if (!db) throw Error("Local storage unavailable.");
+    await Promise.all(pendingWrites.values());
+    const keep = new Set();
+    const candidates = new Set();
+    for (const tab of openTabs) {
+      if (tab.key === entry.key) throw Error("Close this design first.");
+      collectMeshRefs(tab.doc, keep);
+      for (const snapshot of [...(tab.undo || []), ...(tab.redo || [])])
+        collectMeshRefs(JSON.parse(snapshot), keep);
+    }
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction([STORE_PROJECT, STORE_HISTORY, STORE_MESHES], "readwrite");
+      const projects = tx.objectStore(STORE_PROJECT);
+      const index = projects.get("recent");
+      index.onsuccess = () => {
+        const entries = index.result?.entries || [];
+        if (!entries.some(e => e.key === entry.key && e.savedAt === entry.savedAt)) {
+          reject(Error("Recent files changed. Reopen the list and try again."));
+          return;
+        }
+        projects.put({ key: "recent", entries: entries.filter(e => e.key !== entry.key) });
+        const records = projects.openCursor();
+        records.onsuccess = () => {
+          const cursor = records.result;
+          if (cursor) {
+            const remove = cursor.key === entry.key;
+            collectMeshRefs(cursor.value.doc, remove ? candidates : keep);
+            if (remove) cursor.delete();
+            cursor.continue();
+            return;
+          }
+          const history = tx.objectStore(STORE_HISTORY).openCursor();
+          history.onsuccess = () => {
+            const row = history.result;
+            if (row) {
+              const remove = row.value.projectKey === entry.key;
+              if (row.value.projectKey)
+                collectMeshRefs(JSON.parse(row.value.json), remove ? candidates : keep);
+              if (remove) row.delete();
+              row.continue();
+              return;
+            }
+            const meshes = tx.objectStore(STORE_MESHES);
+            for (const ref of candidates) if (!keep.has(ref)) meshes.delete(ref);
+          };
+        };
+      };
+      tx.onabort = () => reject(Error("Could not delete the local copy. Try again."));
+      tx.oncomplete = () => {
+        for (const ref of candidates) if (!keep.has(ref)) ramMeshes.delete(ref);
+        resolve();
+      };
+    });
+  });
+  writeQueue = deletion.catch(() => false);
+  return deletion;
+}
+
 export async function clearUnusedDiskMeshes(doc) {
   await writeQueue;
   const keep = new Set();
-  function collect(item) {
-    const ref = getItemMeshRef(item);
-    if (ref) keep.add(ref);
-    for (const op of item.ops || []) if (op.item) collect(op.item);
-  }
-  doc.items.forEach(collect);
+  collectMeshRefs(doc, keep);
   const db = await openDB();
   if (!db) return 0;
   return new Promise(resolve => {
@@ -616,7 +683,7 @@ export async function clearUnusedDiskMeshes(doc) {
     projects.onsuccess = () => {
       const cursor = projects.result;
       if (cursor) {
-        cursor.value.doc?.items.forEach(collect);
+        collectMeshRefs(cursor.value.doc, keep);
         cursor.continue();
         return;
       }

@@ -11,7 +11,7 @@ Use Node.js 22.13+ or 24+. Run `npm ci` and `npm run dev`. Run `npm test` to bui
 - The app starts with **New SOLIDWORKS Document**. Choose a template, open a file, or select a design from **Recent Files**. Refreshing the page leaves designs closed.
 - Use **+** or **File → New** for another document or the recent list. **Open** accepts multiple independent files. Keep an assembly and its referenced parts together when importing them. **Insert Part** adds components to the active model.
 - Select a document tab above the mode buttons to switch designs. Each has its own undo history and view while open. Finish or cancel an active edit first. Use **×** on a tab or **File → Close** to close it.
-- Recent Files stores up to 15 local project copies in this browser on this device. Opening a recent entry already in a tab activates that tab. Clearing site data removes the copies. Use **File → Save** to download a portable backup. The original files on disk are unchanged.
+- Recent Files stores up to 15 local project copies in this browser on this device. Opening a recent entry already in a tab activates that tab. To free browser storage, close the design tab, open **File → New**, then click **Delete** beside the recent file and confirm. Geometry shared with other saved designs is kept. Use **File → Save** to download a portable backup. The original files on disk are unchanged.
 
 ## SOLIDWORKS 2014 Interface & Features
 

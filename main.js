@@ -106,6 +106,7 @@ import {
   offloadInactiveMeshes,
   saveProjectToDisk,
   recentProjects,
+  deleteRecentProject,
   loadProjectFromDisk,
   pushHistoryToDisk,
   getDiskStats,
@@ -1322,7 +1323,8 @@ const migrated = (async () => {
   try {
     legacy = localStorage.getItem("cad1");
   } catch {}
-  if ((await recentProjects()).length) return;
+  // An empty index means the user deleted the last project.
+  if (await recentProjects(null)) return;
   let old;
   try {
     old = JSON.parse(legacy);
@@ -1361,7 +1363,42 @@ async function populateRecent(container) {
         button.textContent = e.message;
       }
     };
-    container.append(button);
+    const row = document.createElement("div");
+    row.className = "recent-row";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.dataset.deleteRecent = entry.key;
+    remove.disabled = documents.some(t => t.key === entry.key);
+    remove.textContent = remove.disabled ? "Close tab first" : "Delete";
+    remove.title = remove.disabled
+      ? "Close the design tab before deleting its local copy"
+      : "Delete local copy of " + entry.name;
+    remove.onclick = async () => {
+      if (!confirm(`Delete “${entry.name}” from this browser? This cannot be undone. Files saved on your device are unchanged.`)) return;
+      button.disabled = remove.disabled = true;
+      try {
+        rememberWorkspace();
+        await deleteRecentProject(entry, documents);
+        try {
+          const key = localStorage.getItem("cad1Key");
+          const legacy = !key && JSON.parse(localStorage.getItem("cad1"));
+          if (key === entry.key || legacy?.name === entry.name &&
+              entries.find(e => e.name === entry.name)?.key === entry.key) {
+            localStorage.removeItem("cad1");
+            localStorage.removeItem("cad1Key");
+          }
+        } catch {}
+        refreshDiskBadge();
+        await populateRecent(container);
+      } catch (error) {
+        button.disabled = remove.disabled = false;
+        const message = document.createElement("p");
+        message.textContent = error.message;
+        row.after(message);
+      }
+    };
+    row.append(button, remove);
+    container.append(row);
   }
 }
 
@@ -1407,6 +1444,7 @@ function autosave() {
         JSON.stringify(doc, (_, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v)),
       );
     }
+    localStorage.setItem("cad1Key", current.key);
     autosaveFailed = false;
   } catch {
     try {
@@ -1419,6 +1457,7 @@ function autosave() {
           savedAt: Date.now(),
         }),
       );
+      localStorage.setItem("cad1Key", current.key);
       autosaveFailed = false;
     } catch {
       autosaveFailed = true;
@@ -1437,7 +1476,7 @@ function change(fn, zoom = false) {
     if (zoom) fit();
     autosave();
     undo.push(prev);
-    pushHistoryToDisk(prev);
+    pushHistoryToDisk(prev, activeDocument?.key);
     if (undo.length > 60) undo.shift();
     redo = [];
     return true;
@@ -3333,7 +3372,7 @@ function endSketch(discardEmpty = true, cancel = false) {
     sel = activeSketchIdx;
     if (snapshotDoc(doc) !== before) {
       undo.push(before);
-      pushHistoryToDisk(before);
+      pushHistoryToDisk(before, activeDocument?.key);
       if (undo.length > 60) undo.shift();
       redo = [];
     }

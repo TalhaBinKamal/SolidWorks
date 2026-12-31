@@ -2596,7 +2596,10 @@ input:disabled + .pm-formula {
   border: 1px solid #bdc9d9;
   background: white;
 }
-.recent-list button { width: 100%; justify-content: flex-start; padding: 5px 8px; }
+.recent-list .recent-row { display: flex; align-items: stretch; }
+.recent-list button[data-delete-recent] { width: auto; flex: none; color: #a32c20; }
+.recent-list button[data-delete-recent]:disabled { color: #536579; }
+.recent-list button { min-width: 0; width: 100%; justify-content: flex-start; padding: 5px 8px; }
 .recent-list small { margin-left: auto; color: #4b617e; }
 .recent-list p { margin: 7px; color: #4b617e; }
 @media (pointer:coarse) {
