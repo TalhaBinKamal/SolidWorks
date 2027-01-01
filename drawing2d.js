@@ -1,5 +1,7 @@
 import { modelMaterial } from "./bodyMaterials.js";
 import { sheetSketch, sheetDimensionSvg } from "./sheetDimensions";
+import { scaleText, onCircle } from "./drawingViews";
+import { annotation, annotationSvg, annotationHit, bubble, modelDimensionSvg } from "./drawingSymbols";
 // Interactive SolidWorks 2014 Standalone 2D Engineering Drawing (.SLDDRW) Engine
 // Supports ISO/ANSI sheet formats, borders, zone grids, title block, full 2D CAD drafting,
 // annotations (Smart Dimension, Note, Balloon, Center Mark, Datum, Section Line, Detail Circle,
@@ -192,14 +194,18 @@ export function renderSheetSvgContent(doc, opts = {}) {
 
   // Render all 2D entities
   const entities = drw.entities || [];
-  const references = sheetSketch(entities);
+  const references = sheetSketch(entities, false, true);
   entities.forEach((e, idx) => {
     const isSel = !opts.exportMode && idx === selId;
     const stroke = isSel ? "#1280ff" : e.color || "#11161d";
     const hatchFill = e.hatched ? "url(#ansi31)" : "none";
 
     svg += `<g class="drw-ent" data-ent="${idx}">`;
+    if (annotation[e.type]) svg += annotationSvg(e, isSel);
     switch (e.type) {
+      case "Model Dimension":
+        svg += modelDimensionSvg(doc, entities, e, { IPS: 1 / 25.4, MKS: 0.001, CGS: 0.1 }[units] || 1, isSel);
+        break;
       case "Line":
       case "Hidden Line":
       case "Centerline": {
@@ -364,7 +370,7 @@ export function renderSheetSvgContent(doc, opts = {}) {
         svg += `<g stroke="${col}" fill="${col}" stroke-width="0.38">
           <line x1="${e.tx}" y1="${e.ty}" x2="${e.cx}" y2="${e.cy}"/>
           ${arrowPoly(e.tx, e.ty, e.cx - e.tx, e.cy - e.ty)}
-          <circle cx="${e.cx}" cy="${e.cy}" r="5.2" fill="#ffffff" stroke="${col}" stroke-width="0.45"/>
+          ${bubble(e.cx, e.cy, 5.2, e.shape)}
           <text x="${e.cx}" y="${e.cy + 1.5}" text-anchor="middle" font-family="Tahoma, Arial" font-size="4.2" font-weight="bold" stroke="none">${esc(e.num)}</text>
         </g>`;
         break;
@@ -386,8 +392,10 @@ export function renderSheetSvgContent(doc, opts = {}) {
         const dx = x2 - x1,
           dy = y2 - y1;
         const m = Math.hypot(dx, dy) || 1;
-        const nx = -dy / m,
-          ny = dx / m;
+        // Arrows point the way the section is viewed.
+        const side = e.flip ? -1 : 1;
+        const nx = (-dy / m) * side,
+          ny = (dx / m) * side;
         svg += `<g stroke="${col}" fill="${col}" stroke-width="0.5">
           <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke-dasharray="6 1.5 1.5 1.5"/>
           <line x1="${x1}" y1="${y1}" x2="${x1 + nx * 8}" y2="${y1 + ny * 8}"/>
@@ -436,6 +444,24 @@ export function renderSheetSvgContent(doc, opts = {}) {
         break;
       }
       case "Model View": {
+        if (e.lines) {
+          const path = (list) => list.map((l) => `M${l[0]} ${l[1]}L${l[2]} ${l[3]}`).join("");
+          const clip = e.round && `view-clip-${idx}`;
+          svg += `<g transform="translate(${e.x} ${e.y})" fill="none" stroke="#11161d" stroke-linecap="round">
+            <rect width="${Math.max(e.w, 0.1)}" height="${Math.max(e.h, 0.1)}" fill="#fff" fill-opacity="0" stroke="none"/>
+            ${clip ? `<clipPath id="${clip}"><circle cx="${e.c[0]}" cy="${e.c[1]}" r="${e.round}"/></clipPath><circle cx="${e.c[0]}" cy="${e.c[1]}" r="${e.round}" stroke-width="0.25"/>` : ""}
+            ${e.hatch?.length ? `<path ${clip ? `clip-path="url(#${clip})"` : ""} d="${e.hatch.map((loop) => "M" + loop.map((p) => p.join(" ")).join("L") + "Z").join("")}" fill="url(#ansi31)" fill-rule="evenodd" stroke="none"/>` : ""}
+            ${e.hidden.length ? `<path d="${path(e.hidden)}" stroke-width="0.25" stroke-dasharray="2 1"/>` : ""}
+            <path d="${path(e.lines)}" stroke-width="0.5"/>
+            ${e.thin?.length ? `<path d="${path(e.thin)}" stroke-width="0.25"/>` : ""}
+            ${e.breakLines ? `<path d="${e.breakLines.map((l) => "M" + l.map((p) => p.join(" ")).join("L")).join("")}" stroke-width="0.25"/>` : ""}
+          </g>`;
+          if (isSel) svg += `<rect x="${e.x - 3}" y="${e.y - 3}" width="${e.w + 6}" height="${e.h + 6}" fill="none" stroke="#1280ff" stroke-width="0.45" stroke-dasharray="3 2"/>`;
+          const own = e.factor || e.ownScale;
+          const words = [e.caption, own && e.scaleValue ? "SCALE " + scaleText(e.scaleValue).replace(":", " : ") : "", e.error && !opts.exportMode ? "⚠ " + e.error : ""].filter(Boolean);
+          words.forEach((t, i) => (svg += `<text x="${e.x + e.c[0]}" y="${e.y + e.h + 7 + i * 5}" text-anchor="middle" font-family="Tahoma, Arial" font-size="4" font-weight="bold" fill="#14181f">${esc(t)}</text>`));
+          break;
+        }
         svg += `<image href="${e.img}" x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" preserveAspectRatio="xMidYMid meet"/>`;
         if (isSel) {
           svg += `<rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" fill="none" stroke="#1280ff" stroke-width="0.45" stroke-dasharray="3 2"/>`;
@@ -480,11 +506,21 @@ export function exportDrawingPng(doc, callback) {
 
 // Hit test a 2D entity in sheet mm coordinates
 export function hitTestEntity(entities, pt, tol = 4) {
+  // What lies on a view is picked before the view itself.
+  const over = hitAmong(entities, pt, tol, false);
+  return over < 0 ? hitAmong(entities, pt, tol, true) : over;
+}
+function hitAmong(entities, pt, tol, views) {
   for (let i = entities.length - 1; i >= 0; i--) {
     const e = entities[i];
-    if (e.type === "Circle" || e.type === "Detail View") {
+    if ((e.type === "Model View") !== views) continue;
+    if (annotation[e.type]) {
+      if (annotationHit(e, pt, 1)) return i;
+    } else if (e.type === "Model Dimension") {
+      continue;
+    } else if (e.type === "Circle" || e.type === "Detail View") {
       const d = dist(pt, [e.cx, e.cy]);
-      if (Math.abs(d - e.r) <= tol || d <= e.r) return i;
+      if (Math.abs(d - e.r) <= tol || (d <= e.r && e.type === "Circle")) return i;
     } else if (e.type === "Rectangle" || e.type === "Center Rectangle") {
       const minX = Math.min(e.x1, e.x2),
         maxX = Math.max(e.x1, e.x2);
@@ -581,6 +617,9 @@ function pointInPoly(p, vs) {
 export function collectSnapPoints(entities) {
   const pts = [];
   for (const e of entities) {
+    if (e.type === "Model View" && e.lines)
+      pts.push(...e.circles.map((c) => [e.x + c.x, e.y + c.y]), ...[...e.lines, ...e.hidden].filter((l) => !e.circles.some((c) => onCircle(c, l))).flatMap((l) => [[e.x + l[0], e.y + l[1]], [e.x + l[2], e.y + l[3]]]));
+    if (annotation[e.type]) continue;
     if (e.points) pts.push(...e.points);
     if (e.p1) pts.push(e.p1);
     if (e.p2) pts.push(e.p2);
@@ -635,9 +674,9 @@ export function previewMarkup(tool, pts, cur, unitFactor = 1, unitLen = "mm") {
       dy = Math.abs(cur[1] - a[1]);
     out += `<rect x="${a[0] - dx}" y="${a[1] - dy}" width="${dx * 2}" height="${dy * 2}" fill="rgba(18,128,255,0.08)" stroke="#1280ff" stroke-width="0.5"/>`;
     dimTxt = `${fmt(dx * 2)} × ${fmt(dy * 2)} ${unitLen}`;
-  } else if (tool === "Circle" || tool === "Detail View") {
+  } else if (tool === "Circle" || /^(Detail|Crop) View$/.test(tool)) {
     const r = dist(a, cur);
-    out += `<circle cx="${a[0]}" cy="${a[1]}" r="${r}" fill="rgba(18,128,255,0.08)" stroke="#1280ff" stroke-width="0.5" ${tool === "Detail View" ? 'stroke-dasharray="3 2"' : ""}/>`;
+    out += `<circle cx="${a[0]}" cy="${a[1]}" r="${r}" fill="rgba(18,128,255,0.08)" stroke="#1280ff" stroke-width="0.5" ${/^(Detail|Crop) View$/.test(tool) ? 'stroke-dasharray="3 2"' : ""}/>`;
     dimTxt = `Ø ${fmt(r * 2)} ${unitLen}`;
   } else if (tool === "3 Point Arc") {
     if (pts.length === 1) {
@@ -660,7 +699,7 @@ export function previewMarkup(tool, pts, cur, unitFactor = 1, unitLen = "mm") {
   } else if (tool === "Balloon") {
     out += `<line x1="${a[0]}" y1="${a[1]}" x2="${cur[0]}" y2="${cur[1]}" stroke="#1280ff" stroke-width="0.4"/>`;
     out += `<circle cx="${cur[0]}" cy="${cur[1]}" r="5.2" fill="#fff8d1" stroke="#1280ff" stroke-width="0.45"/>`;
-  } else if (tool === "Section Line") {
+  } else if (tool === "Section View") {
     out += `<line x1="${a[0]}" y1="${a[1]}" x2="${cur[0]}" y2="${cur[1]}" stroke="#c92420" stroke-width="0.55" stroke-dasharray="5 1.5 1.5 1.5"/>`;
   }
 

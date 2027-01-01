@@ -334,6 +334,19 @@ const ICONS = {
     <g transform="translate(11,1) scale(.62)">${CUBE}</g>
     <path d="M22,19 V26 M18.5,22.5 H25.5" stroke="#198334" stroke-width="2.4" stroke-linecap="round"/>
   `,
+  "Bill of Materials": `
+    <rect x="4" y="5" width="24" height="22" fill="#fff" stroke="#364c6b" stroke-width="1.8"/>
+    <path d="M4,11 H28 M4,16.5 H28 M4,22 H28 M10,5 V27 M22,5 V27" stroke="#364c6b" stroke-width="1.3"/>
+    <rect x="4" y="5" width="24" height="6" fill="#9db8dc" stroke="#364c6b" stroke-width="1.8"/>
+  `,
+  "New Motion Study": `
+    <circle cx="16" cy="16" r="11" fill="#eef4fb" stroke="#364c6b" stroke-width="2"/>
+    <path d="M13,10.5 L22,16 L13,21.5 Z" fill="#198334"/>
+  `,
+  "Edit Exploded View": `
+    <g transform="translate(2,13) scale(.55)">${CUBE}</g>
+    <g transform="translate(13,1) scale(.55)">${BLUE_CUBE}</g>
+  `,
   Mate: `
     <path d="M20.5,8.5 L10.5,18.5 A3.2,3.2 0 0,0 15,23 L24,14 A5.2,5.2 0 0,0 16.6,6.6 L7.5,15.7 A7.2,7.2 0 0,0 17.7,25.9 L25,18.6" fill="none" stroke="#364c6b" stroke-width="2.1" stroke-linecap="round"/>
   `,
@@ -531,6 +544,15 @@ const ICONS = {
 
   // Standard Views
   Isometric: BLUE_CUBE,
+  Dimetric: BLUE_CUBE,
+  Trimetric: BLUE_CUBE,
+  HLR: `<path d="M4 10 15 5 26 10V21L15 26 4 21Z" fill="#fff" stroke="#2c5385" stroke-width="1.5"/><path d="M4 10 15 15 26 10M15 15V26" fill="none" stroke="#2c5385" stroke-width="1.5"/>`,
+  HLV: `<path d="M4 10 15 5 26 10V21L15 26 4 21Z" fill="#fff" stroke="#2c5385" stroke-width="1.5"/><path d="M4 21 15 16 26 21M15 5V16" fill="none" stroke="#9aa5b1" stroke-width="1.3"/><path d="M4 10 15 15 26 10M15 15V26" fill="none" stroke="#2c5385" stroke-width="1.5"/>`,
+  Shadows: `<ellipse cx="18" cy="24" rx="10" ry="3.5" fill="#9aa5b1"/><path d="M6 9 14 5 22 9V19L14 23 6 19Z" fill="url(#sw-blue)" stroke="#1d5ca8"/>`,
+  "Zoom to Selection": `<circle cx="12" cy="12" r="8" fill="#eef5fc" stroke="#2c5385" stroke-width="2"/><path d="M18 18 27 27" stroke="#2c5385" stroke-width="3"/><path d="M8 12 12 9 16 12 12 15Z" fill="#ffd666" stroke="#855e14"/>`,
+  Back: `<rect x="5" y="5" width="20" height="20" fill="#d8ecff" stroke="#1d5ca8" stroke-width="1.4" stroke-dasharray="3 2"/><path d="M25 5 5 25" stroke="#1d5ca8"/>`,
+  Left: `<rect x="5" y="5" width="20" height="20" fill="#d8ecff" stroke="#1d5ca8" stroke-width="1.4" stroke-dasharray="3 2"/><path d="M5 15H25" stroke="#1d5ca8"/>`,
+  Bottom: `<rect x="5" y="5" width="20" height="20" fill="#d8ecff" stroke="#1d5ca8" stroke-width="1.4" stroke-dasharray="3 2"/><path d="M15 5V25" stroke="#1d5ca8"/>`,
   Front: `<rect x="5" y="5" width="20" height="20" fill="#d8ecff" stroke="#1d5ca8" stroke-width="1.4"/><rect x="5" y="5" width="20" height="20" fill="url(#sw-blue)" fill-opacity=".6"/>`,
   Top: `<polygon points="4,12 15,6 26,12 15,18" fill="url(#sw-blue)" stroke="#1d5ca8" stroke-width="1.3"/><path d="M4,12 V20 L15,26 L26,20 V12" fill="none" stroke="#7c96b8" stroke-width="1.2"/>`,
   Right: `<polygon points="15,6 26,11 26,22 15,27" fill="url(#sw-blue)" stroke="#1d5ca8" stroke-width="1.3"/><path d="M15,6 L4,11 V22 L15,27" fill="none" stroke="#7c96b8" stroke-width="1.2"/>`,
@@ -612,6 +634,50 @@ const ICONS = {
     <circle cx="21" cy="21" r="6" fill="#ffebad" stroke="#855e14" stroke-width="1.4"/>
     <text x="21" y="24" text-anchor="middle" font-size="9" font-weight="bold" fill="#593c0e">B</text>
   `,
+  "Projected View": `
+    <rect x="3" y="10" width="11" height="11" fill="url(#sw-blue)" stroke="#1d4d8a"/>
+    <rect x="18" y="10" width="9" height="11" fill="#fff" stroke="#1d4d8a" stroke-dasharray="2 1"/>
+    <path d="M14 7H22M19 4.5 22.5 7 19 9.5" fill="none" stroke="#c92420" stroke-width="1.5"/>
+  `,
+  "Auxiliary View": `
+    <path d="M3 26V14L14 26Z" fill="url(#sw-blue)" stroke="#1d4d8a"/>
+    <path d="M15 4 26 15 21 20 10 9Z" fill="#fff" stroke="#1d4d8a" stroke-dasharray="2 1"/>
+    <path d="M9 19 13 15" stroke="#c92420" stroke-width="1.5"/>
+  `,
+  "Broken-out Section": `
+    <path d="M3 5H27V25H3Z" fill="url(#sw-steel)" stroke="#2c5385"/>
+    <path d="M9 9Q17 5 21 11T19 21Q10 24 8 17T9 9Z" fill="#ffebad" stroke="#c92420"/>
+    <path d="M10 18 18 9M12 21 21 12" stroke="#855e14"/>
+  `,
+  "Break": `
+    <path d="M2 9H11L9 13 13 17 11 21H2Z" fill="url(#sw-steel)" stroke="#2c5385"/>
+    <path d="M28 9H19L17 13 21 17 19 21H28Z" fill="url(#sw-steel)" stroke="#2c5385"/>
+    <path d="M12 5 9 13 13 17 10 26M20 5 17 13 21 17 18 26" fill="none" stroke="#c92420"/>
+  `,
+  "Crop View": `
+    <path d="M8 3V22H27M3 8H22V27" fill="none" stroke="#2c5385" stroke-width="2"/>
+    <circle cx="15" cy="15" r="5" fill="#ffebad" stroke="#855e14"/>
+  `,
+  "Model Items": `
+    <path d="M5 11 15 6 25 11V21L15 26 5 21Z" fill="url(#sw-gold)" stroke="#8a6412"/>
+    <path d="M3 4H27M3 2V7M27 2V7" stroke="#184e94" stroke-width="1.4"/>
+  `,
+  "Auto Balloon": `
+    <rect x="10" y="10" width="10" height="10" fill="url(#sw-steel)" stroke="#5b7291"/>
+    <g fill="#fff7cc" stroke="#184e94" stroke-width="1.3"><circle cx="6" cy="6" r="4"/><circle cx="24" cy="6" r="4"/><circle cx="6" cy="24" r="4"/><circle cx="24" cy="24" r="4"/></g>
+  `,
+  "Surface Finish": `<path d="M5 15 11 25 23 4H28M7.5 15H17" fill="none" stroke="#184e94" stroke-width="2"/>`,
+  "Weld Symbol": `<path d="M2 26 9 15H28M14 15V23L22 15" fill="none" stroke="#184e94" stroke-width="2"/><path d="M1 28 7 25 3 21Z" fill="#184e94"/>`,
+  "Hole Callout": `
+    <circle cx="9" cy="20" r="6" fill="#fff" stroke="#5b7291" stroke-width="1.6"/>
+    <path d="M13 15 19 7H28" fill="none" stroke="#184e94" stroke-width="1.5"/><circle cx="23" cy="13" r="3" fill="none" stroke="#184e94"/><path d="M20 16 26 10" stroke="#184e94"/>
+  `,
+  "Datum Target": `<circle cx="18" cy="11" r="8" fill="#fff" stroke="#184e94" stroke-width="1.5"/><path d="M10 11H26M12 17 5 25M3 23 7 27M3 27 7 23" stroke="#184e94" stroke-width="1.5"/>`,
+  "Revision Symbol": `<path d="M15 4 27 25H3Z" fill="#fff7cc" stroke="#184e94" stroke-width="1.6"/><text x="15" y="22" text-anchor="middle" font-family="Tahoma, Arial" font-weight="bold" font-size="11" fill="#184e94">A</text>`,
+  "Revision Cloud": `<path d="M6 9A4 4 0 0 1 13 7 4 4 0 0 1 20 7 4 4 0 0 1 25 12 4 4 0 0 1 25 19 4 4 0 0 1 19 23 4 4 0 0 1 12 23 4 4 0 0 1 5 20 4 4 0 0 1 4 13 4 4 0 0 1 6 9Z" fill="#fff" stroke="#c92420" stroke-width="1.6"/>`,
+  "Hole Table": `<rect x="4" y="5" width="22" height="20" fill="#fff" stroke="#2c5385" stroke-width="1.3"/><path d="M4 11H26M4 18H26M12 5V25" stroke="#6f87a6"/><circle cx="19" cy="14.5" r="2.2" fill="none" stroke="#c92420" stroke-width="1.3"/>`,
+  "Revision Table": `<rect x="4" y="5" width="22" height="20" fill="#fff" stroke="#2c5385" stroke-width="1.3"/><path d="M4 11H26M4 18H26M12 5V25" stroke="#6f87a6"/><path d="M19 13 21.5 17H16.5Z" fill="#c92420"/>`,
+  "General Table": `<rect x="4" y="5" width="22" height="20" fill="#fff" stroke="#2c5385" stroke-width="1.3"/><path d="M4 11.5H26M4 18H26M11.5 5V25M18.5 5V25" stroke="#6f87a6"/>`,
   "BOM Table": `
     <rect x="4" y="5" width="22" height="20" fill="#ffffff" stroke="#2c5385" stroke-width="1.3"/>
     <rect x="4" y="5" width="22" height="5" fill="url(#sw-blue)"/>

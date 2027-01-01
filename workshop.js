@@ -1,13 +1,19 @@
 import { formCommands, formPanel } from "./solidFeatures";
 import * as T from "three";
 import { profileFrame } from "./extrusion";
+import { sketchAxis } from "./surfaces";
+import { faceRef } from "./solidOps";
 import {
   edges,
   sheetFrame,
   sheetLayout,
   nearestEdge,
+  straightEdges,
+  edgeName,
+  openProfile,
   blank,
 } from "./sheetMetal";
+import { miterPanel, foldPanel, loftedBendPanel, foldName } from "./sheetCommands";
 import {
   boxFrame,
   endpoints,
@@ -15,26 +21,31 @@ import {
   profiles,
   roundSection,
   sketchMembers,
+  standardSizes,
+  sizeLabel,
+  joinCorners,
+  trimTo,
 } from "./members";
 
 const V = T.Vector3;
 export const specialtyTabs = {
   "Sheet Metal":
-    "Base Flange/Tab,Edge Flange,Hem,Convert to Sheet Metal,|,Unfold,Fold,Flatten,|,Export Flat DXF,|,Edit Feature",
+    "Base Flange/Tab,Convert to Sheet Metal,Lofted Bend,|,Edge Flange,Miter Flange,Hem,Jog,Sketched Bend,|,Extruded Cut,Hole Wizard,|,Unfold,Fold,Flatten,|,Export Flat DXF,|,Edit Feature",
   Surfaces:
-    "Extruded Surface,Revolved Surface,Swept Surface,Lofted Surface,Planar Surface,|,Offset Surface,Trim Surface,Knit Surface,Thicken,|,Edit Feature",
+    "Extruded Surface,Revolved Surface,Swept Surface,Lofted Surface,Boundary Surface,Filled Surface,|,Planar Surface,Offset Surface,Ruled Surface,|,Delete Face,Extend Surface,Trim Surface,Knit Surface,|,Thicken,Thickened Cut,Cut With Surface,|,Reference Plane,Edit Feature",
   "Mold Tools":
-    "Draft Analysis,Parting Lines,Clear Analysis,|,Scale,Shut-off Surfaces,Parting Surfaces,|,Tooling Split,Cavity,|,Edit Feature",
+    "Draft Analysis,Undercut Analysis,Parting Lines,Clear Analysis,|,Planar Surface,Offset Surface,Ruled Surface,Filled Surface,Knit Surface,|,Draft,Split,Scale,|,Shut-off Surfaces,Parting Surfaces,|,Tooling Split,Cavity,|,Edit Feature",
   "Structure System":
     "Primary Member,Secondary Member,Frame,|,Corner Management,Trim/Extend,|,Gusset,End Cap,Cut List,|,Edit Feature",
   Weldments:
-    "Structural Member,Trim/Extend,Gusset,End Cap,|,Frame,Cut List,|,Edit Feature",
+    "Structural Member,Trim/Extend,Extruded Boss/Base,|,End Cap,Gusset,Weld Bead,|,Extruded Cut,Hole Wizard,Chamfer,Reference Plane,|,Frame,Cut List,|,Edit Feature",
 };
+export const inspections = ["Thickness Analysis", "Symmetry Check"];
 export const specialtyCommands = new Set(
-  [...formCommands, ...Object.values(specialtyTabs)]
+  [...formCommands, ...inspections, ...Object.values(specialtyTabs)]
     .join(",")
     .split(",")
-    .filter((n) => n !== "|" && n !== "Edit Feature"),
+    .filter((n) => !["|", "Edit Feature", "Weld Bead", "Reference Plane", "Extruded Cut", "Extruded Boss/Base", "Hole Wizard", "Chamfer", "Fillet"].includes(n)),
 );
 export const isSurface = (f) =>
   f?.type === "Surface" || f?.command === "Parting Surfaces";
@@ -67,7 +78,14 @@ function placedMember(f) {
   return { start, end, frame };
 }
 
-function sheetPanel(cmd, { item, face, edit, orientation }) {
+const hemTypes = ["closed", "open", "teardrop", "rolled"],
+  measures = ["outer", "inner", "straight"],
+  positions = ["inside", "outside", "bend"];
+function sheetPanel(cmd, ctx) {
+  const { item, face, edit, orientation } = ctx;
+  if (cmd === "Miter Flange") return miterPanel(ctx);
+  if (cmd === "Jog" || cmd === "Sketched Bend") return foldPanel(cmd, ctx);
+  if (cmd === "Lofted Bend") return loftedBendPanel(ctx);
   const existing = item?.type === "SheetMetal";
   if (
     existing &&
@@ -83,8 +101,10 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
     const choices = item.bends
       .map((b, i) => (b && !!(item.flat || b.unfolded) !== unfold ? i : -1))
       .filter((i) => i >= 0);
+    const folds = item.folds || [];
+    const more = folds.map((_, i) => i).filter((i) => !!(item.flat || folds[i].unfolded) !== unfold);
     requirePart(
-      choices.length,
+      choices.length + more.length,
       unfold
         ? "Select a sheet with a folded bend."
         : "Select a sheet with an unfolded bend.",
@@ -95,7 +115,8 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
         group("Bends", {
           bend: select("Selection", [
             "All bends",
-            ...choices.map((i) => edges[i]),
+            ...choices.map((i) => edgeName(item, i)),
+            ...more.map((i) => foldName(folds, i)),
           ]),
         }),
       ],
@@ -105,6 +126,9 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
           {
             ...item,
             flat: false,
+            ...(folds.length
+              ? { folds: folds.map((b, i) => ({ ...b, unfolded: v.bend === 0 || i === more[v.bend - 1 - choices.length] ? unfold : !!(item.flat || b.unfolded) })) }
+              : {}),
             bends: item.bends.map(
               (b, i) =>
                 b && {
@@ -122,58 +146,133 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
   }
   if (cmd === "Edge Flange" || cmd === "Hem") {
     const hem = cmd === "Hem";
-    requirePart(
-      existing && blank(item).rect,
-      "Select a rectangular base flange first.",
-    );
+    requirePart(existing, "Select a sheet metal body first.");
     requirePart(!item.flat, "Fold the sheet before changing a flange.");
-    const edgeNames = edges.map(
-      (e, i) => e + (item.bends[i] ? " · formed" : ""),
-    );
-    let edge = Math.max(
-      0,
-      item.bends.findIndex((b) => !b),
-    );
+    requirePart(!item.sections, "A Lofted Bend can be flattened, but other bends cannot be added to it.");
+    const choices = straightEdges(item);
+    requirePart(choices.length, "This sheet has no straight edge.");
+    let edge = choices.find((i) => !item.bends[i]) ?? choices[0];
     if (face) {
       const point = face.point
         .clone()
         .applyMatrix4(profileFrame(item).multiply(sheetFrame(item)).invert());
       edge = nearestEdge(item, point);
     }
-    const defaults = (i) => {
-      const current = item.bends[i];
+    const isHem = (b) => !!b && (!!b.hem || b.angle === 180);
+    const defaults = (at) => {
+      const now = item.bends[choices[at]];
+      const b = now && isHem(now) === hem ? now : null;
+      // Bends from older parts keep how they were measured.
       return {
-        length: current?.length ?? (hem ? 12 : 25),
-        angle: hem ? 180 : current?.angle <= 90 ? current.angle : 90,
-        reverse: current?.reverse ?? false,
+        length: b?.length ?? (hem ? 12 : 25),
+        ...(hem
+          ? {
+              hemType: b?.hem ? hemTypes.indexOf(b.hem) : b ? 1 : 0,
+              gap: b?.gap ?? (b ? 2 * item.radius : 1),
+              hemRadius: b?.hemRadius ?? item.radius,
+              hemAngle: b?.hem === "rolled" || b?.hem === "teardrop" ? b.angle : 270,
+              position: b ? (b.position === "inside" ? 0 : 1) : 0,
+            }
+          : {
+              angle: b?.angle ?? 90,
+              ownRadius: b?.radius != null,
+              bendRadius: b?.radius ?? item.radius,
+              measure: b ? Math.max(0, measures.indexOf(b.measure ?? "straight")) : 0,
+              position: b ? Math.max(0, positions.indexOf(b.position ?? "bend")) : 0,
+            }),
+        startOffset: b?.startOffset ?? 0,
+        endOffset: b?.endOffset ?? 0,
+        reliefType: b?.reliefType ?? 0,
+        relief: b?.relief ?? 0.5,
+        reverse: b?.reverse ?? false,
       };
     };
-    const b = defaults(edge);
+    const at = Math.max(0, choices.indexOf(edge));
+    const d = defaults(at);
+    const limited = {
+      startOffset: len("Start offset", d.startOffset, 0),
+      endOffset: len("End offset", d.endOffset, 0),
+      reliefType: select("Relief type", ["Rectangular", "Obround", "Tear"], d.reliefType === 2 ? 2 : 0),
+      relief: number("Relief ratio", d.relief, 0.05, 2),
+    };
+    limited.reliefType.options = ["Rectangular", "Tear"];
+    limited.reliefType.value = d.reliefType === 2 ? 1 : 0;
     return {
+      edges: choices,
       info: hem
-        ? "Open hem with a 180° return and the sheet inside radius. Click near a base edge or choose it below."
-        : "Click near a base edge or choose it below. Length starts at the end of the bend. Formed edges can be edited or removed.",
+        ? "Click an edge of the sheet, then choose the hem type. Length is measured from the outside of the bend."
+        : "Click an edge of the sheet. Length, position and angle follow the desktop options.",
       groups: [
-        group("Flange parameters", {
-          edge: select("Base edge", edgeNames, edge),
-          length: len("Straight length", b.length),
-          ...(!hem ? { angle: number("Bend angle (°)", b.angle, 1, 90) } : {}),
-          reverse: flag("Reverse direction", b.reverse),
-          remove: flag("Remove flange"),
+        group(hem ? "Edges" : "Flange Parameters", {
+          edge: select("Edge", choices.map((i) => edgeName(item, i) + (item.bends[i] ? " · formed" : "")), at),
+          ...(!hem
+            ? {
+                ownRadius: flag("Custom bend radius", d.ownRadius),
+                bendRadius: len("Bend radius", d.bendRadius),
+                angle: number("Flange angle (°)", d.angle, 1, 179),
+              }
+            : { position: select("Hem position", ["Material Inside", "Bend Outside"], d.position) }),
+          reverse: flag("Reverse direction", d.reverse),
+          remove: flag("Remove " + (hem ? "hem" : "flange")),
         }),
+        hem
+          ? group("Type and Size", {
+              hemType: select("Type", ["Closed", "Open", "Tear Drop", "Rolled"], d.hemType),
+              length: len("Length", d.length),
+              gap: len("Gap distance", d.gap),
+              hemRadius: len("Radius", d.hemRadius),
+              hemAngle: number("Angle (°)", d.hemAngle, 181, 359),
+            })
+          : group("Flange Length", {
+              length: len("Length", d.length),
+              measure: select("Measured from", ["Outer Virtual Sharp", "Inner Virtual Sharp", "End of bend"], d.measure),
+            }),
+        ...(!hem ? [group("Flange Position", { position: select("Position", ["Material Inside", "Material Outside", "Bend Outside"], d.position) })] : []),
+        group("Width and Relief", limited),
       ],
       onSelect: { edge: (i) => ({ ...defaults(i), remove: false }) },
+      visible: (v) => ({
+        bendRadius: !!v.ownRadius,
+        length: !hem || v.hemType < 2,
+        gap: v.hemType === 1,
+        hemRadius: v.hemType > 1,
+        hemAngle: v.hemType > 1,
+        reliefType: v.startOffset > 0 || v.endOffset > 0,
+        relief: (v.startOffset > 0 || v.endOffset > 0) && v.reliefType === 0,
+      }),
       plan: (v) => {
-        const bends = item.bends.slice();
-        if (v.remove && !bends[v.edge])
+        const i = choices[v.edge];
+        const bends = Array.from({ length: Math.max(item.bends.length, i + 1) }, (_, k) => item.bends[k] ?? null);
+        if (v.remove && !bends[i])
           throw Error("Choose an existing flange to remove.");
-        bends[v.edge] = v.remove
+        const width = {
+          ...(v.startOffset ? { startOffset: v.startOffset } : {}),
+          ...(v.endOffset ? { endOffset: v.endOffset } : {}),
+          ...(v.startOffset || v.endOffset ? { relief: v.relief, reliefType: v.reliefType ? 2 : 0 } : {}),
+          reverse: v.reverse,
+        };
+        const type = hemTypes[v.hemType];
+        if (hem && type === "teardrop") requirePart(v.hemAngle <= 270, "Use an angle up to 270° for a tear drop hem.");
+        bends[i] = v.remove
           ? null
-          : {
-              length: v.length,
-              angle: hem ? 180 : v.angle,
-              reverse: v.reverse,
-            };
+          : hem
+            ? {
+                hem: type,
+                length: v.length,
+                angle: v.hemType > 1 ? v.hemAngle : 180,
+                ...(v.hemType === 1 ? { gap: v.gap } : {}),
+                ...(v.hemType > 1 ? { hemRadius: v.hemRadius } : {}),
+                position: v.position ? "bend" : "inside",
+                ...width,
+              }
+            : {
+                length: v.length,
+                angle: v.angle,
+                measure: measures[v.measure],
+                position: positions[v.position],
+                ...(v.ownRadius ? { radius: v.bendRadius } : {}),
+                ...width,
+              };
         return { replace: true, items: [{ ...item, bends }] };
       },
     };
@@ -196,14 +295,45 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
         !item.shell,
       "Select a plain rectangular block to convert.",
     );
+    const faces = ["Right (+X)", "Left (−X)", "Top (+Y)", "Bottom (−Y)", "Front (+Z)", "Back (−Z)"];
+    let start = 3;
+    if (face?.support) {
+      const n = new V().setFromMatrixColumn(new T.Matrix4().fromArray(face.support.matrix), 2)
+        .transformDirection(profileFrame(item).invert());
+      const k = [0, 1, 2].findIndex((i) => Math.abs(n.getComponent(i)) > 0.9);
+      if (k >= 0) start = 2 * k + (n.getComponent(k) < 0 ? 1 : 0);
+    }
     const dims = [item.width, item.height, item.depth];
-    const short = dims.indexOf(Math.min(...dims));
-    thickness = dims[short];
-    width = short === 0 ? item.depth : item.width;
-    depth = short === 1 ? item.depth : item.height;
-    frame = profileFrame(item)
-      .multiply(profileFrame({ plane: ["Right", "Top", "Front"][short] }))
-      .toArray();
+    return {
+      info: "The fixed face stays where it is. Each checked edge becomes a bend, the other corners are ripped and the sides not bent are left open.",
+      groups: [
+        group("Sheet Metal Parameters", {
+          fixedFace: select("Fixed face", faces, start),
+          thickness: len("Sheet thickness", 1.5),
+          radius: len("Default bend radius", 2),
+          kFactor: number("K-factor", 0.5, 0, 1),
+        }),
+        group("Bend Edges", Object.fromEntries([0, 1, 2, 3].map((i) => ["edge" + i, flag("Edge " + (i + 1), true)]))),
+      ],
+      plan: (v) => {
+        const k = v.fixedFace >> 1, sign = v.fixedFace % 2 ? -1 : 1;
+        const z = new V().setComponent(k, -sign), x = new V().setComponent((k + 1) % 3, 1);
+        const y = z.clone().cross(x);
+        const origin = new V().setComponent(k, (sign * dims[k]) / 2);
+        const along = (d) => dims[[0, 1, 2].find((i) => Math.abs(d.getComponent(i)) > 0.5)];
+        return {
+          items: [{
+            type: "SheetMetal", command: "Base Flange/Tab",
+            width: along(x), depth: along(y),
+            frame: profileFrame(item).multiply(new T.Matrix4().makeBasis(x, y, z).setPosition(origin)).toArray(),
+            side: 1, flat: false, thickness: v.thickness, radius: v.radius, kFactor: v.kFactor,
+            bends: [0, 1, 2, 3].map((i) => v["edge" + i]
+              ? { length: dims[k], angle: 90, reverse: false, measure: "outer", position: "inside" } : null),
+          }],
+          hide: [item],
+        };
+      },
+    };
   } else if (sk) {
     const [r] = sk.entities.filter((e) => e.kind !== "centerline");
     if (
@@ -224,10 +354,35 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
         .toArray();
     } else profile = sk;
   }
+  // An open chain of lines makes a bent profile with a depth, as on the desktop.
+  const open = sk && profile && openProfile(sk, 50, false);
+  if (open) {
+    return {
+      info: "Extrudes the open profile. Corners get the bend radius.",
+      groups: [
+        group("Direction 1", { depth: len("Depth", 50), flip: flag("Reverse direction") }),
+        group("Sheet Metal Parameters", {
+          thickness: len("Thickness", 1.5),
+          side: flag("Thickness on the other side"),
+          radius: len("Bend radius", 2),
+        }),
+        bendAllowance(base),
+      ],
+      visible: allowanceFields,
+      plan: (v) => {
+        const made = openProfile(sk, v.flip ? -v.depth : v.depth, v.side);
+        return {
+          items: [{ type: "SheetMetal", command: "Base Flange/Tab", ...made, depth: v.depth, side: 1, flat: false,
+            thickness: v.thickness, radius: v.radius, ...allowanceValues(v) }],
+          hide: [sk],
+        };
+      },
+    };
+  }
   return {
     info: profile
-      ? "Uses the closed sketch as a flat blank. Edge flanges require a rectangular blank."
-      : "The base spans the straight web between bend tangencies. Its midplane stays fixed.",
+      ? "Uses the closed sketch as a flat blank. Any straight edge can take a flange."
+      : "Or preselect a sketch. A closed profile makes a flat tab, and an open one makes a bent profile.",
     groups: [
       ...(!profile
         ? [
@@ -246,13 +401,15 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
             }),
           ]
         : []),
-      group("Sheet metal parameters", {
+      group("Sheet Metal Parameters", {
         thickness: len("Thickness", thickness),
-        radius: len("Inside radius", base.radius ?? 2),
-        kFactor: number("K-factor", base.kFactor ?? 0.42, 0, 1),
+        side: select("Direction", ["One side", "Reverse", ...(edit && !base.side ? ["Centered"] : [])], edit && !base.side ? 2 : base.side === -1 ? 1 : 0),
+        radius: len("Bend radius", base.radius ?? 2),
       }),
+      bendAllowance(base),
     ],
-    plan: (v) => ({
+    visible: allowanceFields,
+    plan: ({ allowanceType, allowanceValue, kFactor, side, ...v }) => ({
       items: [
         {
           ...base,
@@ -263,14 +420,198 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
           bends: base.bends ?? [null, null, null, null],
           flat: base.flat ?? false,
           ...v,
+          side: [1, -1, 0][side],
+          ...allowanceValues({ allowanceType, allowanceValue, kFactor }),
         },
       ],
-      hide: sk || convert ? [item] : [],
+      hide: sk ? [item] : [],
     }),
   };
 }
+const bendAllowance = (base) =>
+  group("Bend Allowance", {
+    allowanceType: select("Type", ["K-Factor", "Bend Allowance", "Bend Deduction"], base.allowanceType ?? 0),
+    kFactor: number("K-factor", base.kFactor ?? 0.5, 0, 1),
+    allowanceValue: len("Value", base.allowanceValue ?? 3),
+  });
+const allowanceFields = (v) => ({ kFactor: v.allowanceType === 0, allowanceValue: v.allowanceType > 0 });
+const allowanceValues = (v) => ({
+  kFactor: v.kFactor,
+  allowanceType: v.allowanceType || undefined,
+  allowanceValue: v.allowanceType ? v.allowanceValue : undefined,
+});
 
-function surfacePanel(cmd, { item, face, edit, items, orientation }) {
+// Commands that change or join existing bodies, chosen by picking them.
+function surfaceEdit(cmd, { item, edit, items, face, planes: refs = [] }) {
+  const base = edit ? item : {};
+  const solid = (f) => f && !sketch(f) && !isSurface(f);
+  const shown = items.filter((f) => !f.hidden && f !== (edit ? item : null));
+  const sheets = shown.filter(isSurface);
+  const source = edit ? item.source : item;
+  const cutting = cmd === "Cut With Surface" || cmd === "Thickened Cut";
+  const list = [], title = { title: "", fields: {} };
+  const need = requirePart;
+
+  if (cutting || cmd === "Trim Surface") {
+    const bodies = edit ? [item.source] : cutting ? shown.filter(solid) : sheets;
+    need(bodies.length, cutting ? "Create a solid body to cut first." : "Select a surface body first.");
+    const planar = cmd !== "Thickened Cut";
+    const tools = [
+      ...(planar ? [["X", "Y", "Z"].map((a, i) => ({ name: a + " plane at a coordinate", axis: i })),
+        refs.map((p) => ({ name: p.name, frame: p.matrix }))].flat() : []),
+      ...(edit ? (base.tool ? [base.tool] : []) : sheets).map((f) => ({ name: f.name, f })),
+    ];
+    need(tools.length, "Create the surface to cut with first.");
+    const start = edit
+      ? base.tool ? tools.findIndex((t) => t.f) : base.toolFrame ? Math.max(0, tools.findIndex((t) => t.name === base.toolName)) : base.axis
+      : cutting && tools.some((t) => t.f) ? tools.findIndex((t) => t.f) : 0;
+    return {
+      info: cutting
+        ? "Pick the surface or choose a plane. The arrow side is removed, and Flip cut keeps the other part."
+        : "Trim with a plane or a flat surface. Keep the other side with Flip.",
+      groups: [
+        group("Selections", {
+          body: select(cutting ? "Solid to cut" : "Surface to trim", bodies.map((f) => f.name), Math.max(0, bodies.indexOf(item))),
+          tool: select("Trim tool", tools.map((t) => t.name), Math.max(0, start)),
+          offset: coord("Coordinate", base.offset ?? 0),
+        }),
+        group("Options", cmd === "Thickened Cut"
+          ? { distance: len("Thickness", base.distance ?? 2), both: flag("Thicken both sides", base.both), reverse: flag("Reverse direction", base.reverse) }
+          : { reverse: flag(cutting ? "Flip cut" : "Keep negative side", base.reverse) }),
+      ],
+      visible: (v) => ({ offset: tools[v.tool]?.axis != null }),
+      pickReference({ item: f }) {
+        const t = tools.findIndex((x) => x.f && x.f === f);
+        if (cutting && t >= 0) return { tool: t };
+        const b = bodies.indexOf(f);
+        if (b >= 0) return { body: b };
+        need(t >= 0, "Pick a solid or a surface body.");
+        return { tool: t };
+      },
+      plan(v) {
+        const body = bodies[v.body], t = tools[v.tool];
+        need(t.f !== body, "Choose a different surface as the tool.");
+        const { tool, toolFrame, toolName, ...rest } = base;
+        const made = {
+          ...rest, type: cutting ? "Thicken" : "Surface", command: cmd, source: body, reverse: v.reverse,
+          ...(t.f ? { tool: t.f } : t.frame ? { toolFrame: t.frame, toolName: t.name } : { axis: t.axis, offset: v.offset }),
+          ...(cmd === "Thickened Cut" ? { distance: v.distance, both: v.both } : {}),
+        };
+        return { items: [made], hide: edit ? [] : [body] };
+      },
+    };
+  }
+
+  if (cmd === "Knit Surface") {
+    const all = edit ? [base.source, base.other, ...(base.others || [])] : sheets;
+    need(edit || isSurface(item), "Select a surface body first.");
+    need(all.length > 1, "Create a second adjoining surface first.");
+    list.push(...(edit ? all : [item, ...sheets.filter((f) => f !== item).slice(0, all.length === 2 ? 1 : 0)]));
+    title.title = "Selections";
+    title.list = {
+      label: "Click to remove this surface",
+      entries: () => list.map((f) => ({ label: f.name })),
+      click: (i) => list.splice(i, 1),
+    };
+    if (!edit) title.fields.add = select("Add surface", ["Choose…", ...all.map((f) => f.name), "All surfaces"]);
+    return {
+      info: "Pick every surface to join. Their edges must meet.",
+      groups: [title, group("Options", {
+        solid: flag("Create solid", base.solid),
+        gap: len("Knitting tolerance", base.gap ?? 0, 0),
+      })],
+      onSelect: {
+        add(i) {
+          const more = i === all.length + 1 ? all : [all[i - 1]];
+          for (const f of more) if (f && !list.includes(f)) list.push(f);
+          return { add: 0 };
+        },
+      },
+      ...(edit ? {} : {
+        pickReference({ item: f }) {
+          need(isSurface(f), "Pick a surface body.");
+          if (!list.includes(f)) list.push(f);
+          return {};
+        },
+      }),
+      plan(v) {
+        need(list.length > 1, "Pick at least two surfaces.");
+        const [first, other, ...others] = list;
+        return {
+          items: [{ ...base, type: v.solid ? "Thicken" : "Surface", command: cmd, source: first, other, others, solid: v.solid, gap: v.gap }],
+          hide: edit ? [] : list,
+        };
+      },
+    };
+  }
+
+  // Delete Face works on solids and surfaces. The rest grow from open edges.
+  const faces = cmd === "Delete Face";
+  if (!edit && cmd === "Filled Surface" && sketch(item))
+    return { info: "Fills the closed sketch.", groups: [], plan: () => ({ items: [{ type: "Surface", command: cmd, profile: item }], hide: [item] }) };
+  if (edit && base.profile) return { info: "Edit the sketch to change this surface.", groups: [], plan: () => ({ items: [base] }) };
+  need(faces ? source && !sketch(source) : isSurface(source),
+    faces ? "Select a body first, then the faces to delete." : "Select a surface body first.");
+  list.push(...structuredClone((faces ? base.faces : base.edges) || []));
+  const text = faces ? "Face" : "Edge";
+  title.title = faces ? "Faces to delete" : "Edges";
+  title.list = {
+    label: "Click to remove this " + text.toLowerCase(),
+    entries: () => list.map((_, i) => ({ label: text + " " + (i + 1) })),
+    click: (i) => list.splice(i, 1),
+  };
+  if (faces && !edit && face?.faceIndex != null && face.object) list.push(faceRef(face.object.geometry, face.faceIndex));
+  const options = {
+    "Delete Face": { mode: select("Options", ["Delete", "Delete and Fill"], base.fill ? 1 : 0) },
+    "Filled Surface": { merge: flag("Merge result", base.merge) },
+    "Extend Surface": { distance: len("Distance", base.distance ?? 10) },
+    "Ruled Surface": {
+      ruled: select("Type", ["Tangent to surface", "Normal to surface", "Along an axis"], base.ruled ?? 1),
+      axis: select("Axis", axis, base.axis ?? 1),
+      distance: len("Distance", base.distance ?? 10),
+      reverse: flag("Reverse direction", base.reverse),
+    },
+  }[cmd];
+  return {
+    info: {
+      "Delete Face": "Pick the faces to remove. Delete leaves an open surface body, and Delete and Fill closes the gap.",
+      "Filled Surface": "Pick an open edge to patch its opening, or leave the list empty to patch every opening.",
+      "Extend Surface": "Pick open edges, or leave the list empty to extend every edge. The extension is straight and tangent.",
+      "Ruled Surface": "Pick open edges, or leave the list empty to use every edge.",
+    }[cmd],
+    groups: [title, group("Options", options)],
+    visible: (v) => (cmd === "Ruled Surface" ? { axis: v.ruled === 2 } : {}),
+    pickReference({ item: f, edge, hit }) {
+      need(f === source, "Pick on the selected body.");
+      if (faces) {
+        const ref = faceRef(hit.object.geometry, hit.faceIndex);
+        list.push(ref);
+        return {};
+      }
+      need(edge, "Pick an open edge of the surface.");
+      const parts = edge.segments || [edge];
+      for (const s of parts) list.push([s.a.toArray(), s.b.toArray()]);
+      return {};
+    },
+    plan(v) {
+      need(!faces || list.length, "Pick a face to delete.");
+      const { mode, ...rest } = v;
+      const keepsSolid = faces && mode === 1 && !isSurface(source);
+      return {
+        items: [{
+          ...base, ...rest, type: keepsSolid ? "Thicken" : "Surface", command: cmd, source,
+          ...(faces ? { faces: list.slice(), fill: mode === 1 } : { edges: list.slice() }),
+        }],
+        hide: edit || cmd === "Ruled Surface" || (cmd === "Filled Surface" && !v.merge) ? [] : [source],
+      };
+    },
+  };
+}
+
+function surfacePanel(cmd, ctx) {
+  const { item, face, edit, items, orientation } = ctx;
+  if (["Cut With Surface", "Thickened Cut", "Trim Surface", "Knit Surface", "Delete Face", "Filled Surface", "Extend Surface", "Ruled Surface"].includes(cmd))
+    return surfaceEdit(cmd, ctx);
   const base = edit
     ? item
     : { type: cmd === "Thicken" ? "Thicken" : "Surface", command: cmd };
@@ -322,23 +663,24 @@ function surfacePanel(cmd, { item, face, edit, items, orientation }) {
       add("Direction 1", {
         height: len("Depth", base.height ?? 40),
         reverse: flag("Reverse direction", base.reverse),
+        mid: flag("Mid plane", base.mid),
+        both: flag("Direction 2", base.both),
+        height2: len("Depth 2", base.height2 ?? 40),
       });
   } else if (cmd === "Revolved Surface" || cmd === "Swept Surface") {
     if (from) {
-      requirePart(
-        from.entities.some((e) => e.kind === "line"),
-        "Choose a sketch containing a chain of straight lines.",
-      );
+      requirePart(from.entities.length, "Draw the profile in the sketch first.");
       hide = [from];
       fixedInput.profile = from;
     }
     if (cmd === "Revolved Surface") {
       info = from
-        ? "Revolve the line chain about a vertical axis in the sketch."
+        ? sketchAxis(from) ? "Revolves the profile about the centerline of the sketch." : "Revolves about a vertical axis. Draw a centerline in the sketch to set another axis."
         : "Use a tapered profile, or preselect a line sketch.";
       add("Axis of revolution", {
-        axisX: coord("Axis X", base.axisX ?? 0),
+        ...(from && sketchAxis(from) ? {} : { axisX: coord("Axis X", base.axisX ?? 0) }),
         angle: number("Angle (°)", base.angle ?? 360, 1, 360),
+        reverse: flag("Reverse direction", base.reverse),
       });
       if (!from)
         add("Profile", {
@@ -347,9 +689,19 @@ function surfacePanel(cmd, { item, face, edit, items, orientation }) {
           height: len("Height", base.height ?? 50),
         });
     } else {
-      info =
-        "A circular section follows a smooth path through the sketch endpoints or the guide points below.";
-      add("Circular profile", { radius: len("Radius", base.radius ?? 6) });
+      const others = edit ? (base.section ? [base.section] : []) : items.filter((f) => sketch(f) && !f.hidden && f !== from);
+      info = from
+        ? "The selected sketch is the path. Choose a profile sketch that starts on it, or a circular profile."
+        : "Draw a path sketch, and a profile sketch on a plane across it, for a custom sweep.";
+      add("Profile and Path", {
+        ...(from ? { profileSketch: select("Profile", ["Circular profile", ...others.map((f) => f.name)], others.length ? 1 : 0) } : {}),
+        radius: len("Radius", base.radius ?? 6),
+      });
+      if (from) parameters = (v) => {
+        const section = others[v.profileSketch - 1];
+        hide = edit ? [] : [from, ...(section ? [section] : [])];
+        return { section };
+      };
       if (!from)
         add("Path", {
           span: len("Span X", base.span ?? 90),
@@ -357,8 +709,8 @@ function surfacePanel(cmd, { item, face, edit, items, orientation }) {
           run: coord("Travel Z", base.run ?? 30),
         });
     }
-  } else if (cmd === "Lofted Surface") {
-    const sketches = items.filter(sketch);
+  } else if (cmd === "Lofted Surface" || cmd === "Boundary Surface") {
+    const sketches = items.filter((f) => sketch(f) && !f.hidden);
     const profiles = base.sections || sketches;
     if ((edit && base.sections) || (!edit && sketches.length >= 2)) {
       const names = profiles.map((f) => f.name);
@@ -366,13 +718,15 @@ function surfacePanel(cmd, { item, face, edit, items, orientation }) {
         first: select("Start", names, Math.max(0, profiles.indexOf(item))),
         second: select("End", names, profiles.indexOf(item) === 1 ? 0 : 1),
       });
+      const more = profiles.length > 2;
+      if (more) groups.at(-1).fields.through = flag("Use every sketch, in tree order", !edit || base.sections.length > 2);
       parameters = (v) => {
-        requirePart(v.first !== v.second, "Select different sketches.");
-        const sections = [profiles[v.first], profiles[v.second]];
+        requirePart(v.through || v.first !== v.second, "Select different sketches.");
+        const sections = v.through ? profiles.slice() : [profiles[v.first], profiles[v.second]];
         hide = edit ? [] : sections;
         return { sections };
       };
-      info = "Joins two closed sketches. Place them on different planes.";
+      info = "Joins open or closed sketches on different planes. Three or more profiles join smoothly.";
     } else {
       add("Circular profiles", {
         radius: len("Start radius", base.radius ?? 30),
@@ -392,34 +746,10 @@ function surfacePanel(cmd, { item, face, edit, items, orientation }) {
         p.clone().applyMatrix4(face.object.matrixWorld).toArray(),
       );
     } else if (!base.patch) {
-      requirePart(isSurface(source), "Select a surface body first.");
+      requirePart(isSurface(source), "Select a face or a surface body first.");
       fixedInput.source = source;
     }
-    if (cmd === "Knit Surface") {
-      const others = edit
-        ? [base.other]
-        : items.filter((f) => isSurface(f) && f !== item && !f.hidden);
-      requirePart(others.length, "Create a second adjoining surface first.");
-      add("Surfaces to knit", {
-        second: select(
-          "Join with",
-          others.map((f) => f.name),
-        ),
-      });
-      parameters = (v) => {
-        hide = edit ? [] : [item, others[v.second]];
-        return { other: others[v.second] };
-      };
-      info = "Shared boundary vertices must coincide.";
-    } else if (cmd === "Trim Surface") {
-      add("Cutting plane", {
-        axis: select("Normal", axis, base.axis),
-        offset: coord("Coordinate", base.offset ?? 0),
-        reverse: flag("Keep negative side", base.reverse),
-      });
-      if (!edit) hide = [item];
-      info = "Keep the portion on one side of the cutting plane.";
-    } else {
+    {
       const thick = cmd === "Thicken";
       add("Parameters", {
         distance: len(
@@ -428,6 +758,7 @@ function surfacePanel(cmd, { item, face, edit, items, orientation }) {
           thick ? 0.01 : 0,
         ),
         reverse: flag("Reverse direction", base.reverse),
+        ...(thick ? { both: flag("Thicken both sides", base.both) } : {}),
       });
       if (!edit && thick) hide = [item];
       info = thick
@@ -438,6 +769,10 @@ function surfacePanel(cmd, { item, face, edit, items, orientation }) {
   return {
     groups,
     info,
+    visible: (v) => ({
+      ...(v.both != null && v.height2 != null ? { height2: v.both && !v.mid, both: !v.mid } : {}),
+      ...(v.profileSketch != null ? { radius: !v.profileSketch } : {}),
+    }),
     plan: (v) => {
       const result = { ...base, ...fixedInput, ...v, ...parameters(v) };
       return { items: [result], hide };
@@ -445,6 +780,25 @@ function surfacePanel(cmd, { item, face, edit, items, orientation }) {
   };
 }
 
+const sizesOf = (section) => standardSizes[section] || [];
+const sizeNames = (section) => ["Custom", ...sizesOf(section).map((x) => sizeLabel(x, section))];
+// Choosing a type lists its ISO sizes, and a size fills in the dimensions.
+const sizeFields = (groups, current) => {
+  const field = groups[0].fields.size;
+  let section = current;
+  const pick = (i) => {
+    const s = sizesOf(section)[i - 1];
+    return s ? { width: s[0], height: s[1], wall: s[2] } : {};
+  };
+  return {
+    section(i) {
+      section = i;
+      field.options = sizeNames(i);
+      return { sizeOptions: field.options, size: sizesOf(i).length ? 1 : 0, ...pick(1) };
+    },
+    size: (i) => pick(i),
+  };
+};
 function structurePanel(cmd, { item, edit, items }) {
   const member = item?.type === "Member";
   const base = edit ? item : {};
@@ -473,15 +827,33 @@ function structurePanel(cmd, { item, edit, items }) {
   }
   if (cmd === "Trim/Extend") {
     requirePart(member, "Select a structural member first.");
+    const others = items.filter((f) => f.type === "Member" && f !== item && !f.hidden);
     return {
-      info: "Positive values trim the end. Negative values extend the member along its axis.",
+      info: "Pick the member to trim against, and the selected member is cut or extended to its side. Or enter lengths: positive trims, negative extends.",
       groups: [
+        group("Trimming Boundary", {
+          boundary: select("Trim to", ["Entered lengths", ...others.map((f) => f.name)]),
+          side: select("End to trim", ["End", "Start"]),
+        }),
         group("End treatment", {
           trimStart: coord("Start trim", item.trimStart),
           trimEnd: coord("End trim", item.trimEnd),
         }),
       ],
-      plan: (v) => ({ replace: true, items: [{ ...item, ...v }] }),
+      visible: (v) => ({ side: v.boundary > 0, trimStart: !v.boundary, trimEnd: !v.boundary }),
+      pickReference({ item: f }) {
+        const i = others.indexOf(f);
+        requirePart(i >= 0, "Pick another structural member.");
+        // Trim the end that lies nearer the picked member.
+        const { start, end } = placedMember(item), m = placedMember(f);
+        const seg = new T.Line3(m.start, m.end);
+        const far = (p) => seg.closestPointToPoint(p, true, new V()).distanceTo(p);
+        return { boundary: i + 1, side: far(end) <= far(start) ? 0 : 1 };
+      },
+      plan: ({ boundary, side, ...v }) => ({
+        replace: true,
+        items: [boundary ? trimTo(item, side ? "start" : "end", others[boundary - 1]) : { ...item, ...v }],
+      }),
     };
   }
   if (cmd === "End Cap" || cmd === "Gusset") {
@@ -547,6 +919,8 @@ function structurePanel(cmd, { item, edit, items }) {
   const groups = [
     group("Profile", {
       section: select("Type", profiles, template.section),
+      size: select("Size", sizeNames(template.section ?? 0), 1 + sizesOf(template.section ?? 0).findIndex(([w, h, t]) =>
+        w === (template.width ?? 20) && h === (template.height ?? 20) && t === (template.wall ?? 2))),
       width: len("Width / Ø", template.width ?? 20),
       height: len("Height", template.height ?? 20),
       wall: len("Wall", template.wall ?? 2),
@@ -565,8 +939,9 @@ function structurePanel(cmd, { item, edit, items }) {
     );
     return {
       groups,
+      onSelect: sizeFields(groups, template.section ?? 0),
       info: "Creates individual posts and butt-trimmed rails. Edit each member in the tree.",
-      plan: (v) => ({ items: boxFrame(v) }),
+      plan: ({ size, ...v }) => ({ items: boxFrame(v) }),
     };
   }
   const along = !edit && sketch(item) && cmd !== "Secondary Member";
@@ -619,6 +994,10 @@ function structurePanel(cmd, { item, edit, items }) {
         ),
       );
   }
+  if (along)
+    groups.push(group("Settings", {
+      corner: select("Corner treatment", ["None", "End Miter", "End Butt 1", "End Butt 2"], 1),
+    }));
   groups.push(
     group("Orientation and trim", {
       roll: number("Rotation (°)", base.roll ?? 0, -360, 360),
@@ -629,9 +1008,10 @@ function structurePanel(cmd, { item, edit, items }) {
   return {
     groups,
     info,
-    plan: (v) => {
+    onSelect: sizeFields(groups, template.section ?? 0),
+    plan: ({ size, corner = 0, ...v }) => {
       let paths = [{}];
-      if (along) paths = sketchMembers(item);
+      if (along) paths = sketchMembers(item).map((path, segment) => ({ ...path, profile: item, segment }));
       if (bridge) {
         const targets = [others[v.first], others[v.second]];
         const pair = targets.map(placedMember);
@@ -669,14 +1049,15 @@ function structurePanel(cmd, { item, edit, items }) {
           ),
         ];
       }
+      const made = paths.map((path) => ({
+        ...base,
+        type: "Member",
+        command: cmd,
+        ...v,
+        ...path,
+      }));
       return {
-        items: paths.map((path) => ({
-          ...base,
-          type: "Member",
-          command: cmd,
-          ...v,
-          ...path,
-        })),
+        items: corner ? joinCorners(made, corner) : made,
         hide: along ? [item] : [],
       };
     },
@@ -690,19 +1071,27 @@ function moldPanel(cmd, { item, edit, items }) {
     source && !sketch(source) && !isSurface(source),
     "Select a solid part to use as the mold pattern.",
   );
-  const inspect = cmd === "Draft Analysis" || cmd === "Parting Lines";
-  const draft = cmd === "Draft Analysis",
+  const undercut = cmd === "Undercut Analysis";
+  const inspect = cmd === "Draft Analysis" || cmd === "Parting Lines" || undercut || inspections.includes(cmd);
+  const draft = cmd === "Draft Analysis" || undercut,
     split = cmd === "Tooling Split",
     parting = cmd === "Parting Surfaces";
   const previous = source.analysis || {};
   const groups = [];
-  if (cmd !== "Scale" && cmd !== "Cavity")
+  if (cmd === "Thickness Analysis")
+    groups.push(group("Analysis Parameters", { limit: len("Target thickness", previous.limit ?? 2) }));
+  else if (cmd === "Symmetry Check")
+    groups.push(group("Analysis Parameters", {
+      axis: select("Normal of the plane", axis, previous.axis ?? 0),
+      about: select("Plane through", ["Middle of the body", "Origin"], previous.about ?? 0),
+    }));
+  else if (cmd !== "Scale" && cmd !== "Cavity")
     groups.push(
       group("Direction of pull", {
         axis: select("Axis", axis, base.axis ?? previous.axis ?? 1),
         ...(draft
           ? {
-              angle: number("Draft (°)", previous.angle ?? 3, 0, 89),
+              ...(undercut ? {} : { angle: number("Draft (°)", previous.angle ?? 3, 0, 89) }),
               reverse: flag("Reverse pull", previous.reverse),
             }
           : {
@@ -718,15 +1107,19 @@ function moldPanel(cmd, { item, edit, items }) {
         (f) => !sketch(f) && !isSurface(f) && f !== item && !f.hidden,
       );
   if (!inspect) {
-    if (!parting)
+    if (cmd === "Scale") {
+      const old = base.factors || Array(3).fill(1 + (base.shrink || 0) / 100);
+      groups.push(group("Scale Parameters", {
+        about: select("Scale about", ["Centroid", "Origin"], base.about ?? 0),
+        uniform: flag("Uniform scaling", new Set(old).size === 1),
+        kx: number("X scale factor", old[0], 0.001, 1000),
+        ky: number("Y scale factor", old[1], 0.001, 1000),
+        kz: number("Z scale factor", old[2], 0.001, 1000),
+      }));
+    } else if (!parting)
       groups.push(
-        group("Shrinkage allowance", {
-          shrink: number(
-            "Scale change (%)",
-            base.shrink ?? (cmd === "Scale" ? 1 : 0),
-            -90,
-            500,
-          ),
+        group("Scale", {
+          shrink: number("Scaling factor in %", base.shrink ?? 0, -90, 500),
         }),
       );
     if (cmd !== "Scale")
@@ -742,28 +1135,41 @@ function moldPanel(cmd, { item, edit, items }) {
               }
             : {}),
           margin: len("Margin", base.margin ?? 12),
-          ...(split ? { gap: len("Opening gap", base.gap ?? 15, 0) } : {}),
+          ...(split ? {
+            up: len("Depth in direction 1, 0 for margin", base.up ?? 0, 0),
+            down: len("Depth in direction 2, 0 for margin", base.down ?? 0, 0),
+            gap: len("Show open by", base.gap ?? 0, 0),
+          } : {}),
         }),
       );
   }
   const info = {
     "Draft Analysis":
       "Green is positive draft, red is negative and yellow needs draft. Percentages are by surface area.",
+    "Thickness Analysis": "Red areas are thinner than the target. Thickness is measured straight into the part from each face.",
+    "Symmetry Check": "Red areas have no mirror image across the plane.",
+    "Undercut Analysis":
+      "Red faces are blocked by the part itself when the mold opens along the pull direction.",
     "Parting Lines":
       "Shows the closed intersection contours at a planar split. Adjust the plane before generating tooling.",
     "Parting Surfaces":
       "Creates a planar parting sheet around the outside of the section.",
     Scale:
-      "Scale uniformly about the center of the bounding box. A positive percentage expands the pattern.",
+      "Scales the body about its centroid or the origin. Sketches and dimensions stay as they are.",
     "Tooling Split":
-      "Subtracts the pattern from two stock halves. Set opening gap to zero for the closed position.",
+      "Subtracts the pattern from two blocks that meet at the parting plane. The depths are measured from that plane.",
     Cavity:
       "Subtract the selected pattern from a new block or another solid. A fully enclosed void may require STEP surface export.",
   }[cmd];
   return {
     groups,
     info,
-    plan: (v) => {
+    visible: (v) => (cmd === "Scale" ? { ky: !v.uniform, kz: !v.uniform } : {}),
+    plan: ({ uniform, kx, ky, kz, ...v }) => {
+      if (kx != null) {
+        v.factors = uniform ? [kx, kx, kx] : [kx, ky, kz];
+        v.shrink = undefined;
+      }
       if (inspect) return { inspect: { command: cmd, ...v }, items: [] };
       const block = stock[v.block - 1];
       const make = (upper) => ({
@@ -793,15 +1199,19 @@ export function featurePanel(cmd, ctx) {
       "Fold",
       "Unfold",
       "Convert to Sheet Metal",
+      "Miter Flange",
+      "Jog",
+      "Sketched Bend",
+      "Lofted Bend",
     ].includes(cmd)
   )
     return sheetPanel(cmd, ctx);
   if (
     cmd === "Shut-off Surfaces" ||
-    specialtyTabs.Surfaces.split(",").includes(cmd)
+    (specialtyTabs.Surfaces.split(",").includes(cmd) && specialtyCommands.has(cmd))
   )
     return surfacePanel(cmd, ctx);
-  if (specialtyTabs["Mold Tools"].split(",").includes(cmd))
+  if (inspections.includes(cmd) || (specialtyTabs["Mold Tools"].split(",").includes(cmd) && !specialtyTabs.Surfaces.split(",").includes(cmd)))
     return moldPanel(cmd, ctx);
   return structurePanel(cmd, ctx);
 }

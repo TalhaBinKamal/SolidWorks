@@ -3,13 +3,16 @@ import { applyBlend } from "./edgeBlends";
 import { blockBlend, cavityTool } from "./modifiers";
 import { formGeometry, revolveGeometry } from "./solidFeatures";
 import { wirePoints } from "./sketcher";
+import { spaceLines } from "./sketch3d";
 import { sheetGeometry } from "./sheetMetal";
 import { memberGeometry, boxFrame } from "./members";
-import { surfaceGeometry } from "./surfaces";
+import { meshOf, surfaceGeometry } from "./surfaces";
 import { moldGeometry } from "./molds";
+import { applyBodyFeature, isBodyFeature } from "./bodyFeatures";
+import { csg, moveFaces, planeCut, untilBody, withMesh } from "./solidOps";
 import { resolveMeshSync } from "./diskStore.js";
 import * as T from "three";
-import { Brush, Evaluator, SUBTRACTION, ADDITION } from "three-bvh-csg";
+import { Brush, Evaluator, SUBTRACTION, ADDITION, INTERSECTION } from "three-bvh-csg";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
   ensureSketchEntities,
@@ -566,6 +569,19 @@ function shape(f) {
       if (f.blend && (f.fillet || f.chamfer)) return blockBlend(f);
       return makeRoundedBox(w, h, d, f.fillet || 0, f.chamfer || 0);
     case "Cylinder": {
+      if (f.tip) {
+        // Blind drill point. The stated height runs to the full diameter.
+        const drop = r / Math.tan(T.MathUtils.degToRad(f.tip / 2));
+        return new T.LatheGeometry(
+          [
+            [0, -h / 2 - drop],
+            [r, -h / 2],
+            [f.radiusTop ?? r, h / 2],
+            [0, h / 2],
+          ].map((p) => new T.Vector2(...p)),
+          72,
+        );
+      }
       if (f.fillet || f.chamfer) {
         s.absarc(0, 0, r, 0, tau);
         return extrudeShape(s, h, f.fillet || 0, f.chamfer || 0, 0, f.blend)
@@ -703,9 +719,10 @@ function shape(f) {
       return g;
     }
     case "Sketch": {
+      if (f.space) return new T.BufferGeometry().setFromPoints(spaceLines(f.space));
       ensureSketchEntities(f);
       let shapes = f.thin
-        ? extractThinFeatureShapes(f, f.thinWall || 3)
+        ? extractThinFeatureShapes(f)
         : extractSketchShapes(f);
 
       if (!f.thin && f.contours && (d || f.revolve)) {
@@ -756,22 +773,8 @@ function shape(f) {
         );
       }
 
-      const d2 = f.depth2 > 0 ? f.depth2 : 0;
-      const totalDepth = d + d2;
-      const geoms = shapes.map((sh) => {
-        const g = extrudeShape(
-          sh,
-          totalDepth,
-          f.fillet || 0,
-          f.chamfer || 0,
-          f.draft || 0,
-          f.blend,
-        );
-        if (f.endCondition === "Mid Plane") g.translate(0, 0, -totalDepth / 2);
-        else if (f.reverse) g.translate(0, 0, -d);
-        else if (d2 > 0) g.translate(0, 0, -d2);
-        return g;
-      });
+      if (f.sideBounds) shapes = otherSide(shapes, f.sideBounds);
+      const geoms = shapes.map((sh) => extrudeProfile(sh, f));
       if (!geoms.length) throw Error("No extrudable profile. Check sketch contours or enable Thin Feature.");
       if (geoms.length === 1) return geoms[0];
       const merged = mergeGeometries(
@@ -784,25 +787,116 @@ function shape(f) {
   }
 }
 
+// A cut with Flip Side to Cut removes everything outside the profile.
+function otherSide(shapes, [x, y, u, v]) {
+  const outer = new T.Shape(
+    [
+      [x, y],
+      [u, y],
+      [u, v],
+      [x, v],
+    ].map((p) => new T.Vector2(...p)),
+  );
+  outer.holes = shapes.map((sh) => new T.Path(sh.getPoints(48).reverse()));
+  return [
+    outer,
+    ...shapes.flatMap((sh) => sh.holes.map((h) => new T.Shape(h.getPoints(48).reverse()))),
+  ];
+}
+
+// Direction 1 runs along the sketch normal, or against it when reversed.
+// Direction 2 runs the other way. Each has its own draft from the sketch plane.
+function extrudeProfile(sh, f) {
+  const d = f.depth,
+    d2 = f.depth2 > 0 ? f.depth2 : 0,
+    total = d + d2;
+  const mid = f.endCondition === "Mid Plane";
+  const draft = (f.draft || 0) * (f.draftOut ? -1 : 1),
+    draft2 = f.draft2 == null ? draft : f.draft2 * (f.draft2Out ? -1 : 1);
+  const low = mid ? -total / 2 : f.reverse ? -d : -d2,
+    high = low + total;
+  let g;
+  if (f.fillet || f.chamfer || (!draft && !draft2 && !f.endPlane))
+    return extrudeShape(sh, total, f.fillet || 0, f.chamfer || 0, 0, f.blend)
+      .translate(0, 0, low);
+  const tan = (a) => Math.tan(T.MathUtils.degToRad(a));
+  const up = f.reverse ? draft2 : draft,
+    down = f.reverse ? draft : draft2;
+  // Walls on either side of the sketch plane tilt on their own. Draft each
+  // side as a solid, then join them without the shared section.
+  const side = (from, to, angle) => {
+    const part = new T.ExtrudeGeometry(sh, {
+      depth: to - from,
+      bevelEnabled: false,
+      curveSegments: 48,
+    }).translate(0, 0, from);
+    if (!angle) return part;
+    return moveFaces(
+      part,
+      (t, v) =>
+        Math.abs(t.normal.z) > 0.5 ? null : -Math.abs(v.z) * tan(angle),
+      "Reduce the draft angle or depth. Opposite walls meet before the end.",
+      [new T.Vector3(0, 0, 1)],
+    );
+  };
+  if (low < -1e-9 && high > 1e-9 && (draft || draft2)) {
+    const points = [];
+    for (const part of [side(low, 0, down), side(0, high, up)]) {
+      const p = (part.index ? part.toNonIndexed() : part).attributes.position;
+      for (let i = 0; i < p.count; i += 3) {
+        if ([0, 1, 2].every((k) => Math.abs(p.getZ(i + k)) < 1e-6)) continue;
+        for (let k = 0; k < 3; k++)
+          points.push(new T.Vector3().fromBufferAttribute(p, i + k));
+      }
+    }
+    g = meshOf(points);
+  } else g = side(low, high, low < -1e-9 ? down : up);
+  if (f.endPlane) {
+    const n = new T.Vector3(...f.endPlane.normal),
+      o = new T.Vector3(...f.endPlane.origin);
+    const sketchSide = -o.dot(n) > 0;
+    g = planeCut(g, n, o, sketchSide);
+  }
+  return g;
+}
+
 // Through cuts are evaluated against the material at this point in
 // history. Resizing the parent must not turn a through hole into a pocket.
 function cutterFor(g, op) {
-  const part = op.item;
-  if (!op.cut) return part;
-  if (part.type === "Sketch" && part.endCondition?.startsWith("Through All")) {
-    const both = part.endCondition === "Through All - Both";
-    const mesh = { geometry: g, matrixWorld: new T.Matrix4() };
+  let part = op.item;
+  const mesh = { geometry: g, matrixWorld: new T.Matrix4() };
+  if (part.type === "Sketch" && !part.revolve && (part.depth || part.endCondition)) {
     const frame = profileFrame(part);
     const measure = (reverse) =>
       throughDepth(mesh, frame, reverse, part.faceOffset || 0);
-    const depth = both
-      ? Math.max(measure(true), measure(false))
-      : measure(part.reverse);
-    if (depth <= 0)
-      throw Error(
-        "Through cut points away from the target. Reverse its direction.",
-      );
-    return { ...part, depth, depth2: both ? depth : part.depth2 };
+    if (op.cut && part.flipSide) {
+      const box = new T.Box3()
+        .setFromBufferAttribute(g.attributes.position)
+        .applyMatrix4(frame.clone().invert())
+        .expandByScalar(5);
+      part = {
+        ...part,
+        sideBounds: [box.min.x, box.min.y, box.max.x, box.max.y],
+      };
+    }
+    if (part.endCondition?.startsWith("Through All")) {
+      const both = part.endCondition === "Through All - Both";
+      const depth = both
+        ? Math.max(measure(true), measure(false))
+        : measure(part.reverse);
+      if (depth <= 0)
+        throw Error(
+          (op.cut ? "Through cut" : "Through All") +
+            " points away from the target. Reverse its direction.",
+        );
+      part = { ...part, depth, depth2: both ? depth : part.depth2 };
+    }
+    if (part.end2 === "Through All") {
+      const depth2 = measure(!part.reverse);
+      if (depth2 <= 0) throw Error("No material lies in direction 2.");
+      part = { ...part, depth2 };
+    }
+    return part;
   }
   if (part.type === "Cylinder" && part.throughHole) {
     const frame = profileFrame(part),
@@ -820,14 +914,78 @@ function cutterFor(g, op) {
   }
   return part;
 }
+export const toolMesh = (g, op) => geometry(g ? cutterFor(g, op) : op.item, g, op.cut);
 
-export function geometry(f) {
+// While a part rebuilds, a failing feature is skipped and reported, so the
+// rest of the part stays available. Previews and tests see the error itself.
+let issues = null;
+export function evaluate(f) {
+  const outer = issues;
+  issues = [];
+  try {
+    const g = geometry(f);
+    return { geometry: g, issues };
+  } catch (error) {
+    const g = new T.BufferGeometry().setFromPoints(
+      [0, 0, 0].map(() => new T.Vector3()),
+    );
+    g.computeVertexNormals();
+    return {
+      geometry: g,
+      failed: true,
+      issues: [{ name: f.name, message: error.message, base: true }, ...issues],
+    };
+  } finally {
+    issues = outer;
+  }
+}
+function attempt(name, key, run, fallback) {
+  if (!issues) return run();
+  try {
+    const g = run();
+    if (!g.attributes.position?.count)
+      throw Error("The feature leaves no solid.");
+    return g;
+  } catch (error) {
+    issues.push({ name, message: error.message, ...key });
+    return fallback;
+  }
+}
+
+// `around` is the body this tool will join or cut.
+export function geometry(f, around, cut) {
+  return withMesh(f, () => solid(f, around, cut));
+}
+function solid(f, around, cut) {
+  const next = f.endCondition === "Up to Next",
+    until = next || f.endCondition === "Up to Body";
+  let stop;
+  if (f.type === "Sketch" && until && !f.revolve) {
+    stop = next && around ? around : f.until && geometry(f.until);
+    if (!stop)
+      throw Error("Select the body where this extrusion ends.");
+    const reach = throughDepth(
+      { geometry: stop, matrixWorld: new T.Matrix4() },
+      profileFrame(f),
+      f.reverse,
+      f.faceOffset || 0,
+    );
+    if (reach <= 0)
+      throw Error("No surface lies in this direction. Reverse the feature.");
+    f = { ...f, depth: reach + 20 };
+  }
   let g = shape(f);
   // Blend in the source frame before placement. Replay later edge features at
   // their original point in the boolean history so new cuts do not move picks.
   const blend = (after, shelled = false) => {
-    for (const op of f.edgeBlends || [])
-      if (op.after === after && !!op.shelled === shelled) g = applyBlend(g, op);
+    for (const [k, op] of (f.edgeBlends || []).entries())
+      if (op.after === after && !!op.shelled === shelled && !op.suppressed)
+        g = attempt(
+          op.name || (op.round ? "Fillet" : "Chamfer") + (k + 1),
+          { blend: k },
+          () => applyBlend(g, op),
+          g,
+        );
   };
   blend(0);
   if (f.shell > 0 && f.opening != null) {
@@ -853,6 +1011,14 @@ export function geometry(f) {
     .rotateZ(((f.rz || 0) * tau) / 360)
     .translate(f.x || 0, f.y || 0, f.z || 0);
 
+  if (stop)
+    g = untilBody(g, stop, {
+      frame: profileFrame(f),
+      start: f.faceOffset || 0,
+      reach: f.depth,
+      inside: next && cut,
+    });
+
   const ev = new Evaluator();
   ev.useCDTClipping = true;
   ev.useGroups = false;
@@ -877,9 +1043,16 @@ export function geometry(f) {
 
   if (f.ops?.length) {
     for (const [index, op] of f.ops.entries()) {
-      const a = new Brush(g),
-        b = new Brush(geometry(cutterFor(g,op)));
-      g = ev.evaluate(a, b, op.cut ? SUBTRACTION : ADDITION).geometry;
+      if (!op.suppressed)
+        g = attempt(
+          op.item.name || "Feature " + (index + 1),
+          { op: index },
+          () =>
+            isBodyFeature(op.item)
+              ? applyBodyFeature(g, op.item, f.ops.slice(0, index), toolMesh)
+              : csg(g, toolMesh(g, op), op.cut ? SUBTRACTION : op.common ? INTERSECTION : ADDITION),
+          g,
+        );
       blend(index + 1);
     }
   }

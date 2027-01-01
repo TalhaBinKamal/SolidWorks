@@ -1,3 +1,4 @@
+import { clearance } from "./molds";
 import * as T from "three";
 import { Brush, Evaluator, INTERSECTION } from "three-bvh-csg";
 
@@ -206,7 +207,8 @@ export function computeInertiaTensor(meshes, densityGPerCm3 = 7.8) {
 // ============================================================================
 // INTERFERENCE DETECTION (Real CSG Intersection across all solid body pairs)
 // ============================================================================
-export function evaluateInterference(meshes, items) {
+const nameOf = (f) => (f?.part ? f.part.name + "<" + f.part.n + ">" : f?.name);
+export function evaluateInterference(meshes, items, { contact } = {}) {
   const results = [];
   if (meshes.length < 2) return results;
   const ev = new Evaluator();
@@ -220,11 +222,19 @@ export function evaluateInterference(meshes, items) {
       // Fast AABB rejection
       const bA = boxes[i],
         bB = boxes[j];
-      if (!bA.intersectsBox(bB)) continue;
+      if (!bA.clone().expandByScalar(0.001).intersectsBox(bB)) continue;
+      // Bodies of one component do not interfere with each other.
+      const [fA, fB] = [items[meshes[i].userData.id], items[meshes[j].userData.id]];
+      if (fA?.part && fA.part.id === fB?.part?.id) continue;
+      const touch = () => contact && clearance(meshes[i].geometry, meshes[j].geometry) < 1e-3 &&
+        results.push({ idA: meshes[i].userData.id, idB: meshes[j].userData.id, nameA: nameOf(fA), nameB: nameOf(fB), volumeMm3: 0 });
       const overlapX = Math.min(bA.max.x, bB.max.x) - Math.max(bA.min.x, bB.min.x);
       const overlapY = Math.min(bA.max.y, bB.max.y) - Math.max(bA.min.y, bB.min.y);
       const overlapZ = Math.min(bA.max.z, bB.max.z) - Math.max(bA.min.z, bB.min.z);
-      if (overlapX < 0.01 || overlapY < 0.01 || overlapZ < 0.01) continue;
+      if (overlapX < 0.01 || overlapY < 0.01 || overlapZ < 0.01) {
+        touch();
+        continue;
+      }
 
       try {
         const gA = meshes[i].geometry.clone();
@@ -244,13 +254,14 @@ export function evaluateInterference(meshes, items) {
           results.push({
             idA,
             idB,
-            nameA: items[idA]?.name || `Body ${i + 1}`,
-            nameB: items[idB]?.name || `Body ${j + 1}`,
+            nameA: nameOf(items[idA]) || `Body ${i + 1}`,
+            nameB: nameOf(items[idB]) || `Body ${j + 1}`,
             volumeMm3: vol,
             geometry: geom,
           });
         } else {
           geom.dispose();
+          touch();
         }
       } catch {
         // Skip non-manifold pair gracefully

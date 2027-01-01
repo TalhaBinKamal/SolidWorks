@@ -13,9 +13,24 @@ export function featureId(doc, item) {
   }
   return item.cadId;
 }
+export const referenceKeys = [
+  "support", "startRef", "endRef", "planeRef", "ref1", "ref2", "ref3", "axisRef",
+];
+// Copies keep their geometry but stop following the faces of the original.
+function dropReferences(f) {
+  for (const key of referenceKeys) {
+    if (!f[key]?.rid) continue;
+    if (key === "support") {
+      const { rid, body, planeId, face, lost, kind, ...rest } = f.support;
+      f.support = rest;
+    } else delete f[key];
+  }
+  for (const op of f.ops || []) dropReferences(op.item);
+}
 export function independentCopy(f) {
   delete f.cadId;
   delete f.instance;
+  dropReferences(f);
   return f;
 }
 const pose = (f) =>
@@ -28,7 +43,7 @@ const pose = (f) =>
     )
     .setPosition(f.x || 0, f.y || 0, f.z || 0);
 
-function place(f, delta) {
+export function place(f, delta) {
   const m = delta.clone().multiply(pose(f));
   const r = new T.Euler().setFromRotationMatrix(m, "ZYX");
   [f.rx, f.ry, f.rz] = [r.x, r.y, r.z].map(T.MathUtils.radToDeg);
@@ -66,7 +81,8 @@ function parameters(body) {
 
 // Every new parent precedes its dependents in doc.items. Use snapshots in
 // exported projects and preserve the last resolved shape if a link is removed.
-export function updateFeatures(doc, before) {
+// `synced` lists copies already rebuilt from their seed during this edit.
+export function updateFeatures(doc, before, synced = new Set()) {
   if (!doc.items.some((f) => f.cadId || f.type === "Form")) return [];
   const old = new Map(
     JSON.parse(before)
@@ -80,7 +96,12 @@ export function updateFeatures(doc, before) {
     const original = old.get(body.cadId);
     if (body.instance) {
       const seed = parents.get(body.instance.parent);
-      if (!seed || (original && parameters(original) !== parameters(body))) {
+      if (
+        !seed ||
+        (original &&
+          !synced.has(body.cadId) &&
+          parameters(original) !== parameters(body))
+      ) {
         // A direct modeling operation on one instance makes it independent.
         delete body.instance;
       } else if (
@@ -113,14 +134,17 @@ export function updateFeatures(doc, before) {
           analysis,
           flip: instance.flip,
         });
+        synced.add(body.cadId);
         changed.push(body);
       }
     }
-    if (body.type === "Form" && !body.instance) {
+    if (!body.instance) {
       const sync = (object, key) => {
         const id = object[key]?.cadId;
         if (!id) return;
-        const source = parents.get(id);
+        const source =
+          parents.get(id) ||
+          (key === "until" && doc.items.find((f) => f.cadId === id));
         if (!source) {
           delete object[key].cadId;
           return;
@@ -133,8 +157,12 @@ export function updateFeatures(doc, before) {
           changed.push(body);
         }
       };
-      for (const key of ["source", "other", "profile", "path"]) sync(body, key);
-      body.sections?.forEach((_, i) => sync(body.sections, i));
+      for (const f of [body, ...(body.ops || []).map((op) => op.item)]) {
+        for (const key of ["source", "other", "profile", "path", "guide", "until", "tool", "stock", "section"])
+          if (f[key]?.cadId !== body.cadId) sync(f, key);
+        for (const list of [f.sections, f.guides, f.others])
+          list?.forEach((_, i) => sync(list, i));
+      }
     }
     if (body.cadId) parents.set(body.cadId, body);
   }
@@ -143,7 +171,7 @@ export function updateFeatures(doc, before) {
 
 export function inputSketches(part, items) {
   if (part?.type !== "Form") return [];
-  const refs = [part.path, part.profile, ...(part.sections || [])];
+  const refs = [part.path, part.profile, part.guide, ...(part.sections || []), ...(part.guides || [])];
   return refs
     .filter((r) => r?.cadId)
     .map((r) =>

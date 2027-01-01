@@ -492,14 +492,16 @@ try {
   assert.equal((await state())[0].edgeBlends[0].edges.length, 1);
   await click("blend:0:0");
   assert.equal(await rows(), 1);
+  // The right side is tangent to both rounded corners, so the pick runs on
+  // around them to the left side.
   await prismPick(40, 0);
-  assert.equal(await rows(), 2);
-  await p.fill("#prop-form [name=radius]", "3");
+  assert.equal(await rows(), 6);
+  await p.fill("#prop-form [name=radius]", "2");
   await ok();
   const editedBlend = (await state())[0].edgeBlends;
   assert.equal(editedBlend.length, 1);
-  assert.equal(editedBlend[0].edges.length, 2);
-  assert.equal(editedBlend[0].size, 3);
+  assert.equal(editedBlend[0].edges.length, 6);
+  assert.equal(editedBlend[0].size, 2);
   await click("blend:0:0");
   await p.click(".blend-clear");
   await cancel();
@@ -556,8 +558,10 @@ try {
   await cancel();
   await click("Draft");
   await pick(0, 0);
-  assert.equal(await p.inputValue("#prop-form [name=axis]"), "2");
-  assert.ok(await p.isChecked("#prop-form [name=reverse]"));
+  // The picked face is the neutral plane and the next picks are its walls.
+  assert.equal(await p.inputValue("#prop-form [name=axis]"), "3");
+  assert.equal(await p.inputValue("#prop-form [name=picking]"), "1");
+  assert.equal(await disabled(), false);
   await cancel();
   await click("Dome");
   await pick(0, 0);
@@ -638,6 +642,7 @@ try {
   await click("Block");
   await ok();
   await more("Reference Plane", "Reference Axis");
+  await p.selectOption('#prop-form [name="type"]', { label: "Coordinates" });
   await p.fill('[name="p0"]', "15");
   await ok();
   assert.ok(await p.isVisible('[data-act="datum:0"]'));

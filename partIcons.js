@@ -40,6 +40,7 @@ export const partIcons = {
   "Convert Selected Edges":
     rectangle + path("M7 6 27 6", "#e78512", 3) + green("M13 15 18 20 28 9"),
   "Midpoint Line": path("M3 25L26 4") + dot(14, 15),
+  "3D Sketch": path("M4 24 12 18V6L26 10") + dot(4, 24) + dot(12, 18) + dot(12, 6) + dot(26, 10),
   Point: path("M7 7 23 23M7 23 23 7") + dot(15, 15),
   "3 Point Corner Rectangle": rectangle + dot(3, 23) + dot(7, 6) + dot(27, 6),
   "3 Point Center Rectangle": rectangle + dot(15, 15) + dot(7, 6),
@@ -90,6 +91,9 @@ export const partIcons = {
       path("M7 19Q15 24 23 19M19 16 24 19 21 24"),
   ),
   "Sketch Driven Pattern": grid + dot(15, 15),
+  "Fill Pattern":
+    path("M4 7 20 3 27 14 21 26 6 25Z", "#1759c3") + ring(11, 11, 2) + ring(18, 10, 2) +
+    ring(14, 17, 2) + ring(21, 17, 2) + ring(11, 22, 2),
   "Curve Driven Pattern":
     arc + ring(8, 13, 3) + ring(15, 7, 3) + ring(22, 13, 3),
   "Reference Axis": path("M3 25 27 4") + dot(8, 21) + dot(22, 8),

@@ -5,14 +5,15 @@ import { profileFrame } from "./extrusion";
 import { cutList, roundSection } from "./members";
 import { inspection } from "./molds";
 import { modelEdges } from "./modelEdges";
+import { threadLines } from "./holeWizard";
 import { geometry, massProperties } from "./model";
 
 export function decorations(obj, f) {
-  if (f.type === "SheetMetal" && (f.flat || f.bends.some((b) => b?.unfolded))) {
+  if (f.type === "SheetMetal" && (f.flat || [...f.bends, ...(f.folds || [])].some((b) => b?.unfolded))) {
     const frame = profileFrame(f).multiply(sheetFrame(f));
     const points = [];
-    for (const { a, b, edge } of sheetLayout(f).bends) {
-      if (!f.flat && !f.bends[edge].unfolded) continue;
+    for (const { a, b, edge, fold } of sheetLayout(f).bends) {
+      if (!f.flat && !(fold == null ? f.bends[edge] : f.folds[fold]).unfolded) continue;
       for (const h of [1, -1])
         for (const p of [a, b])
           points.push(
@@ -33,6 +34,15 @@ export function decorations(obj, f) {
       lines.computeLineDistances();
       obj.add(lines);
     }
+  }
+  const threads = threadLines(f, profileFrame);
+  if (threads.length) {
+    const lines = new T.LineSegments(
+      new T.BufferGeometry().setFromPoints(threads),
+      new T.LineDashedMaterial({ color: 0x3b5168, dashSize: 1, gapSize: 0.6 }),
+    );
+    lines.computeLineDistances();
+    obj.add(lines);
   }
   if (f.analysis) {
     // An edit may move a previously valid split plane beyond this body.
@@ -109,7 +119,7 @@ export function openWorkshop(cmd, ctx) {
     const flat = !item.flat;
     ctx.change(() => {
       item.flat = flat;
-      item.bends.forEach((b) => {
+      [...item.bends, ...(item.folds || [])].forEach((b) => {
         if (b) b.unfolded = false;
       });
     }, true);
@@ -197,6 +207,7 @@ export function openWorkshop(cmd, ctx) {
         visible("reverse", !!raw.ribPath);
         visible("width", !raw.ribPath);
       }
+      for (const [k, on] of Object.entries(panel.visible?.(raw) || {})) visible(k, on);
       if (raw.profileIndex != null) visible("radius", !raw.profileIndex);
       if (raw.helix != null) {
         for (const k of ["coil", "turns", "pitch", "clockwise"])
@@ -211,10 +222,14 @@ export function openWorkshop(cmd, ctx) {
         visible("radius", raw.outline === 1);
       }
       if (raw.section != null) {
-        visible("height", !roundSection(raw.section));
-        visible("wall", raw.section < 5);
+        const custom = !raw.size;
+        visible("size", form.elements.size?.options.length > 1);
+        visible("width", custom);
+        visible("height", custom && !roundSection(raw.section));
+        visible("wall", custom && raw.section < 5);
       }
       if (raw.block != null) visible("margin", raw.block === 0);
+      for (const [k, on] of Object.entries(panel.visible?.(raw) || {})) visible(k, on);
       if (!form.checkValidity())
         throw Error("Enter a valid value in each highlighted field.");
       lastValues = toModel(raw);
@@ -307,8 +322,48 @@ export function openWorkshop(cmd, ctx) {
       status().classList.add("invalid");
       ok.disabled = true;
     }
+    drawLists();
     render();
   };
+  // Picked items and instances, shown under the group they belong to.
+  const lists = new Map();
+  function drawLists() {
+    panel.groups.forEach((group, k) => {
+      if (!group.list) return;
+      let box = lists.get(group);
+      if (!box) {
+        box = document.createElement("div");
+        box.className = "blend-list pick-list";
+        form.querySelectorAll(".pm-group")[k].querySelector(".pm-group-content").append(box);
+        lists.set(group, box);
+      }
+      const entries = group.list.entries();
+      box.setAttribute("aria-label", group.list.label);
+      box.hidden = !entries.length;
+      if (entries.length > 120) entries.length = 120;
+      box.replaceChildren(
+        ...entries.map(({ label, off }, i) => {
+          const row = document.createElement("button");
+          row.type = "button";
+          row.textContent = label;
+          row.title = group.list.label;
+          row.classList.toggle("off", !!off);
+          row.onclick = () => {
+            group.list.click(i);
+            form.oninput();
+          };
+          return row;
+        }),
+      );
+    });
+  }
+  // Pick on the shape the feature was applied to, not on its result.
+  const shown = ctx.before && model.children.find((o) => ctx.doc.items[o.userData.id] === item);
+  const after = shown?.geometry;
+  if (shown) {
+    shown.geometry = ctx.before;
+    for (const child of shown.children) child.visible = false;
+  }
   ctx.openPropertyManager(
     (edit ? "Edit " : "") + cmd,
     panel.groups,
@@ -325,6 +380,11 @@ export function openWorkshop(cmd, ctx) {
         ctx.setEdgePicker(null);
         if (panel.pickFace || panel.pickReference) ctx.setReferencePicker(null);
         reset();
+        if (shown) {
+          ctx.before.dispose();
+          shown.geometry = after;
+          for (const child of shown.children) child.visible = true;
+        }
         orbit.target.copy(old.target);
         camera.position.copy(old.position);
         camera.up.copy(old.up);
@@ -337,6 +397,10 @@ export function openWorkshop(cmd, ctx) {
   );
   const setFields = (fields) => {
     for (const [key, value] of Object.entries(fields)) {
+      if (key === "sizeOptions") {
+        form.elements.size.replaceChildren(...value.map((t, i) => new Option(t, i)));
+        continue;
+      }
       const input = form.elements.namedItem(key);
       if (!input) continue;
       if (input.type === "checkbox") input.checked = value;
@@ -353,19 +417,26 @@ export function openWorkshop(cmd, ctx) {
       setFields(panel.pickReference(ref, lastValues));
       form.oninput();
     }, true);
-  if (panel.onSelect?.edge) {
-    const inverse = profileFrame(item).multiply(sheetFrame(item)).invert();
+  if (panel.onSelect?.edge || panel.toggleEdge) {
+    const sheet = panel.sheet || item;
+    const inverse = profileFrame(sheet).multiply(sheetFrame(sheet)).invert();
     ctx.setEdgePicker((world) => {
       const point = world.clone().applyMatrix4(inverse);
-
+      const edge = nearestEdge(sheet, point);
+      if (panel.toggleEdge) {
+        const box = form.elements[panel.toggleEdge(edge)];
+        if (box) box.click();
+        return;
+      }
       const e = form.elements.edge;
-      e.value = nearestEdge(item, point);
+      e.value = panel.edges ? panel.edges.indexOf(edge) : edge;
       e.dispatchEvent(new Event("input", { bubbles: true }));
     });
   }
   for (const [key, fn] of Object.entries(panel.onSelect || {})) {
+    if (!form.elements[key]) continue;
     form.elements[key].oninput = (e) => {
-      setFields(fn(+e.target.value));
+      setFields(fn(+e.target.value) || {});
     };
   }
 }
