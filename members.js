@@ -12,7 +12,20 @@ export const profiles = [
   "Round bar",
 ];
 export const roundSection = (p) => p === 1 || p === 6;
+// ISO sizes as width, height, wall. Custom keeps whatever was typed.
+export const standardSizes = {
+  0: [[20, 20, 2], [30, 30, 2.6], [40, 40, 4], [50, 30, 2.6], [60, 40, 3.2], [80, 40, 3.2], [120, 80, 8]],
+  1: [[21.3, 21.3, 2.3], [26.9, 26.9, 3.2], [33.7, 33.7, 4]],
+  2: [[20, 20, 3], [25, 25, 3], [35, 35, 5]],
+};
+export const sizeLabel = ([w, h, t], section) => (section === 1 ? "Ø" + w : w + " × " + h) + " × " + t;
 export function memberFrame(f) {
+  // Members made from a sketch follow its lines.
+  if (f.profile) {
+    const path = sketchMembers(f.profile)[f.segment];
+    if (!path) throw Error("The sketch line of this member no longer exists.");
+    f = { ...f, ...path };
+  }
   const start = new V(f.x1, f.y1, f.z1),
     end = new V(f.x2, f.y2, f.z2);
   const axis = end.clone().sub(start);
@@ -186,6 +199,71 @@ export function boxFrame(v) {
     for (const i of [-x, x]) add([i, y, -z + d / 2], [i, y, z - d / 2]);
   }
   return members;
+}
+
+// Corner treatment where exactly two members of a group meet. A miter cuts
+// both along the plane halfway between them. A butt joint runs one member
+// through and stops the other against its side.
+export function joinCorners(members, mode) {
+  if (!mode) return members;
+  const out = members.map((m) => ({ ...m, trimStart: 0, trimEnd: 0 }));
+  const ends = out.flatMap((m, i) => {
+    const { start, end, frame } = memberFrame(m);
+    return [{ i, side: "start", at: start, frame }, { i, side: "end", at: end, frame }];
+  });
+  const used = new Set();
+  for (const a of ends) {
+    if (used.has(a)) continue;
+    const meet = ends.filter((b) => b.at.distanceTo(a.at) < 1e-3);
+    meet.forEach((e) => used.add(e));
+    if (meet.length !== 2 || meet[0].i === meet[1].i) continue;
+    const [p, q] = meet;
+    // Directions that point into the corner.
+    const into = (e) => new V().setFromMatrixColumn(e.frame, 2).multiplyScalar(e.side === "end" ? 1 : -1);
+    const u = into(p), v = into(q);
+    if (u.clone().cross(v).length() < 1e-4) continue;
+    if (mode === 1) {
+      const n = u.clone().sub(v).normalize();
+      for (const e of meet) slopeEnd(out[e.i], e, n);
+      continue;
+    }
+    const [through, stop] = mode === 2 ? [p, q] : [q, p];
+    if (Math.abs(u.dot(v)) > 1e-4) throw Error("Butt joints need members at 90°. Use End Miter here.");
+    const key = (e) => (e.side === "end" ? "trimEnd" : "trimStart");
+    out[through.i][key(through)] -= reach(out[stop.i], stop.frame, into(through));
+    out[stop.i][key(stop)] += reach(out[through.i], through.frame, into(stop));
+  }
+  return out;
+}
+// Half the size of a section in a direction across it.
+function reach(f, frame, d) {
+  const x = Math.abs(d.dot(new V().setFromMatrixColumn(frame, 0))), y = Math.abs(d.dot(new V().setFromMatrixColumn(frame, 1)));
+  return roundSection(f.section) ? f.width / 2 : (x * f.width + y * f.height) / 2;
+}
+// Cut one end along a plane through its axis point.
+export function slopeEnd(f, { side, frame }, n) {
+  const d = n.clone().transformDirection(frame.clone().invert());
+  if (Math.abs(d.z) < 0.05) throw Error("The cut runs almost along the member.");
+  const x = -d.x / d.z, y = -d.y / d.z;
+  f[side + "Miter"] = T.MathUtils.radToDeg(Math.atan(Math.hypot(x, y)));
+  f[side + "Turn"] = T.MathUtils.radToDeg(Math.atan2(y, x));
+}
+// Trim or extend an end to the first side of another member it runs into.
+export function trimTo(f, side, target) {
+  const plain = { ...f, trimStart: 0, trimEnd: 0 };
+  const { start, end, axis, frame } = memberFrame(plain);
+  const from = side === "end" ? start : end;
+  const d = side === "end" ? axis.clone() : axis.clone().negate();
+  const mesh = new T.Mesh(memberGeometry(target), new T.MeshBasicMaterial({ side: T.DoubleSide }));
+  const hit = new T.Raycaster(from, d).intersectObject(mesh).find((h) => h.distance > 1e-3);
+  if (!hit) throw Error("This member does not run into the trimming member.");
+  const out = { ...f };
+  out[side === "end" ? "trimEnd" : "trimStart"] = start.distanceTo(end) - hit.distance;
+  delete out[side + "Miter"];
+  delete out[side + "Turn"];
+  slopeEnd(out, { side, frame }, hit.face.normal);
+  if (Math.abs(out[side + "Miter"]) < 1e-3) out[side + "Miter"] = out[side + "Turn"] = 0;
+  return out;
 }
 
 export function cutList(items) {

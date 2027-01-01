@@ -133,7 +133,7 @@ try {
   const expected = 84 * 64 * 54 - 60 * 40 * 30;
   near(volume(mold[0]) + volume(mold[1]), expected);
   near(volume(create("Cavity", block)[0]), expected);
-  near(volume(create("Scale", block, { shrink: 10 })[0]), 72000 * 1.1 ** 3);
+  near(volume(create("Scale", block, { kx: 1.1 })[0]), 72000 * 1.1 ** 3);
   const frame = create("Frame");
   assert.equal(frame.length, 12);
   assert.equal(cutList(frame).length, 3);
@@ -250,6 +250,7 @@ try {
   await blank();
   await click("Structure System");
   await click("Frame");
+  await p.selectOption('#prop-form [name="size"]', "0");
   await p.fill('#prop-form [name="wall"]', "12");
   assert.ok(await p.isDisabled(".pm-ok"));
   await p.fill('#prop-form [name="wall"]', "2");

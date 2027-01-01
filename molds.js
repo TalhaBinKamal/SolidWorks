@@ -1,9 +1,20 @@
 import * as T from "three";
 import { Brush, Evaluator, SUBTRACTION } from "three-bvh-csg";
+import { MeshBVH } from "three-mesh-bvh";
 import { sliceMesh } from "./section";
 import { triangles, meshOf } from "./surfaces";
 
 const V = T.Vector3;
+function centroid(g) {
+  const pts = triangles(g), c = new V();
+  let volume = 0;
+  for (let i = 0; i < pts.length; i += 3) {
+    const v = pts[i].dot(pts[i + 1].clone().cross(pts[i + 2]));
+    volume += v;
+    c.addScaledVector(pts[i].clone().add(pts[i + 1]).add(pts[i + 2]), v / 4);
+  }
+  return Math.abs(volume) < 1e-9 ? new T.Box3().setFromPoints(pts).getCenter(c) : c.divideScalar(volume);
+}
 export function moldSection(g, f) {
   const bounds = new T.Box3().setFromBufferAttribute(g.attributes.position);
   const center = bounds.getCenter(new V());
@@ -40,10 +51,16 @@ export function moldGeometry(f, build) {
   }
   const bounds = new T.Box3().setFromBufferAttribute(g.attributes.position);
   const center = bounds.getCenter(new V());
-  const k = 1 + f.shrink / 100;
-  g.translate(-center.x, -center.y, -center.z)
-    .scale(k, k, k)
-    .translate(center.x, center.y, center.z);
+  const k = f.factors || Array(3).fill(1 + (f.shrink || 0) / 100);
+  if (k.some((x) => !(x > 0))) throw Error("Scale factors must be larger than zero.");
+  const pivot = f.about === 1 ? new V() : f.factors ? centroid(g) : center;
+  g.translate(-pivot.x, -pivot.y, -pivot.z)
+    .scale(...k)
+    .translate(pivot.x, pivot.y, pivot.z);
+  if (new Set(k).size > 1) {
+    g.deleteAttribute("normal");
+    g.computeVertexNormals();
+  }
   if (f.command === "Scale") return g;
   const box = new T.Box3().setFromBufferAttribute(g.attributes.position);
   const split =
@@ -55,8 +72,12 @@ export function moldGeometry(f, build) {
   )
     throw Error("The split must intersect the part.");
   box.expandByScalar(f.margin);
-  if (f.command === "Tooling Split")
+  if (f.command === "Tooling Split") {
+    // Block sizes run from the parting plane, as on the desktop.
+    if (f.up) box.max.setComponent(f.axis, split + f.up);
+    if (f.down) box.min.setComponent(f.axis, split - f.down);
     (f.upper ? box.min : box.max).setComponent(f.axis, split);
+  }
   const size = box.getSize(new V()),
     mid = box.getCenter(new V());
   const stock = f.stock
@@ -111,14 +132,25 @@ export function inspection(g, f) {
   const pts = triangles(g),
     colors = [],
     totals = [0, 0, 0];
-  const palette = [0x29ac55, 0xea5348, 0xf8cc35].map((c) => new T.Color(c));
+  const undercut = f.command === "Undercut Analysis";
+  const palette = (undercut ? [0x29ac55, 0xea5348, 0x9aa4b0] : [0x29ac55, 0xea5348, 0xf8cc35]).map((c) => new T.Color(c));
+  // An undercut faces one mold half while the part itself is in the way.
+  const body = undercut && new T.Mesh(g, new T.MeshBasicMaterial({ side: T.DoubleSide }));
+  const ray = new T.Raycaster();
+  if (undercut) body.geometry.boundsTree ??= new MeshBVH(g.clone());
   const normal = new V();
   const limit = Math.sin(T.MathUtils.degToRad(f.angle));
   for (let i = 0; i < pts.length; i += 3) {
     const tri = new T.Triangle(pts[i], pts[i + 1], pts[i + 2]);
     const dot =
       tri.getNormal(normal).getComponent(f.axis) * (f.reverse ? -1 : 1);
-    const idx = dot > limit ? 0 : dot < -limit ? 1 : 2;
+    let idx = dot > limit ? 0 : dot < -limit ? 1 : 2;
+    if (undercut) {
+      const way = new V().setComponent(f.axis, (f.reverse ? -1 : 1) * (dot < 0 ? -1 : 1));
+      const mid = pts[i].clone().add(pts[i + 1]).add(pts[i + 2]).divideScalar(3).addScaledVector(normal, 1e-3);
+      ray.set(mid, way);
+      idx = Math.abs(dot) < 1e-4 ? 2 : body.geometry.boundsTree.raycastFirst(ray.ray, T.DoubleSide) ? 1 : 0;
+    }
     totals[idx] += tri.getArea();
     for (let j = 0; j < 3; j++) colors.push(...palette[idx].toArray());
   }
@@ -140,7 +172,7 @@ export function inspection(g, f) {
     summary: totals
       .map(
         (t, i) =>
-          ["Positive", "Negative", "Needs draft"][i] +
+          (undercut ? ["No undercut", "Undercut", "Parallel to pull"] : ["Positive", "Negative", "Needs draft"])[i] +
           " " +
           ((t * 100) / area).toFixed(1) +
           "%",

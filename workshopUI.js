@@ -222,8 +222,11 @@ export function openWorkshop(cmd, ctx) {
         visible("radius", raw.outline === 1);
       }
       if (raw.section != null) {
-        visible("height", !roundSection(raw.section));
-        visible("wall", raw.section < 5);
+        const custom = !raw.size;
+        visible("size", form.elements.size?.options.length > 1);
+        visible("width", custom);
+        visible("height", custom && !roundSection(raw.section));
+        visible("wall", custom && raw.section < 5);
       }
       if (raw.block != null) visible("margin", raw.block === 0);
       for (const [k, on] of Object.entries(panel.visible?.(raw) || {})) visible(k, on);
@@ -394,6 +397,10 @@ export function openWorkshop(cmd, ctx) {
   );
   const setFields = (fields) => {
     for (const [key, value] of Object.entries(fields)) {
+      if (key === "sizeOptions") {
+        form.elements.size.replaceChildren(...value.map((t, i) => new Option(t, i)));
+        continue;
+      }
       const input = form.elements.namedItem(key);
       if (!input) continue;
       if (input.type === "checkbox") input.checked = value;
