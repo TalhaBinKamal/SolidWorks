@@ -147,7 +147,10 @@ function movePanel(cmd, bodies, base, names) {
         fields: {
           body: list("Body", names, base),
           ...(cmd === "Move/Copy"
-            ? { mode: list("Operation", ["Move", "Copy"]) }
+            ? {
+                mode: list("Operation", ["Move", "Copy"]),
+                copies: { label: "Copies", value: 1, min: 1, max: 100, step: 1 },
+              }
             : {}),
         },
       },
@@ -173,19 +176,26 @@ function movePanel(cmd, bodies, base, names) {
       return { body, ...pose(item) };
     },
     onSelect: { body: (i) => pose(bodies[i]) },
+    visible: (v) => (v.mode == null ? {} : { copies: v.mode === 1 }),
     plan(v) {
-      const source = bodies[v.body],
-        part = structuredClone(source);
-      const pivot = new V(...xyz.map((k) => source[k] || 0));
-      rotateBy(
-        part,
-        orientation(v).multiply(orientation(source).invert()),
-        pivot,
-      );
-      offset(part, new V(v.x, v.y, v.z).sub(pivot));
-      if (v.mode) part.name += "-Copy";
+      const source = bodies[v.body];
+      const count = v.mode ? v.copies || 1 : 1;
+      requirePick(Number.isInteger(count), "Enter a whole number of copies.");
+      // Every copy repeats the same step from the one before it.
+      const turn = orientation(v).multiply(orientation(source).invert());
+      const step = new V(v.x, v.y, v.z).sub(new V(...xyz.map((k) => source[k] || 0)));
+      const parts = [];
+      let last = source;
+      for (let i = 1; i <= count; i++) {
+        const part = structuredClone(last);
+        rotateBy(part, turn.clone(), new V(...xyz.map((k) => part[k] || 0)));
+        offset(part, step);
+        if (v.mode) part.name = source.name + "-Copy" + (count > 1 ? i : "");
+        parts.push((last = part));
+      }
+      const part = parts[0];
       return {
-        items: [part],
+        items: parts,
         copies: !!v.mode,
         replaceBody: v.mode ? null : source,
         hide: v.mode ? [] : [source],
@@ -194,6 +204,7 @@ function movePanel(cmd, bodies, base, names) {
     },
   };
 }
+const booleans = ["Add", "Subtract", "Common"];
 
 function alignMate(part, target, v, pair, bounds) {
   if (v.align === 3) {
@@ -252,8 +263,18 @@ export function bodyPanel(cmd, items, seed, bounds, edit = false) {
   const names = bodies.map((f) => f.name);
   const base = Math.max(0, bodies.indexOf(seed));
   if (move) return movePanel(cmd, bodies, base, names);
-  const pair = [];
+  const pair = [],
+    extra = [];
   return {
+    onSelect: mate
+      ? undefined
+      : {
+          addTool(i) {
+            const b = bodies[i - 1];
+            if (b && !extra.includes(b)) extra.push(b);
+            return { addTool: 0 };
+          },
+        },
     info: mate
       ? "Pick a planar face on the moving part, then a planar face on the target. The one-time alignment preserves the offset."
       : "Choose the main body, then pick a second body in the graphics area. Switch the active selection to change the main body.",
@@ -286,7 +307,16 @@ export function bodyPanel(cmd, items, seed, bounds, edit = false) {
           }
         : {
             title: "Options",
+            list: {
+              label: "Click to remove this tool body",
+              entries: () => extra.map((b) => ({ label: b.name })),
+              click: (i) => extra.splice(i, 1),
+            },
             fields: {
+              operation: list("Operation", booleans, cmd === "Subtract" ? 1 : 0),
+              ...(bodies.length > 2
+                ? { addTool: list("Add tool body", ["Choose…", ...names]) }
+                : {}),
               keep: { type: "checkbox", label: "Keep tool body", value: false },
             },
           },
@@ -315,20 +345,27 @@ export function bodyPanel(cmd, items, seed, bounds, edit = false) {
           hide: [source],
           summary: source.name + " → " + target.name,
         };
+      const kind = v.operation ?? (cmd === "Subtract" ? 1 : 0);
+      const tools = [target, ...extra.filter((b) => b !== target && b !== source)];
       const result = {
         ...source,
         ops: [
           ...(source.ops || []),
-          { item: structuredClone(target), cut: cmd === "Subtract" },
+          ...tools.map((tool) => ({
+            item: structuredClone(tool),
+            cut: kind === 1,
+            ...(kind === 2 ? { common: true } : {}),
+          })),
         ],
       };
       return {
         items: [result],
         replaceBody: source,
         consume: v.keep ? null : target,
-        hide: [source, target],
+        consumeMore: v.keep ? [] : tools.slice(1),
+        hide: [source, ...tools],
         summary:
-          source.name + (cmd === "Subtract" ? " − " : " + ") + target.name,
+          source.name + [" + ", " − ", " ∩ "][kind] + tools.map((b) => b.name).join(", "),
       };
     },
   };

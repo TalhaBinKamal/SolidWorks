@@ -262,6 +262,7 @@ try {
     "Wrap",
     "Curve Driven Pattern",
     "Sketch Driven Pattern",
+    "Fill Pattern",
     "Edit Feature",
     "Edit Sketch",
     "Convert Entities",

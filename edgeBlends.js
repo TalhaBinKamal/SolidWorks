@@ -93,6 +93,28 @@ export function blendTargets(g) {
   return result;
 }
 
+// Edges that continue smoothly from the picked one, for tangent propagation.
+export function tangentChain(targets, first) {
+  const chain = new Set([first]);
+  const near = (p, q) => p.distanceTo(q) < 1e-4;
+  const ends = (t) => {
+    if (t.ring) return [];
+    const out = [];
+    for (const s of t.segments)
+      for (const [p, q] of [[s.a, s.b], [s.b, s.a]])
+        if (!t.segments.some((o) => o !== s && (near(o.a, p) || near(o.b, p))))
+          out.push({ p, dir: delta(p, q).normalize() });
+    return out;
+  };
+  const all = new Map(targets.map((t) => [t, ends(t)]));
+  for (const t of chain)
+    for (const e of all.get(t) || [])
+      for (const [u, list] of all)
+        if (!chain.has(u) && list.some((o) => near(o.p, e.p) && o.dir.dot(e.dir) < -0.99))
+          chain.add(u);
+  return [...chain];
+}
+
 function mesh(triangles, blendFaces) {
   const g = new T.BufferGeometry().setFromPoints(triangles);
   g.setAttribute(
@@ -127,7 +149,16 @@ function rebuildCap(seed, replacements, incident, visited, out) {
   const area = (loop) => Math.abs(T.ShapeUtils.area(loop.map(project)));
   loops.sort((a, b) => area(b) - area(a));
   const updated = loops.map((loop) =>
-    loop.map((p) => replacements.get(p)?.points[0] || p),
+    loop.flatMap((p, i) => {
+      const change = replacements.get(p);
+      if (!change) return [p];
+      if (change.normal.dot(normal) > 0.9999999) return [change.points[0]];
+      if (!(change.side?.dot(normal) > 0.9999999)) return [change.points.at(-1)];
+      // The blend ends at this face, so its section becomes the corner.
+      const next = loop[(i + 1) % loop.length];
+      const down = delta(next, p).normalize().dot(change.normal) < -0.5;
+      return down ? change.points : change.points.slice().reverse();
+    }),
   );
   const [outer, ...holes] = updated.map((loop) => loop.map(project));
   const pts = updated.flat(),
@@ -154,12 +185,13 @@ function roundRims(triangles, rings, size, round, other = size) {
   for (const {
     segments,
     outward,
+    ends,
     ring: { center, normal, radius } = {},
     normal: capNormal,
   } of rings) {
     faceId++;
     if (outward) {
-      addBand(segments, capNormal, (p) => outward.get(p));
+      addBand(segments, capNormal, (p) => outward.get(p), ends);
       continue;
     }
     const side = segments[0].faces.find((t) => t.normal.dot(normal) < 0.99);
@@ -171,7 +203,7 @@ function roundRims(triangles, rings, size, round, other = size) {
       delta(p, center).normalize().multiplyScalar(sign),
     );
   }
-  function addBand(segments, normal, away) {
+  function addBand(segments, normal, away, ends) {
     const steps = round ? 16 : 1;
     function band(p) {
       if (replacements.has(p)) return replacements.get(p).points;
@@ -183,7 +215,7 @@ function roundRims(triangles, rings, size, round, other = size) {
           .addScaledVector(radial, size * (Math.sin(theta) - 1))
           .addScaledVector(normal, other * (Math.cos(theta) - 1));
       });
-      replacements.set(p, { points, normal });
+      replacements.set(p, { points, normal, side: ends?.get(p) });
       return points;
     }
     for (const { a, b } of segments) {
@@ -211,7 +243,10 @@ function roundRims(triangles, rings, size, round, other = size) {
     const { verts, normal } = tri;
     if (!normal.lengthSq() || visited.has(tri)) continue;
     if (
-      verts.some((p) => replacements.get(p)?.normal.dot(normal) > 0.9999999) ||
+      verts.some((p) => {
+        const change = replacements.get(p);
+        return change?.normal.dot(normal) > 0.9999999 || change?.side?.dot(normal) > 0.9999999;
+      }) ||
       (tri.edges.some((e) => e.faces.length === 1) &&
         rings.some((e) => Math.abs((e.ring?.normal || e.normal).dot(normal)) > 0.9999999))
     ) {
@@ -489,12 +524,53 @@ function relocate(g, loops) {
       return e;
     }),
     outward: new Map([...l.outward].map(([p, v]) => [verts.get(key(p)), v])),
+    ends: l.ends && new Map([...l.ends].map(([p, v]) => [verts.get(key(p)), v])),
   }));
+}
+
+// A tangent chain along part of a cap. Each end stops at the wall that the
+// outline turns into, so the blend runs out through that wall.
+function openChain(first, normal, left, at, triangles) {
+  const isCap = (t) => t.normal.dot(normal) > 0.9999999;
+  const wall = (s) => {
+    const c = s.faces.find(isCap),
+      w = s.faces.find((t) => t !== c);
+    return c && w && Math.abs(w.normal.dot(normal)) < 1e-3 ? w.normal : null;
+  };
+  if (!wall(first)) return null;
+  const segments = new Set([first]);
+  const points = new Map([[first.a, [first]], [first.b, [first]]]);
+  for (const s of segments)
+    for (const p of [s.a, s.b])
+      for (const next of at.get(p)) {
+        if (segments.has(next) || !left.has(next) || !wall(next)) continue;
+        segments.add(next);
+        for (const q of [next.a, next.b]) points.set(q, [...(points.get(q) || []), next]);
+      }
+  const outward = new Map(),
+    ends = new Map();
+  for (const [p, list] of points) {
+    if (list.length > 2) return null;
+    const u = wall(list[0]);
+    let v = list[1] && wall(list[1]);
+    if (!v) {
+      const edge = triangles
+        .filter((t) => isCap(t) && t.verts.includes(p))
+        .flatMap((t) => t.edges)
+        .find((e) => !segments.has(e) && (e.a === p || e.b === p) && wall(e));
+      v = edge && wall(edge);
+      // A smooth end has no face to stop at.
+      if (!v || Math.abs(u.dot(v)) > 0.975) return null;
+      ends.set(p, v);
+      outward.set(p, u.clone().addScaledVector(v, -u.dot(v)).divideScalar(1 - u.dot(v) ** 2));
+    } else outward.set(p, u.clone().add(v).divideScalar(1 + u.dot(v)));
+  }
+  return { segments: [...segments], normal: normal.clone(), outward, ends };
 }
 
 // A closed outline of a flat cap whose walls are square to it. This covers
 // rounded plates, slots and spline profiles, where edges blend as one chain.
-function capLoops(selected) {
+function capLoops(selected, triangles) {
   const owners = new Map();
   for (const target of selected)
     for (const s of target.segments) owners.set(s, target);
@@ -544,6 +620,17 @@ function capLoops(selected) {
       break;
     }
   }
+  // What remains can still run from one sharp corner of the cap to another.
+  for (const first of left) {
+    if (owners.get(first).straight) continue;
+    for (const cap of first.faces) {
+      const chain = openChain(first, cap.normal, left, at, triangles);
+      if (!chain) continue;
+      loops.push(chain);
+      chain.segments.forEach((s) => left.delete(s));
+      break;
+    }
+  }
   const used = new Set(loops.flatMap((l) => l.segments.map((s) => owners.get(s))));
   // A target is handled only when all of its segments belong to a loop.
   for (const s of left) if (used.has(owners.get(s))) return { loops: [], used: new Set() };
@@ -574,10 +661,10 @@ export function applyBlend(g, op) {
   const plain = selected.filter((e) => !e.straight || op.sizes == null);
   let chained = { loops: [], used: new Set() };
   if (selected.some((e) => !e.straight && !e.ring)) {
-    chained = capLoops(plain.filter((e) => !e.ring));
+    chained = capLoops(plain.filter((e) => !e.ring), meshTriangles(g));
     if (selected.some((e) => !e.straight && !e.ring && !chained.used.has(e)))
       throw Error(
-        "Choose straight edges, complete rims, or a whole outline of a flat face. Tangent propagation selects the outline.",
+        "Choose straight edges, complete rims, or edges that run along a flat face to a sharp corner. Tangent propagation selects them.",
       );
   }
   if (op.variable) {

@@ -1023,7 +1023,9 @@ export function getSketchCenterlineAxisX(f) {
 }
 
 export function getSketchBoundsX(f) {
-  const shapes = extractSketchShapes(f);
+  let shapes = extractSketchShapes(f);
+  // An open profile can still turn into a thin body.
+  if (!shapes.length) shapes = extractThinFeatureShapes(f);
   let minX = Infinity,
     maxX = -Infinity;
   for (const s of shapes) {

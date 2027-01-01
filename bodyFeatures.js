@@ -1,7 +1,7 @@
 import * as T from "three";
 import { ADDITION, SUBTRACTION } from "three-bvh-csg";
 import { profileFrame } from "./extrusion";
-import { applyTools, shellSolid } from "./solidOps";
+import { applyTools, boundsOf, shellSolid } from "./solidOps";
 import { pathPoints } from "./solidFeatures";
 import { extractSketchShapes } from "./sketcher";
 
@@ -198,9 +198,20 @@ export function transformed(g, m) {
 
 // `seedTool` builds the mesh of an earlier operation against a given body.
 export function applyBodyFeature(g, f, earlier, seedTool) {
-  if (f.type === "ShellFeature") return shellSolid(g, f);
   const frame = pose(f),
     back = frame.clone().invert();
+  if (f.type === "ShellFeature") {
+    // Picked normals turn with the body.
+    const turn = (ref) => ({
+      ...ref,
+      normal: vec(ref.normal).transformDirection(frame).toArray(),
+    });
+    return shellSolid(g, {
+      ...f,
+      faces: f.faces?.map(turn),
+      walls: f.walls?.map((w) => ({ ...w, ref: turn(w.ref) })),
+    });
+  }
   const seeds = earlier.filter(
     (op) => f.seeds.includes(op.item.fid) && !op.suppressed,
   );
@@ -209,6 +220,18 @@ export function applyBodyFeature(g, f, earlier, seedTool) {
       f.seeds.every((id) => earlier.some((op) => op.item.fid === id)),
     "A patterned feature was deleted. Edit the pattern and pick its features again.",
   );
+  if (["Fill Pattern", "Sketch Driven Pattern"].includes(f.command) && !f.from) {
+    // Instances are placed by the center of the seed, seen on the sketch.
+    const box = boundsOf(seedTool(g, seeds[0]));
+    const sketch = profileFrame(f.path);
+    const from = box
+      .getCenter(new V())
+      .applyMatrix4(back)
+      .applyMatrix4(sketch.clone().invert())
+      .setZ(0)
+      .applyMatrix4(sketch);
+    f = { ...f, from: from.toArray() };
+  }
   const matrices = patternInstances(f)
     .filter((i) => !i.skipped)
     .map((i) => frame.clone().multiply(i.matrix).multiply(back));

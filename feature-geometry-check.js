@@ -24,7 +24,8 @@ const check = (name, fn) => {
 try {
   const { geometry, massProperties, evaluate } = await load("model.js");
   const { blendTargets } = await load("edgeBlends.js");
-  const { meshTriangles } = await load("faces.js");
+  const { meshTriangles, facePatch } = await load("faces.js");
+  const { holeOps } = await load("holeWizard.js");
   const { faceRef } = await load("solidOps.js");
   const { rotate, translate } = await load("modifiers.js");
   const { segment, construct } = await load("sketchCurves.js");
@@ -676,8 +677,65 @@ try {
     const arc = 2 * Math.PI * (10 - 3 * 0.223) * quarter(3);
     near(volume(pill) - mass(g).volumeMm3, straight + arc, 1.5);
   });
+  check("fillet a tangent chain that ends at sharp corners", () => {
+    const k = 10 * Math.SQRT1_2;
+    const door = sketch(
+      [
+        { kind: "line", x1: -40, y1: -25, x2: 40, y2: -25 },
+        { kind: "line", x1: 40, y1: -25, x2: 40, y2: 15 },
+        { kind: "arc", x1: 40, y1: 15, x2: 30, y2: 25, x3: 30 + k, y3: 15 + k },
+        { kind: "line", x1: 30, y1: 25, x2: -30, y2: 25 },
+        { kind: "arc", x1: -30, y1: 25, x2: -40, y2: 15, x3: -30 - k, y3: 15 + k },
+        { kind: "line", x1: -40, y1: 15, x2: -40, y2: -25 },
+      ],
+      { extruded: true, depth: 30 },
+    );
+    const edges = edgesOf(door, (e) => e.a.z > 29 && e.b.z > 29 && Math.max(e.a.y, e.b.y) > -24);
+    assert.equal(edges.length, 5);
+    const g = geometry(blend(door, { edges, size: 3 }));
+    assert.equal(open(g), 0);
+    near(
+      volume(door) - mass(g).volumeMm3,
+      (140 + Math.PI * (10 - 3 * 0.223)) * quarter(3),
+      1.5,
+    );
+  });
 
   // --- Hole tools ---
+  check("faces stay whole after counterbores and patterns", () => {
+    const ops = holeOps(
+      { holeType: 1, isoSize: 7, fit: 1, sinkAngle: 90, end: 0, cboreDia: 16, cboreDepth: 6 },
+      30.02,
+      (o, y) => ({ ...o, x: -20, y: 15 + y, z: -13.3, fid: 1 }),
+    );
+    const g = evaluate(
+      block(80, 30, 60, {
+        ops: [
+          ...ops,
+          {
+            item: {
+              type: "PatternFeature",
+              command: "Linear Pattern",
+              dir1: [1, 0, 0],
+              spacing: 20,
+              count: 3,
+              rows: 1,
+              seeds: [1],
+            },
+          },
+        ],
+      }),
+    ).geometry;
+    assert.equal(open(g), 0);
+    const mesh = new T.Mesh(g);
+    const tops = new Set();
+    meshTriangles(g).forEach((t, faceIndex) => {
+      if (t.normal.y > 0.999 && t.verts.every((p) => p.y > 14.999))
+        tops.add(facePatch({ object: mesh, faceIndex }));
+    });
+    assert.equal(tops.size, 1);
+    near([...tops][0].area, 4800 - 3 * disc(5.5, 72), 0.1);
+  });
   check("drill point", () =>
     near(
       volume({ type: "Cylinder", radius: 5, height: 20, tip: 118 }),

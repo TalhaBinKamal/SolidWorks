@@ -8,10 +8,10 @@ import { memberGeometry, boxFrame } from "./members";
 import { meshOf, surfaceGeometry } from "./surfaces";
 import { moldGeometry } from "./molds";
 import { applyBodyFeature, isBodyFeature } from "./bodyFeatures";
-import { csg, moveFaces, planeCut, untilBody } from "./solidOps";
+import { csg, moveFaces, planeCut, untilBody, withMesh } from "./solidOps";
 import { resolveMeshSync } from "./diskStore.js";
 import * as T from "three";
-import { Brush, Evaluator, SUBTRACTION, ADDITION } from "three-bvh-csg";
+import { Brush, Evaluator, SUBTRACTION, ADDITION, INTERSECTION } from "three-bvh-csg";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
   ensureSketchEntities,
@@ -912,7 +912,7 @@ function cutterFor(g, op) {
   }
   return part;
 }
-const toolMesh = (g, op) => geometry(cutterFor(g, op), g, op.cut);
+export const toolMesh = (g, op) => geometry(g ? cutterFor(g, op) : op.item, g, op.cut);
 
 // While a part rebuilds, a failing feature is skipped and reported, so the
 // rest of the part stays available. Previews and tests see the error itself.
@@ -952,6 +952,9 @@ function attempt(name, key, run, fallback) {
 
 // `around` is the body this tool will join or cut.
 export function geometry(f, around, cut) {
+  return withMesh(f, () => solid(f, around, cut));
+}
+function solid(f, around, cut) {
   const next = f.endCondition === "Up to Next",
     until = next || f.endCondition === "Up to Body";
   let stop;
@@ -1045,7 +1048,7 @@ export function geometry(f, around, cut) {
           () =>
             isBodyFeature(op.item)
               ? applyBodyFeature(g, op.item, f.ops.slice(0, index), toolMesh)
-              : csg(g, toolMesh(g, op), op.cut ? SUBTRACTION : ADDITION),
+              : csg(g, toolMesh(g, op), op.cut ? SUBTRACTION : op.common ? INTERSECTION : ADDITION),
           g,
         );
       blend(index + 1);

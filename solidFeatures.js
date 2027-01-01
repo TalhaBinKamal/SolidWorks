@@ -10,7 +10,7 @@ import {
   wirePoints,
 } from "./sketcher";
 import { profileFrame } from "./extrusion";
-import { loftSolid, shapeRings, sweepSolid } from "./pathSolids";
+import { loftSolid, sweepSolid } from "./pathSolids";
 import {
   applyTools,
   boundsOf,
@@ -450,8 +450,29 @@ function rib(f, body) {
 
 // Slice triangles at fixed stations before mapping the flat sketch around a
 // cylinder. Curved caps and straight edges then share the same subdivisions.
+// The wall of a cylinder body or of an extruded circle, axis along local Y.
+export function cylinderOf(f) {
+  if (f.flip != null || f.fillet || f.chamfer || f.edgeBlends?.length) return null;
+  if (f.type === "Cylinder")
+    return f.radiusTop ? null : { radius: f.radius, height: f.height, frame: profileFrame(f) };
+  const list = (f.entities || []).filter((e) => !e.construction);
+  if (f.type !== "Sketch" || f.revolve || f.thin || f.draft || list.length !== 1 || list[0].kind !== "circle")
+    return null;
+  const total = f.depth + (f.depth2 || 0);
+  if (!(total > 0) || f.endPlane || f.until) return null;
+  const low = f.endCondition === "Mid Plane" ? -total / 2 : f.reverse ? -f.depth : -(f.depth2 || 0);
+  const e = list[0];
+  return {
+    radius: e.r,
+    height: total,
+    frame: profileFrame(f)
+      .multiply(new T.Matrix4().makeTranslation(e.cx, e.cy, low + total / 2 + (f.faceOffset || 0)))
+      .multiply(new T.Matrix4().makeRotationX(Math.PI / 2)),
+  };
+}
 function wrapped(f, build) {
-  const cyl = f.source;
+  const cyl = cylinderOf(f.source);
+  requireShape(cyl, "The wrapped body is no longer a plain cylinder.");
   const shapes = extractSketchShapes(f.profile);
   requireShape(shapes.length, "Choose a closed sketch.");
   const g = new T.ExtrudeGeometry(shapes, {
@@ -511,8 +532,8 @@ function wrapped(f, build) {
     }
     emit(poly);
   }
-  const tool = meshOf(points).applyMatrix4(profileFrame(cyl));
-  return boolean(build(cyl), tool, f.cut ? SUBTRACTION : ADDITION);
+  const tool = meshOf(points).applyMatrix4(cyl.frame);
+  return boolean(build(f.source), tool, f.cut ? SUBTRACTION : ADDITION);
 }
 
 function splitPlane(f, g) {
@@ -638,19 +659,11 @@ export function formPanel(command, { items, item, edit, face }) {
   if (command === "Wrap") {
     const cylinders = edit
       ? [base.source]
-      : solids.filter(
-          (f) =>
-            f.type === "Cylinder" &&
-            f.flip == null &&
-            !f.fillet &&
-            !f.edgeBlends?.length &&
-            !f.chamfer &&
-            !f.radiusTop,
-        );
+      : solids.filter(cylinderOf);
     const sections = edit ? [base.profile] : profiles;
     requireShape(
       cylinders.length && sections.length,
-      "Create a straight cylinder and a separate closed sketch first.",
+      "Create a cylinder or an extruded circle, and a separate closed sketch first.",
     );
     add("Wrap parameters", {
       profileIndex: select("Sketch", labels(sections), pos(sections)),
@@ -688,90 +701,152 @@ export function formPanel(command, { items, item, edit, face }) {
     const source = edit ? base.source : item;
     requireShape(edit || solids.includes(source), "Select a solid body first.");
     const other = edit ? [base.other] : solids.filter((s) => s !== source);
-    let info, pickFace, pickReference;
+    const faceOf = (ref) => ({
+      tri: ref.hit.faceIndex,
+      normal: ref.patch.normal.toArray(),
+    });
+    const sameFace = (a, b) => a.tri === b.tri;
+    let info, pickReference, visible, finish = () => ({});
     if (command === "Draft") {
+      let neutral = base.neutral || null;
+      const faces = (base.faces || []).slice(),
+        patches = new Map();
+      axes.options = ["X", "Y", "Z", "Picked face"];
+      if (neutral) axes.value = 3;
       add("Neutral plane", {
+        picking: select("Pick", ["Neutral plane", "Faces to draft"], neutral ? 1 : 0),
         axis: axes,
         reverse: flag("reverse", "Neutral at high end"),
         angle: num("angle", "Draft (°)", 3, -80, 80),
+        outward: flag("outward", "Draft outward"),
       });
-      if (!edit) {
-        pickFace = (support) => {
-          const n = support.matrix.slice(8, 11);
-          const axis = n.findIndex((x) => Math.abs(x) > 0.99999);
-          requireShape(axis >= 0, "Pick a face normal to X, Y or Z.");
-          return { axis, reverse: n[axis] > 0 };
-        };
-        if (
-          face?.support &&
-          face.support.matrix.slice(8, 11).some((x) => Math.abs(x) > 0.99999)
-        ) {
-          const initial = pickFace(face.support);
-          axes.value = initial.axis;
-          groups[0].fields.reverse.value = initial.reverse;
-        }
+      add("Faces to Draft", {
+        allWalls: flag("allWalls", "All walls along the pull direction", !faces.length),
+      });
+      groups.at(-1).list = {
+        label: "Faces to draft",
+        entries: () => faces.map((_, i) => ({ label: "Face " + (i + 1) })),
+        click: (i) => faces.splice(i, 1),
+      };
+      if (!edit && face?.support && face.patch) {
+        neutral = { tri: face.faceIndex, normal: face.patch.normal.toArray() };
+        axes.value = 3;
+        groups[0].fields.picking.value = 1;
       }
-      info = edit
-        ? "Tapers the entire body from one end of its bounding box."
-        : "Pick a principal face to set the neutral end. Negative angles widen the body.";
+      visible = (v) => ({ reverse: v.axis < 3 });
+      pickReference = (ref, v) => {
+        requireShape(ref.item === item && ref.patch, "Pick a face of the active solid.");
+        const picked = faceOf(ref);
+        if (!v.picking) {
+          requireShape(!ref.patch.curved, "Pick a flat face for the neutral plane.");
+          neutral = picked;
+          return { axis: 3, picking: 1 };
+        }
+        const i = faces.findIndex((x) => patches.get(x) === ref.patch || sameFace(x, picked));
+        if (i >= 0) faces.splice(i, 1);
+        else {
+          faces.push(picked);
+          patches.set(picked, ref.patch);
+        }
+        return { allWalls: !faces.length };
+      };
+      info = "Pick the neutral plane, then the faces to taper. Faces keep their size where they meet the neutral plane.";
+      finish = (v) => {
+        requireShape(v.axis < 3 || neutral, "Pick a flat face for the neutral plane.");
+        requireShape(v.allWalls || faces.length, "Pick the faces to draft.");
+        return {
+          neutral: v.axis === 3 ? neutral : undefined,
+          axis: v.axis === 3 ? 1 : v.axis,
+          faces: v.allWalls ? undefined : faces.slice(),
+        };
+      };
     } else if (command === "Split") {
+      let plane = base.planeRef || base.trimPlane || null,
+        pick = null;
+      axes.options = ["X", "Y", "Z", "Picked plane"];
+      if (plane) axes.value = 3;
       add("Trim plane", {
         axis: axes,
-        offset: dim("offset", "From center", 0, -100000),
+        offset: dim("offset", plane ? "From plane" : "From center", 0, -100000),
+        ...(edit ? {} : { keep: select("Keep", ["Both bodies", "Back side", "Front side"]) }),
       });
-      info =
-        "Cut at a plane parallel to a principal plane. Both sides become independent bodies.";
+      pickReference = (ref) => {
+        requireShape(ref.support, "Pick a flat face or a reference plane.");
+        plane = { matrix: ref.support.matrix };
+        pick = { where: plane, item: ref.item, planeName: ref.support.planeName, kind: "plane" };
+        return { axis: 3 };
+      };
+      info = "Cut with a principal plane through the center, or pick a face or reference plane. Each side becomes its own body.";
+      finish = (v) => {
+        requireShape(v.axis < 3 || plane, "Pick a flat face or a reference plane.");
+        return v.axis < 3
+          ? { trimPlane: undefined, planeRef: undefined }
+          : { trimPlane: { matrix: plane.matrix }, planeRef: pick ? undefined : base.planeRef, axis: 0, pick };
+      };
     } else if (command === "Intersect") {
       requireShape(other.length, "Create two overlapping solid bodies first.");
-      add("Common region", { second: select("Second body", labels(other)) });
-      info = "Pick the second solid to keep the shared volume.";
+      const kept = base.regions || [0];
+      add("Selections", { second: select("Second body", labels(other)) });
+      add("Regions to keep", {
+        common: flag("common", "Common volume", kept.includes(0)),
+        firstOnly: flag("firstOnly", "Only " + source.name, kept.includes(1)),
+        secondOnly: flag("secondOnly", "Only the second body", kept.includes(2)),
+      });
+      info = "Pick the second solid, then tick the regions that remain.";
       if (!edit)
         pickReference = ({ item }) => {
           requireShape(other.includes(item), "Pick a second solid body.");
           return { second: other.indexOf(item) };
         };
+      finish = (v) => {
+        const regions = [v.common ?? true, v.firstOnly, v.secondOnly].flatMap((on, i) => (on ? [i] : []));
+        requireShape(regions.length, "Tick at least one region to keep.");
+        return { regions };
+      };
     } else {
-      if (!edit)
-        pickFace = (support) => {
-          face = { support };
-          return {};
-        };
+      let picked = base.faceRef || null;
+      if (!edit && face?.patch && face.support) picked = { tri: face.faceIndex, normal: face.patch.normal.toArray() };
+      pickReference = (ref) => {
+        requireShape(ref.item === item && ref.support, "Pick a flat face of the active solid.");
+        picked = faceOf(ref);
+        return {};
+      };
       add("Dome parameters", {
         height: dim("height", "Height", 10),
         reverse: flag("reverse", "Reverse (recess)"),
+        elliptical: flag("elliptical", "Elliptical dome", edit ? base.elliptical !== false : false),
       });
-      info = "Select a convex planar face for a cap or recess.";
+      info = "Select a planar face for a cap or recess. An elliptical dome leaves the face at a right angle.";
+      finish = () => {
+        const old = base.face || face?.support;
+        requireShape(picked || old?.loops?.length, "Select a flat face for the dome.");
+        return picked ? { faceRef: picked, face: undefined } : { face: old };
+      };
     }
     return {
       groups,
       info,
-      pickFace,
+      visible,
       pickReference,
       plan(v) {
         const second = command === "Intersect" ? other[v.second] : undefined;
-        const f = make(v, { source, other: second });
-        if (command === "Dome") {
-          f.face = base.face || face?.support;
-          requireShape(
-            f.face?.loops?.length,
-            "Select a flat convex face for the dome.",
-          );
-          f.cut = v.reverse;
-        }
+        const { pick, ...rest } = finish(v);
+        const { picking, allWalls, keep, common, firstOnly, secondOnly, ...fields } = v;
+        const f = make(fields, { source, other: second, ...rest });
+        if (command === "Dome") f.cut = v.reverse;
+        const made =
+          command === "Split" && !edit
+            ? [false, true].filter((upper) => !keep || upper === (keep === 2)).map((upper) => ({ ...f, upper }))
+            : [f];
         return {
-          items:
-            command === "Split" && !edit
-              ? [
-                  { ...f, upper: false },
-                  { ...f, upper: true },
-                ]
-              : [f],
+          items: made,
+          links: pick ? made.map((target) => ({ target, key: "planeRef", pick })) : [],
           hide: edit ? [] : [source, second].filter(Boolean),
         };
       },
     };
   }
-  let info, resolve, pickProfile;
+  let info, resolve, pickProfile, ribFields, onSelect, hideExtra = () => [];
   if (command === "Rib") {
     const path = edit ? base.path : paths.includes(item) ? item : null;
     const choices = edit ? [] : paths;
@@ -791,24 +866,47 @@ export function formPanel(command, { items, item, edit, face }) {
         return { ribPath: choices.indexOf(picked) + 1 };
       };
     }
+    const lined = path || choices.length;
     add("Rib dimensions", {
-      ...(path || choices.length
-        ? { reverse: flag("reverse", "Reverse direction") }
+      ...(lined
+        ? {
+            extent: select("Extent", ["Up to the body", "Fixed height"], base.upToBody || (!edit && solids.length) ? 0 : 1),
+            direction: select("Extrusion direction", ["Parallel to sketch", "Normal to sketch"], base.direction ?? 0),
+            side: select("Thickness side", ["Both sides", "First side", "Second side"], base.side ?? 0),
+            reverse: flag("reverse", "Flip material side"),
+          }
         : {}),
       ...(!path || choices.length ? { width: dim("width", "Base", 40) } : {}),
       height: dim("height", "Height", 30),
       thickness: dim("thickness", "Thickness", 4),
     });
     info = path
-      ? "Build a centered web along the selected sketch line."
+      ? "Draw an open profile between walls. The rib grows until it meets the body."
       : "Triangular gusset in the front plane. For a straight web, preselect a single sketched line.";
-    resolve = (v) => ({ path: choices.length ? choices[v.ribPath - 1] : path });
+    ribFields = (v) => {
+      const drawn = choices.length ? v.ribPath > 0 : !!path;
+      const grow = drawn && v.extent === 0 && (edit ? !!base.source : v.merge !== false);
+      return { extent: drawn, direction: grow, side: grow, height: !grow };
+    };
+    resolve = (v) => {
+      const drawn = choices.length ? choices[v.ribPath - 1] : path;
+      const hasBody = edit ? !!base.source : v.merge;
+      requireShape(!drawn || v.extent !== 0 || hasBody || v.height, "Merge the rib with a body.");
+      return { path: drawn, upToBody: !!drawn && v.extent === 0 && !!hasBody, extent: undefined };
+    };
   } else if (command.startsWith("Swept")) {
-    const pathList = edit ? (base.path ? [base.path] : []) : paths;
+    // A closed sketch can also be the path, for example a seal around a lid.
+    const closedPaths = profiles.filter((sk) => sk.entities.some((e) => !e.construction));
+    const pathList = edit ? (base.path ? [base.path] : []) : [...paths, ...closedPaths];
     const profileList = edit ? (base.profile ? [base.profile] : []) : profiles;
+    const guideList = edit ? (base.guide ? [base.guide] : []) : paths;
+    let wantsPath = false;
     pickProfile = (picked) => {
-      if (profileList.includes(picked))
+      if (profileList.includes(picked) && !wantsPath) {
+        wantsPath = !paths.length;
         return { profileIndex: profileList.indexOf(picked) + 1 };
+      }
+      wantsPath = false;
       requireShape(
         pathList.includes(picked),
         "Pick an open path or a closed profile sketch.",
@@ -829,7 +927,7 @@ export function formPanel(command, { items, item, edit, face }) {
     });
     add("Path", {
       ...(pathList.length
-        ? { pathIndex: select("Open sketch", labels(pathList), pos(pathList)) }
+        ? { pathIndex: select("Path sketch", labels(pathList), pos(pathList)) }
         : {
             helix: flag("helix", "Helical path"),
             span: dim("span", "Spline span", 75),
@@ -840,8 +938,20 @@ export function formPanel(command, { items, item, edit, face }) {
             clockwise: flag("clockwise", "Clockwise"),
           }),
     });
+    add("Options", {
+      orient: select("Orientation", ["Follow path", "Keep normal constant"], base.orient ?? 0),
+      twist: num("twist", "Twist along path (°)", 0, -36000, 36000),
+      ...(guideList.length > (edit ? 0 : 1)
+        ? { guideIndex: select("Guide curve", ["None", ...labels(guideList)], edit && base.guide ? 1 : 0) }
+        : {}),
+      centered: flag("centered", "Center profile on path"),
+    });
+    add("Thin Feature", {
+      thin: flag("thin", "Thin Feature"),
+      thinWall: dim("thinWall", "Thickness", 1),
+    });
     info =
-      "Centers the profile normal to the path. Draw a connected open sketch to sweep along it. Check bends for self-intersections.";
+      "Pick a profile, then an open or closed path. The profile keeps its place relative to the path where the path starts at its plane.";
     resolve = (v) => {
       const path = pathList[v.pathIndex],
         profile = profileList[v.profileIndex - 1];
@@ -850,18 +960,34 @@ export function formPanel(command, { items, item, edit, face }) {
           v.coil > v.radius && (v.turns <= 1 || v.pitch > 2 * v.radius),
           "Increase coil radius or pitch to clear the wire.",
         );
-      return { path, profile };
+      const guide = guideList[v.guideIndex - 1];
+      requireShape(!path || path !== profile, "Choose different sketches for the profile and the path.");
+      requireShape(!guide || guide !== path, "Choose different sketches for the path and the guide curve.");
+      // Sweeps saved before these options keep their original shape.
+      const legacy = edit && base.orient == null && !v.orient && !v.twist && !v.thin && !v.centered;
+      return {
+        path, profile, guide, orient: legacy ? undefined : v.orient, thinType: 0, thinReverse: true,
+        thin: v.thin || undefined, guideIndex: undefined,
+      };
     };
   } else {
-    const list = edit ? base.sections || [] : profiles;
-    const start = pos(list);
+    const tips = sketches.filter((sk) => {
+      const list = sk.entities.filter((e) => !e.construction);
+      return list.length === 1 && list[0].kind === "point";
+    });
+    const list = edit ? [...(base.sections || []), ...profiles, ...tips] : [...profiles, ...tips];
+    const start = edit ? 0 : pos(list);
+    const more = edit ? (base.sections || []).slice(2) : [];
+    const guideList = [...(base.guides || []), ...paths.filter((p) => !base.guides?.some((g) => g.cadId === p.cadId))];
+    const guides = (base.guides || []).slice();
+    const several = edit ? (base.sections || []).length > 1 : list.length > 1;
     const fields = list.length
       ? {
-          first: select("First sketch", labels(list), start),
-          ...(list.length > 1
+          first: select("First profile", labels(list), start),
+          ...(several
             ? {
                 second: select(
-                  "Second sketch",
+                  "Second profile",
                   labels(list),
                   start === 0 ? 1 : 0,
                 ),
@@ -882,46 +1008,93 @@ export function formPanel(command, { items, item, edit, face }) {
           ),
           topSize: dim("topSize", "End size", 34),
         };
-    if (list.length > 1 && !edit) {
+    if (several) {
       fields.pickSection = select(
         "Pick profile",
-        ["First", "Second"],
+        ["First", "Second", "Next", "Guide curve"],
         list.includes(item) ? 1 : 0,
       );
+      if (list.length > 2) fields.addSection = select("Add profile", ["Choose…", ...labels(list)]);
       pickProfile = (picked, v) => {
-        requireShape(list.includes(picked), "Pick a closed profile sketch.");
+        if (guideList.includes(picked)) {
+          const i = guides.indexOf(picked);
+          if (i >= 0) guides.splice(i, 1);
+          else guides.push(picked);
+          return {};
+        }
+        requireShape(list.includes(picked), "Pick a closed profile sketch, a point or a guide curve.");
+        if (v.pickSection >= 2) {
+          if (!more.includes(picked) && picked !== list[v.first] && picked !== list[v.second]) more.push(picked);
+          return { pickSection: 2 };
+        }
         return {
           [v.pickSection ? "second" : "first"]: list.indexOf(picked),
-          pickSection: v.pickSection ? 0 : 1,
+          pickSection: v.pickSection ? 2 : 1,
         };
       };
     }
-    if (list.length < 2) fields.height = dim("height", "Separation", 55);
+    if (!several) fields.height = dim("height", "Separation", 55);
     add("Profiles", fields);
-    add("Start and end constraints", {
-      smooth: flag(
-        "smooth",
-        "Normal to profiles",
-        command.startsWith("Boundary"),
-      ),
+    onSelect = {
+      addSection(i) {
+        const sk = list[i - 1];
+        if (sk && !more.includes(sk)) more.push(sk);
+        return { addSection: 0 };
+      },
+      addGuide(i) {
+        const sk = guideList[i - 1];
+        if (sk && !guides.includes(sk)) guides.push(sk);
+        return { addGuide: 0 };
+      },
+    };
+    groups.at(-1).list = {
+      label: "Click to remove this profile",
+      entries: () => more.map((sk, i) => ({ label: i + 3 + " · " + sk.name })),
+      click: (i) => more.splice(i, 1),
+    };
+    const between = command.startsWith("Boundary") ? 1 : 0;
+    const startsNormal = edit ? !!(base.smooth || base.startNormal) : !!between,
+      endsNormal = edit ? !!(base.smooth || base.endNormal) : !!between;
+    add("Start/End Constraints", {
+      startNormal: select("Start constraint", ["None", "Normal to profile"], startsNormal ? 1 : 0),
+      startLength: num("startLength", "Start tangent length", 1, 0.05, 10),
+      endNormal: select("End constraint", ["None", "Normal to profile"], endsNormal ? 1 : 0),
+      endLength: num("endLength", "End tangent length", 1, 0.05, 10),
       twist: num("twist", "Twist (°)", 0, -180, 180),
     });
+    if (several && guideList.length) {
+      add("Guide Curves", { addGuide: select("Add guide", ["Choose…", ...labels(guideList)]) });
+      groups.at(-1).list = {
+        label: "Click to remove this guide",
+        entries: () => guides.map((sk) => ({ label: sk.name })),
+        click: (i) => guides.splice(i, 1),
+      };
+    }
+    if (several) add("Options", { closedLoft: flag("closedLoft", "Close loft") });
     info =
-      list.length >= 2
-        ? "Choose two single closed profiles on parallel planes."
+      several
+        ? "Pick the profiles in order. They can be tilted, and the first or last can be a single point."
         : list.length
           ? "The second section is a scaled copy on an offset plane."
-          : "Draw two closed sketches on parallel planes for custom profiles.";
+          : "Draw closed sketches on separate planes for custom profiles.";
+    hideExtra = () => [...more, ...guides];
     resolve = (v) => {
-      if (list.length > 1)
-        requireShape(
-          v.first !== v.second,
-          "Choose two different sketch profiles.",
-        );
+      const sections = several ? [list[v.first], list[v.second], ...more] : [list[v.first]].filter(Boolean);
+      requireShape(
+        new Set(sections).size === sections.length,
+        "Choose different sketch profiles.",
+      );
+      requireShape(!v.closedLoft || sections.length > 2, "A closed loft needs at least three profiles.");
       return {
         bottomKind: ["Square", "Circle"][v.bottom],
         topKind: ["Circle", "Square"][v.top],
-        sections: [list[v.first], list[v.second]].filter(Boolean),
+        sections,
+        guides: guides.slice(),
+        smooth: undefined,
+        startNormal: !!v.startNormal,
+        endNormal: !!v.endNormal,
+        addSection: undefined,
+        addGuide: undefined,
       };
     };
   }
@@ -934,15 +1107,23 @@ export function formPanel(command, { items, item, edit, face }) {
               merge: flag(
                 "merge",
                 "Merge result",
-                command === "Rib" && !!item?.support,
+                (command === "Rib" && (!!item?.support || paths.length > 0)) ||
+                  solids.some((s) => s.cadId && s.cadId === (item?.support?.body ?? null)),
               ),
             }
           : {}),
-        target: select("Target body", targets, pos(solids)),
+        target: select("Target body", targets, Math.max(0, solids.indexOf(item),
+          solids.findIndex((s) => s.cadId && s.cadId === item?.support?.body))),
       });
   }
   return {
     groups,
+    onSelect,
+    visible: (v) => ({
+      ...(ribFields ? ribFields(v) : {}),
+      ...(v.thin != null ? { thinWall: v.thin } : {}),
+      ...(v.startNormal != null ? { startLength: !!v.startNormal, endLength: !!v.endNormal } : {}),
+    }),
     info:
       !edit && items.length
         ? info + " Pick a sketch or target in the view or flyout tree."
@@ -966,12 +1147,14 @@ export function formPanel(command, { items, item, edit, face }) {
       return {
         items: [make(v, { ...parts, source, cut })],
         hide: edit
-          ? []
+          ? hideExtra().filter((sk) => items.includes(sk))
           : [
               source,
               parts.profile,
               parts.path,
+              parts.guide,
               ...(parts.sections || []),
+              ...hideExtra(),
             ].filter(Boolean),
       };
     },
@@ -983,9 +1166,11 @@ export function formPanel(command, { items, item, edit, face }) {
 export function revolveGeometry(shapes, f) {
   const axis =
     f.axisKind === 2
-      ? f.entities.filter((e) => e.kind === "centerline")[f.axisIndex || 0]
+      ? f.axisId
+        ? f.entities.find((e) => e.id === f.axisId)
+        : f.entities.filter((e) => e.kind === "centerline")[f.axisIndex || 0]
       : null;
-  requireShape(f.axisKind !== 2 || axis, "The axis centerline is missing.");
+  requireShape(f.axisKind !== 2 || axis, "The axis of revolution was deleted. Edit the feature and choose another.");
   const o = axis
     ? new P(axis.x1, axis.y1)
     : f.axisKind === 1

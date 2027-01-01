@@ -5,7 +5,7 @@ import {
   SUBTRACTION,
   INTERSECTION,
 } from "three-bvh-csg";
-import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { mergeGeometries, toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
 import { facePatch, meshTriangles } from "./faces";
 import { shells, TopologyError } from "./solidTopology.js";
 import { meshOf } from "./surfaces";
@@ -44,10 +44,264 @@ function indexed(g) {
   return { vertices, triangles };
 }
 
+// Fillets saved by older versions name their edges by triangle number. Bodies
+// that hold them keep the meshes those numbers came from.
+let raw = false;
+export function withMesh(f, build) {
+  const was = raw;
+  raw = !!(f.edgeBlends?.length && !f.mesh);
+  try {
+    return build();
+  } finally {
+    raw = was;
+  }
+}
+
+// Booleans cut flat faces into slivers that do not meet edge to edge, which
+// breaks picking and draws false edges. Triangulate each face again from its
+// outline. The input comes back when the result would not be a closed solid.
+function tidy(g) {
+  if (meshTriangles(g).length > 60000) return g;
+  for (const tolerance of [0, 1e-5, 2.5e-5, 1e-4, 5e-4]) {
+    const solids = tolerance ? healed(g, tolerance) : planarFaces(g);
+    const clean = solids && triangulated(solids);
+    if (clean && unmatched(clean) < unmatched(g)) return clean;
+    // Healing moves corners slightly. A mesh that closes does not need it.
+    if (solids && !tolerance) return g;
+  }
+  return g;
+}
+// Faces of a mesh after its nearly coincident corners are joined.
+function healed(g, tolerance) {
+  const points = [],
+    cells = new Map();
+  const cell = (x) => Math.floor(x / tolerance);
+  const id = (p) => {
+    const at = p.toArray().map(cell);
+    for (let i = -1; i < 2; i++)
+      for (let j = -1; j < 2; j++)
+        for (let k = -1; k < 2; k++)
+          for (const q of cells.get([at[0] + i, at[1] + j, at[2] + k].join()) || [])
+            if (p.distanceTo(points[q]) < tolerance) return q;
+    const key = at.join();
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push(points.length);
+    return points.push(p) - 1;
+  };
+  const ids = new Map();
+  const of = (p) => {
+    if (!ids.has(p)) ids.set(p, id(p));
+    return ids.get(p);
+  };
+  // Leave out slivers. Their corners lie on the edges of their neighbors,
+  // which are split there instead.
+  const faces = [];
+  for (const t of meshTriangles(g)) {
+    const ring = t.verts.map(of);
+    if (new Set(ring).size < 3) continue;
+    const [a, b, c] = ring.map((i) => points[i]);
+    const normal = b.clone().sub(a).cross(c.clone().sub(a));
+    const area2 = normal.length();
+    const longest = Math.max(a.distanceTo(b), b.distanceTo(c), c.distanceTo(a));
+    if (area2 / longest > tolerance)
+      faces.push({ ring, area2, normal: normal.divideScalar(area2) });
+  }
+  const key = (a, b) => a + ":" + b;
+  const open = new Map();
+  const toggle = (a, b) => {
+    const back = key(b, a),
+      n = open.get(back);
+    if (n) n > 1 ? open.set(back, n - 1) : open.delete(back);
+    else open.set(key(a, b), (open.get(key(a, b)) || 0) + 1);
+  };
+  const sides = (ring) => ring.map((a, i) => [a, ring[(i + 1) % ring.length]]);
+  for (const f of faces) for (const [a, b] of sides(f.ring)) toggle(a, b);
+  const loose = new Set([...open.keys()].flatMap((k) => k.split(":").map(Number)));
+  const d = new V(),
+    axis = new V();
+  for (const f of faces)
+    f.ring = sides(f.ring).flatMap(([a, b]) => {
+      if (!open.has(key(a, b)) && !open.has(key(b, a))) return [a];
+      const split = [];
+      axis.subVectors(points[b], points[a]);
+      const length = axis.length();
+      axis.divideScalar(length);
+      for (const i of loose) {
+        if (f.ring.includes(i)) continue;
+        d.subVectors(points[i], points[a]);
+        const at = d.dot(axis);
+        if (at > 0 && at < length && d.addScaledVector(axis, -at).length() < tolerance)
+          split.push({ i, at });
+      }
+      return [a, ...split.sort((p, q) => p.at - q.at).map((p) => p.i)];
+    });
+  open.clear();
+  const owners = new Map();
+  for (const f of faces)
+    for (const [a, b] of sides(f.ring)) {
+      toggle(a, b);
+      for (const k of [key(a, b), key(b, a)]) {
+        if (!owners.has(k)) owners.set(k, []);
+        owners.get(k).push(f);
+      }
+    }
+  if (open.size) return null;
+  // Join the triangles of each flat face and keep only its outline.
+  const out = [];
+  faces.sort((a, b) => b.area2 - a.area2);
+  for (const seed of faces) {
+    if (seed.used) continue;
+    seed.used = true;
+    const { normal } = seed,
+      offset = normal.dot(points[seed.ring[0]]),
+      patch = [seed];
+    for (const f of patch)
+      for (const [a, b] of sides(f.ring))
+        for (const o of owners.get(key(a, b)))
+          if (
+            !o.used &&
+            normal.dot(o.normal) > 0.5 &&
+            o.ring.every((i) => Math.abs(normal.dot(points[i]) - offset) < tolerance)
+          ) {
+            o.used = true;
+            patch.push(o);
+          }
+    for (const f of patch) for (const [a, b] of sides(f.ring)) toggle(a, b);
+    const edges = [...open.keys()].map((k) => k.split(":").map(Number));
+    const links = new Map(edges);
+    const simple = links.size === edges.length && [...open.values()].every((n) => n === 1);
+    open.clear();
+    if (!simple) {
+      for (const f of patch) out.push({ normal, rings: [f.ring] });
+      continue;
+    }
+    const rings = [];
+    while (links.size) {
+      const ring = [];
+      let a = links.keys().next().value,
+        area = 0;
+      while (links.has(a)) {
+        const b = links.get(a);
+        links.delete(a);
+        ring.push(a);
+        area += normal.dot(d.crossVectors(points[a], points[b]));
+        a = b;
+      }
+      if (area > 0) rings.unshift(ring);
+      else rings.push(ring);
+    }
+    out.push({ normal, rings });
+  }
+  // Coaxial cuts leave corners along straight edges that no face needs.
+  const at = new Map();
+  for (const f of out)
+    for (const ring of f.rings)
+      for (const i of ring) at.set(i, [...(at.get(i) || []), ring]);
+  for (const [i, rings] of at) {
+    if (rings.length !== 2 || rings.some((ring) => ring.length < 4)) continue;
+    const ends = rings.map((ring) => {
+      const k = ring.indexOf(i);
+      return [ring.at(k - 1), ring[(k + 1) % ring.length]];
+    });
+    const [[a, b], [c, e]] = ends;
+    if (a !== e || b !== c) continue;
+    axis.subVectors(points[b], points[a]).normalize();
+    d.subVectors(points[i], points[a]);
+    if (d.addScaledVector(axis, -d.dot(axis)).length() > 2e-5) continue;
+    for (const ring of rings) ring.splice(ring.indexOf(i), 1);
+  }
+  return [{ points, faces: out }];
+}
+function triangulated(solids) {
+  const out = [];
+  let before = 0,
+    after = 0;
+  for (const { points, faces } of solids)
+    for (const { normal, rings } of faces) {
+      const u = (Math.abs(normal.x) < 0.9 ? new V(1, 0, 0) : new V(0, 1, 0))
+          .cross(normal)
+          .normalize(),
+        v = normal.clone().cross(u);
+      const flat = rings.map((r) =>
+        r.map((i) => new T.Vector2(points[i].dot(u), points[i].dot(v))),
+      );
+      const ids = rings.flat(),
+        xy = flat.flat();
+      const area = flat.reduce((n, r) => n + T.ShapeUtils.area(r), 0);
+      const turn = (t) => {
+        const [a, b, c] = t.map((k) => xy[k]);
+        return (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+      };
+      const tris = T.ShapeUtils.triangulateShape(flat[0], flat.slice(1)).map(
+        (t) => (turn(t) < 0 ? [t[0], t[2], t[1]] : t),
+      );
+      // The triangulation leaves out points on a straight side. Another face
+      // ends there, so split the triangle that spans the point.
+      const used = new Set(tris.flat());
+      for (let k = 0; k < xy.length; k++) {
+        if (used.has(k)) continue;
+        const p = xy[k];
+        for (const t of tris) {
+          const e = [0, 1, 2].find((j) => {
+            const a = xy[t[j]],
+              b = xy[t[(j + 1) % 3]];
+            const dx = b.x - a.x,
+              dy = b.y - a.y,
+              l2 = dx * dx + dy * dy;
+            const s = ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2;
+            return (
+              s > 0 &&
+              s < 1 &&
+              Math.abs((p.x - a.x) * dy - (p.y - a.y) * dx) < 1e-5 * Math.sqrt(l2)
+            );
+          });
+          if (e == null) continue;
+          const [a, b, c] = [t[e], t[(e + 1) % 3], t[(e + 2) % 3]];
+          t.splice(0, 3, a, k, c);
+          tris.push([k, b, c]);
+          break;
+        }
+      }
+      // A triangle without height hides such a point too. Give the point to
+      // the neighbor across the long side and drop the empty triangle.
+      for (let n = 0, i = 0; i < tris.length && n < 4 * xy.length; i++) {
+        const t = tris[i];
+        const length = (j) => xy[t[j]].distanceTo(xy[t[(j + 1) % 3]]);
+        const j = [0, 1, 2].sort((p, q) => length(q) - length(p))[0];
+        if (Math.abs(turn(t)) > 2e-6 * length(j)) continue;
+        const a = t[j],
+          b = t[(j + 1) % 3],
+          p = t[(j + 2) % 3];
+        const other = tris.find((o) => o !== t && o.some((q, m) => q === b && o[(m + 1) % 3] === a));
+        if (!other) continue;
+        const c = other.find((q) => q !== a && q !== b);
+        tris.splice(i, 1);
+        other.splice(0, 3, b, p, c);
+        tris.push([p, a, c]);
+        n++;
+        i = Math.max(-1, i - 2);
+      }
+      let sum = 0;
+      for (const t of tris) {
+        sum += Math.abs(turn(t)) / 2;
+        for (const k of t) out.push(points[ids[k]]);
+      }
+      before += area;
+      after += Math.abs(sum - area);
+    }
+  if (out.length < 12 || after > Math.max(1e-3, before * 1e-5)) return null;
+  return toCreasedNormals(meshOf(out), 0.22);
+}
+
+export function csg(a, b, mode) {
+  const g = combine(a, b, mode);
+  return raw || !g.attributes.position.count || !unmatched(g) ? g : tidy(g);
+}
+
 // The constrained splitter keeps neighbors matched, but it can drop or keep a
 // whole region when a cut runs symmetrically across a triangle. An open result
 // reveals that. The older splitter then decides.
-export function csg(a, b, mode) {
+function combine(a, b, mode) {
   for (const g of [a, b])
     if (!g.attributes.uv)
       g.setAttribute(

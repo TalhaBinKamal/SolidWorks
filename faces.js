@@ -290,3 +290,55 @@ export function faceSnaps(face) {
   }
   return snaps;
 }
+
+// Axis of a cylindrical face, or null for other curved faces.
+export function cylinderAxis(patch) {
+  if (!patch?.curved) return null;
+  const normals = patch.boundary
+    .flatMap((e) => e.faces.filter((t) => t.patch === patch))
+    .map((t) => t.normal);
+  const a = normals[0],
+    b = normals.find((n) => Math.abs(n.dot(a)) < 0.8);
+  if (!b) return null;
+  const axis = a.clone().cross(b).normalize();
+  if (normals.some((n) => Math.abs(n.dot(axis)) > 1e-3)) return null;
+  const u = a.clone(),
+    v = axis.clone().cross(u);
+  const pts = patch.vertices.map((p) => new T.Vector2(p.dot(u), p.dot(v)));
+  const far = (p) =>
+    pts.reduce((q, r) => (r.distanceTo(p) > q.distanceTo(p) ? r : q), pts[0]);
+  const p = pts[0],
+    q = far(p),
+    side = (r) => Math.abs(q.clone().sub(p).cross(r.clone().sub(p)));
+  const r = pts.reduce((m, x) => (side(x) > side(m) ? x : m), pts[0]);
+  const c = circumcenter(p, q, r);
+  const radius = c?.distanceTo(p);
+  if (!c || pts.some((x) => Math.abs(x.distanceTo(c) - radius) > radius * 1e-3))
+    return null;
+  const level = patch.vertices.map((x) => x.dot(axis));
+  const mid = (Math.min(...level) + Math.max(...level)) / 2;
+  return {
+    axis,
+    radius,
+    center: axis
+      .clone()
+      .multiplyScalar(mid)
+      .addScaledVector(u, c.x)
+      .addScaledVector(v, c.y),
+  };
+}
+function circumcenter(a, b, c) {
+  const d = 2 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y));
+  if (Math.abs(d) < 1e-9) return null;
+  const [p, q, r] = [a, b, c].map((v) => v.lengthSq());
+  return new T.Vector2(
+    (p * (b.y - c.y) + q * (c.y - a.y) + r * (a.y - b.y)) / d,
+    (p * (c.x - b.x) + q * (a.x - c.x) + r * (b.x - a.x)) / d,
+  );
+}
+// A frame whose Z axis runs along a direction.
+export function axisFrame(direction, origin) {
+  const z = direction.clone().normalize();
+  const x = (Math.abs(z.y) > 0.99999 ? new V(0, 0, 1) : new V(0, 1, 0)).cross(z).normalize();
+  return new T.Matrix4().makeBasis(x, z.clone().cross(x), z).setPosition(origin);
+}
