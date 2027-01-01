@@ -52,6 +52,25 @@ export function place(f, delta) {
   for (const op of f.ops || []) place(op.item, delta);
 }
 
+// How a body sits in the model, including the reflection of a mirrored one.
+const reflection = (axis) => {
+  const s = [1, 1, 1];
+  if (typeof axis === "number") s[axis] = -1;
+  return new T.Matrix4().makeScale(...s);
+};
+// Repeat what turned `seed` into `copy` on another body of the same component.
+export function copyAlong(seed, copy, other) {
+  const from = reflection(seed.flip).multiply(pose(seed));
+  const to = reflection(copy.flip).multiply(pose(copy));
+  const now = reflection(other.flip).multiply(pose(other));
+  const next = to.multiply(from.invert()).multiply(now);
+  const out = structuredClone(other);
+  if (next.determinant() < 0) next.premultiply(reflection((out.flip = 0)));
+  else delete out.flip;
+  place(out, next.multiply(pose(other).invert()));
+  return out;
+}
+
 export function linkInstance(doc, seed, copy, command) {
   independentCopy(copy);
   const parent = featureId(doc, seed);
@@ -75,6 +94,8 @@ function parameters(body) {
     displayStyle,
     transparent,
     analysis,
+    part,
+    fixed,
     ...shape
   } = body;
   return JSON.stringify(shape);
@@ -121,7 +142,9 @@ export function updateFeatures(doc, before, synced = new Set()) {
           displayStyle,
           transparent,
           analysis,
+          part,
         } = body;
+        delete next.fixed;
         for (const key of Object.keys(body)) delete body[key];
         Object.assign(body, next, {
           cadId,
@@ -133,6 +156,7 @@ export function updateFeatures(doc, before, synced = new Set()) {
           displayStyle,
           transparent,
           analysis,
+          part,
           flip: instance.flip,
         });
         synced.add(body.cadId);

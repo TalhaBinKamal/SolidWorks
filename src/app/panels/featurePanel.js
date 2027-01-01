@@ -1,7 +1,8 @@
 // Opens the PropertyManager of every other feature command.
 import * as T from "three";
 import { profileFrame } from "../../features/extrusion";
-import { featureId, independentCopy, linkInstance } from "../../features/featureLinks";
+import { copyAlong, featureId, independentCopy, linkInstance } from "../../features/featureLinks";
+import { nextPart, siblings } from "../../assembly/assembly";
 import { patternCommand, shellCommand } from "../../features/featurePanels";
 import { numberOperations } from "../../features/featureRefs";
 import { evaluate } from "../../features/model";
@@ -82,6 +83,10 @@ export function workshopContext(command, f, index, edit) {
               f.analysis = result.inspect;
               state.sel = index;
               state.expandedNodes.add("feat-" + state.sel);
+            } else if (result.moved) {
+              const at = result.moved.map((body) => state.doc.items.indexOf(body));
+              at.forEach((i, k) => (state.doc.items[i] = result.items[k]));
+              state.sel = at[0];
             } else if (result.replaceBody) {
               state.doc.items[state.doc.items.indexOf(result.replaceBody)] = result.items[0];
               for (const used of result.absorb || []) used.hidden = true;
@@ -90,10 +95,20 @@ export function workshopContext(command, f, index, edit) {
                 if (used) removeItem(state.doc.items.indexOf(used));
               state.sel = state.doc.items.indexOf(result.items[0]);
             } else if (result.copies) {
-              for (const part of result.items) {
-                if(pattern) linkInstance(state.doc,f,part,command);
-                else independentCopy(part);
-                state.sel = state.doc.items.push(part) - 1;
+              // A component is copied with all of its bodies.
+              // A new block has no seed.
+              const seed = result.source || (pattern ? f : null);
+              const bodies = seed ? siblings(state.doc, seed) : [null];
+              for (const made of result.items) {
+                const part = seed?.part && nextPart(state.doc, seed.part);
+                for (const body of bodies) {
+                  const copy = body === seed ? made : copyAlong(seed, made, body);
+                  if (pattern) linkInstance(state.doc, body, copy, command);
+                  else independentCopy(copy);
+                  delete copy.fixed;
+                  if (part) copy.part = part;
+                  state.sel = state.doc.items.push(copy) - 1;
+                }
               }
             } else if (edit || result.replace) {
               state.doc.items[index] = result.items[0];

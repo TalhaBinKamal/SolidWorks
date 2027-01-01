@@ -212,7 +212,7 @@ export function modifierPanel(cmd, f, face) {
     const fromFace = (support) => {
       if (!support) return;
       const normal = new V().fromArray(support.matrix, 8);
-      if (f.flip != null)
+      if (typeof f.flip === "number")
         normal.setComponent(f.flip, -normal.getComponent(f.flip));
       normal.transformDirection(profileFrame(f).invert());
       const axis = normal.toArray().findIndex((x) => Math.abs(x) > 0.999);
@@ -325,7 +325,8 @@ export function translate(f, axis, step) {
   f[k] = (f[k] || 0) + step;
   for (const op of f.ops || []) translate(op.item, axis, step);
 }
-export function patternPanel(cmd, f, size, datums = []) {
+// `whole` repeats the body with everything done to it and offers no features.
+export function patternPanel(cmd, f, size, datums = [], whole = false) {
   const linear = cmd === "Linear Pattern",
     mirror = cmd === "Mirror";
   const groups = [];
@@ -345,7 +346,7 @@ export function patternPanel(cmd, f, size, datums = []) {
     requireValid(directions[key], "Pick a direction on the model.");
     return directions[key];
   };
-  if (ops.length)
+  if (ops.length && !whole)
     groups.push({
       title: "Features and bodies",
       fields: {
@@ -476,7 +477,7 @@ export function patternPanel(cmd, f, size, datums = []) {
             const c = structuredClone(seed);
             if (mirror) {
               requireValid(
-                c.flip == null || c.flip === v.plane,
+                typeof c.flip !== "number" || c.flip === v.plane,
                 "Choose the existing mirror plane or the original body.",
               );
               if (v.plane === 3) {
@@ -502,7 +503,7 @@ export function patternPanel(cmd, f, size, datums = []) {
                 const d = normal.multiplyScalar(2 * normal.dot(center));
                 [-d.x, d.y, d.z].forEach((value, k) => translate(c, k, value));
                 c.flip = 0;
-              } else c.flip = c.flip == null ? v.plane : null;
+              } else c.flip = typeof c.flip !== "number" ? v.plane : null;
             } else if (linear) {
               const offset = direction("axis", v.axis)
                 .clone()

@@ -66,11 +66,11 @@ export function patternCommand(cmd, f, { size, box, datums = [], sketches, opInd
   let bodies = null;
   if (!edit && !fill) {
     try {
-      bodies = driven ? placementPanel(cmd, f, sketches, box) : patternPanel(cmd, { ...f, ops: [] }, size, datums);
+      bodies = driven ? placementPanel(cmd, f, sketches, box) : patternPanel(cmd, f, size, datums, true);
     } catch (error) {
       if (!seeds.length) throw error;
     }
-  } else if (!driven) bodies = patternPanel(cmd, { ...f, ops: [] }, size, datums);
+  } else if (!driven) bodies = patternPanel(cmd, f, size, datums, true);
   const groups = driven ? [] : bodies.groups;
   const field = (key) => groups.map((g) => g.fields[key]).find(Boolean);
   const set = (key, value) => {

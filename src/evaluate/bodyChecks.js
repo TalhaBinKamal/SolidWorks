@@ -1,5 +1,6 @@
 // Checks that run over the bodies shown on screen: interference, curvature colors
 // and open or broken faces. evaluationReports.js holds the windows with reports.
+import { componentName } from "../features/bodyNames";
 import { clearance } from "../molds/molds";
 import * as T from "three";
 import { Brush, Evaluator, INTERSECTION } from "three-bvh-csg";
@@ -31,7 +32,7 @@ function signedVolume(geom) {
 // ============================================================================
 // INTERFERENCE DETECTION (Real CSG Intersection across all solid body pairs)
 // ============================================================================
-const nameOf = (f) => (f?.part ? f.part.name + "<" + f.part.n + ">" : f?.name);
+const nameOf = (f) => f && componentName(f);
 export function evaluateInterference(meshes, items, { contact } = {}) {
   const results = [];
   if (meshes.length < 2) return results;
@@ -98,10 +99,63 @@ export function evaluateInterference(meshes, items, { contact } = {}) {
 // ============================================================================
 // CURVATURE ANALYSIS (Discrete Mean Surface Curvature Color Map)
 // ============================================================================
+// The curvature of each triangle: how far the surface turns at the edges of its
+// flat facet, over the distance between the middles of the two facets.
+// Sharp edges between faces are not curved.
+function facetCurvature(pos) {
+  const sharp = 0.4, flat = 1e-3;
+  const V = T.Vector3, ids = new Map(), points = [], tris = [], edges = new Map();
+  const id = (p) => {
+    const k = p.toArray().map((x) => Math.round(x * 1e4)).join();
+    if (!ids.has(k)) ids.set(k, points.push(p) - 1);
+    return ids.get(k);
+  };
+  for (let i = 0; i < pos.count; i += 3) {
+    const v = [0, 1, 2].map((j) => new V().fromBufferAttribute(pos, i + j));
+    const normal = v[1].clone().sub(v[0]).cross(v[2].clone().sub(v[0])).normalize();
+    const t = tris.push({ v: v.map(id), normal }) - 1;
+    for (let j = 0; j < 3; j++) {
+      const key = [tris[t].v[j], tris[t].v[(j + 1) % 3]].sort((a, b) => a - b).join();
+      if (edges.has(key)) edges.get(key).push(t);
+      else edges.set(key, [t]);
+    }
+  }
+  const pairs = [...edges].filter(([, t]) => t.length === 2 && tris[t[0]].normal.lengthSq() && tris[t[1]].normal.lengthSq())
+    .map(([key, t]) => ({ ends: key.split(",").map(Number), t, turn: tris[t[0]].normal.angleTo(tris[t[1]].normal) }));
+  const group = tris.map((_, i) => i);
+  const root = (i) => {
+    while (group[i] !== i) i = group[i] = group[group[i]];
+    return i;
+  };
+  for (const { t, turn } of pairs) if (turn < flat) group[root(t[0])] = root(t[1]);
+  const corners = new Map();
+  tris.forEach((t, i) => {
+    const g = root(i);
+    if (!corners.has(g)) corners.set(g, new Set());
+    for (const v of t.v) corners.get(g).add(v);
+  });
+  const facet = new Map();
+  for (const { ends, t, turn } of pairs) {
+    if (turn < flat || turn > sharp) continue;
+    const a = points[ends[0]], along = points[ends[1]].clone().sub(a).normalize();
+    const width = (g) => {
+      let most = 0;
+      for (const v of corners.get(g)) {
+        const d = points[v].clone().sub(a);
+        most = Math.max(most, d.addScaledVector(along, -d.dot(along)).length());
+      }
+      return most;
+    };
+    const sides = t.map(root), k = (2 * turn) / (width(sides[0]) + width(sides[1]));
+    for (const g of sides) facet.set(g, Math.max(facet.get(g) || 0, k));
+  }
+  return tris.map((_, i) => facet.get(root(i)) || 0);
+}
+
 export function buildCurvatureAnalysisOverlay(meshes) {
   const group = new T.Group();
+  const bends = [];
   let maxCurv = 0;
-  let minRadius = Infinity;
 
   const colFlat = new T.Color(0x16243b); // Flat (R = inf) dark navy/black
   const colLow = new T.Color(0x1e6bd6); // Low curvature blue
@@ -122,84 +176,18 @@ export function buildCurvatureAnalysisOverlay(meshes) {
     if (!mesh.isMesh || !mesh.geometry?.attributes?.position) continue;
     const src = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
     const pos = src.attributes.position;
-    const count = pos.count;
-
-    // Weld vertices by spatial key & accumulate dihedral angle / edge length -> discrete curvature
-    const vKey = (x, y, z) => `${Math.round(x * 100)},${Math.round(y * 100)},${Math.round(z * 100)}`;
-    const triNormals = [];
-    const vertFaces = new Map();
-    const a = new T.Vector3(),
-      b = new T.Vector3(),
-      c = new T.Vector3();
-    const ab = new T.Vector3(),
-      ac = new T.Vector3();
-
-    for (let i = 0; i < count; i += 3) {
-      a.fromBufferAttribute(pos, i);
-      b.fromBufferAttribute(pos, i + 1);
-      c.fromBufferAttribute(pos, i + 2);
-      ab.subVectors(b, a);
-      ac.subVectors(c, a);
-      const n = new T.Vector3().crossVectors(ab, ac);
-      const len = n.length();
-      if (len > 1e-9) n.divideScalar(len);
-      const edgeLen = (a.distanceTo(b) + b.distanceTo(c) + c.distanceTo(a)) / 3;
-      const fi = triNormals.length;
-      triNormals.push({ n, edgeLen: Math.max(edgeLen, 0.2) });
-      for (const p of [a, b, c]) {
-        const k = vKey(p.x, p.y, p.z);
-        let arr = vertFaces.get(k);
-        if (!arr) {
-          arr = [];
-          vertFaces.set(k, arr);
-        }
-        arr.push(fi);
-      }
-    }
-
-    // Compute per-vertex curvature k = avg angle deviation / avg edge length
-    const curvMap = new Map();
-    for (const [k, fList] of vertFaces) {
-      if (fList.length < 2) {
-        curvMap.set(k, 0);
-        continue;
-      }
-      const avgN = new T.Vector3();
-      let avgL = 0;
-      for (const fi of fList) {
-        avgN.add(triNormals[fi].n);
-        avgL += triNormals[fi].edgeLen;
-      }
-      avgL /= fList.length;
-      const nLen = avgN.length();
-      if (nLen < 1e-6) {
-        curvMap.set(k, 0);
-        continue;
-      }
-      avgN.divideScalar(nLen);
-      let angSum = 0;
-      for (const fi of fList) {
-        const d = Math.max(-1, Math.min(1, avgN.dot(triNormals[fi].n)));
-        angSum += Math.acos(d);
-      }
-      const avgAng = angSum / fList.length;
-      // Ignore sharp 90-degree flat box edges vs true curved surfaces? Show continuous curvature k
-      const kVal = avgAng > 0.005 ? avgAng / Math.max(avgL, 0.5) : 0;
-      curvMap.set(k, kVal);
-      if (kVal > maxCurv) maxCurv = kVal;
-      if (kVal > 1e-4 && 1 / kVal < minRadius) minRadius = 1 / kVal;
-    }
-
-    const scaleK = Math.max(maxCurv, 0.15);
-    const colors = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) {
-      const k = vKey(pos.getX(i), pos.getY(i), pos.getZ(i));
-      const cv = curvMap.get(k) || 0;
-      const col = sampleColor(Math.pow(cv / scaleK, 0.55));
-      colors[i * 3] = col.r;
-      colors[i * 3 + 1] = col.g;
-      colors[i * 3 + 2] = col.b;
-    }
+    const bend = facetCurvature(pos);
+    for (const k of bend) if (k > maxCurv) maxCurv = k;
+    bends.push({ src, bend });
+  }
+  // One scale for every body, so equal radii share a color.
+  const scaleK = Math.max(maxCurv, 0.15);
+  for (const { src, bend } of bends) {
+    const colors = new Float32Array(bend.length * 9);
+    bend.forEach((k, i) => {
+      const { r, g, b } = sampleColor(Math.pow(k / scaleK, 0.55));
+      for (let j = 0; j < 9; j += 3) colors.set([r, g, b], i * 9 + j);
+    });
     src.setAttribute("color", new T.BufferAttribute(colors, 3));
     const mat = new T.MeshPhongMaterial({
       vertexColors: true,
@@ -215,7 +203,7 @@ export function buildCurvatureAnalysisOverlay(meshes) {
     group,
     stats: {
       maxCurvature: maxCurv,
-      minRadius: Number.isFinite(minRadius) ? minRadius : null,
+      minRadius: maxCurv > 1e-4 ? 1 / maxCurv : null,
     },
   };
 }

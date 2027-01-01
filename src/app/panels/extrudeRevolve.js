@@ -3,6 +3,7 @@ import * as T from "three";
 import {
   contourControls, createHandle, profileFrame, throughDepth,
 } from "../../features/extrusion";
+import { bodyLabel } from "../../features/bodyNames";
 import { featureId } from "../../features/featureLinks";
 import { extrudeEnds } from "../../features/featureRefs";
 import { evaluate, geometry, toolMesh } from "../../features/model";
@@ -102,7 +103,7 @@ export function editRevolve(f, cut, editing = false, opIndex = -1) {
       ? {
           target: {
             label: "Target body",
-            options: targets.map((i) => state.doc.items[i].name),
+            options: targets.map((i) => bodyLabel(state.doc.items[i])),
             value: Math.max(0, owner),
           },
         }
@@ -217,7 +218,7 @@ export function editExtrusion(f, cut, editing = false, opIndex = -1) {
         !isSurface(state.doc.items[i]) &&
         !state.doc.items[i].hidden,
     );
-  const names = targets.map((i) => state.doc.items[i].name);
+  const names = targets.map((i) => bodyLabel(state.doc.items[i]));
   if (!editing && cut && !names.length)
     return notice("Select a visible solid body for the cut.");
   const owner = targets.findIndex(
@@ -318,7 +319,7 @@ export function editExtrusion(f, cut, editing = false, opIndex = -1) {
           value: f.clearance || 0,
         },
         ...(endBodies.length
-          ? { endBody: { label: "End body", options: endBodies.map((v) => v.name),
+          ? { endBody: { label: "End body", options: endBodies.map(bodyLabel),
               value: Math.max(0, endBodies.findIndex((v) => v.cadId && v.cadId === f.until?.cadId)) } }
           : {}),
         reverse: {

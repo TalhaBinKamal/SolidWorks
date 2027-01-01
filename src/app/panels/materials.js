@@ -1,4 +1,5 @@
 // PropertyManagers of Edit Material and Appearance.
+import { bodyLabel } from "../../features/bodyNames";
 import { getMaterial, MATERIALS, modelMaterial } from "../../features/materials";
 import { item, line } from "../currentDocument";
 import { change } from "../documents";
@@ -21,7 +22,7 @@ function bodyTargets() {
   const bodies = state.doc.items.filter((o) => !line(o));
   const labels = [
     "Entire model",
-    ...bodies.map((o, i) => i + 1 + ". " + o.name),
+    ...bodies.map((o, i) => i + 1 + ". " + bodyLabel(o)),
   ];
   return { bodies, labels, scope: bodies.indexOf(item()) + 1 };
 }

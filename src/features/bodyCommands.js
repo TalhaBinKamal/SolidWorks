@@ -1,4 +1,6 @@
 import * as T from "three";
+import { bodyLabel } from "./bodyNames";
+import { copyAlong } from "./featureLinks";
 import { rotate, translate } from "./modifiers";
 import { isSurface } from "./workshop";
 
@@ -128,7 +130,7 @@ function offset(part, v) {
     if (d) translate(part, k, d);
   });
 }
-function movePanel(cmd, bodies, base, names) {
+function movePanel(cmd, bodies, base, names, items) {
   const xyz = ["x", "y", "z"],
     angles = ["rx", "ry", "rz"];
   const pose = (f) =>
@@ -193,11 +195,16 @@ function movePanel(cmd, bodies, base, names) {
         parts.push((last = part));
       }
       const part = parts[0];
+      // A component moves with all of its bodies.
+      const moved = v.mode || !source.part ? [source]
+        : [source, ...items.filter((f) => f !== source && f.part?.id === source.part.id)];
+      if (!v.mode) parts.push(...moved.slice(1).map((f) => copyAlong(source, part, f)));
       return {
         items: parts,
         copies: !!v.mode,
-        replaceBody: v.mode ? null : source,
-        hide: v.mode ? [] : [source],
+        source,
+        moved: v.mode ? null : moved,
+        hide: v.mode ? [] : moved,
         summary: part.name,
       };
     },
@@ -219,9 +226,9 @@ export function bodyPanel(cmd, items, seed, bounds, edit = false) {
     bodies.length >= (move ? 1 : 2),
     move ? "Show a solid to move." : "Show at least two solid bodies.",
   );
-  const names = bodies.map((f) => f.name);
+  const names = bodies.map(bodyLabel);
   const base = Math.max(0, bodies.indexOf(seed));
-  if (move) return movePanel(cmd, bodies, base, names);
+  if (move) return movePanel(cmd, bodies, base, names, items);
   const extra = [];
   return {
     onSelect: {

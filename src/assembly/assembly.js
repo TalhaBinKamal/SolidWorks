@@ -1,5 +1,6 @@
 import * as T from "three";
 import { attach, attachPlane } from "../features/featureRefs";
+import { componentName } from "../features/bodyNames";
 import { featureId, independentCopy } from "../features/featureLinks";
 import { axisFrame, cylinderAxis } from "../geometry/faces";
 import { profileFrame } from "../features/extrusion";
@@ -19,6 +20,8 @@ const need = (ok, text) => {
 };
 const isSketch = (f) => f.type === "Sketch" && !f.depth && !f.revolve;
 
+export { componentName };
+
 // A component is one inserted file, or a body modeled in the assembly.
 export function components(doc) {
   const list = new Map();
@@ -30,8 +33,12 @@ export function components(doc) {
   }
   return [...list.values()];
 }
-export const componentName = (f) => (f.part ? f.part.name + "<" + f.part.n + ">" : f.name);
 export const siblings = (doc, f) => (f.part ? doc.items.filter((i) => i.part?.id === f.part.id) : [f]);
+// Every copy of a component is a component of its own, such as Bolt<2>.
+export function nextPart(doc, { name }) {
+  const n = 1 + Math.max(0, ...doc.items.filter((f) => f.part?.name === name).map((f) => f.part.n));
+  return { id: (doc.lastPartId = Math.max(doc.lastPartId || 0, ...doc.items.map((f) => f.part?.id || 0)) + 1), name, n };
+}
 const mate = (doc, id) => doc.mates?.find((m) => m.id === +id);
 
 // Insert every body of a part or assembly as one component. The first

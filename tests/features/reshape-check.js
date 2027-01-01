@@ -135,6 +135,15 @@ try {
     near(vol(g), 80 * 80 * 4 + 26 * 26 * 6 - 22 * 22 * 8, 2); closed(g, "indent");
     near(vol(geometry(form("Indent", plate, { other: tool, cut: true, clearance: 1 }))), 80 * 80 * 4 - 22 * 22 * 4, 2);
   });
+  test("indent keeps its faces pointing out, also in files with the old option", () => {
+    const signed = (g) => meshTriangles(g).reduce((n, { verts: [a, b, c] }) => n + a.dot(b.clone().cross(c)) / 6, 0);
+    const o = { other: box(20, 20, 20, { y: 5 }), thickness: 2, clearance: 1 }, plate = box(80, 4, 80);
+    near(signed(geometry(form("Indent", plate, { ...o, otherSide: false }))), 25784, 2);
+    near(signed(geometry(form("Indent", plate, { ...o, flip: false }))), 25784, 2);
+    const other = (x) => signed(geometry(form("Indent", plate, { ...o, ...x })));
+    assert.notEqual(Math.round(other({ otherSide: true })), 25784);
+    near(other({ flip: true }), other({ otherSide: true }), 0.01);
+  });
   test("face fillet on touching faces equals an edge fillet", () => {
     const b = box(40, 30, 20), s = geometry(b);
     const g = geometry(form("Face Fillet", b, { first: face(s, 0, 1, 0), second: face(s, 1, 0, 0), radius: 5 }));

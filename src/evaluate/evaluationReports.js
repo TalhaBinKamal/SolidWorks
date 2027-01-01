@@ -1,4 +1,5 @@
 import * as T from "three";
+import { bodyLabel } from "../features/bodyNames";
 import { massProperties } from "../features/model";
 import { meshTriangles } from "../geometry/faces";
 import { planeFrame, sliceMesh } from "../geometry/section";
@@ -126,7 +127,7 @@ export function evaluateReport(cmd, ctx) {
     download,
   } = ctx;
   const meshes = model.children.filter((o) => o.isMesh && o.visible);
-  const names = meshes.map((m) => doc.items[m.userData.id].name);
+  const names = meshes.map((m) => bodyLabel(doc.items[m.userData.id]));
   const isSection = cmd === "Section Properties",
     check = cmd === "Check Geometry";
   const choices = [];

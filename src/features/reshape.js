@@ -261,7 +261,7 @@ function indent(f, g, build) {
       // The tool enters from the side that holds most of it.
       const size = (m) => Math.abs(triangles(m).reduce((n, p, i, l) => (i % 3 ? n : n + p.dot(l[i + 1].clone().cross(l[i + 2])) / 6), 0));
       const order = parts.map((m) => ({ m, v: size(m) })).sort((a, b) => b.v - a.v);
-      const walls = f.flip ? order.slice(0, 1) : order.slice(1);
+      const walls = (f.otherSide ?? f.flip === true) ? order.slice(0, 1) : order.slice(1);
       for (const { m } of walls) g = csg(g, m, ADDITION);
     }
   }
