@@ -7,11 +7,14 @@ import { sketchPicker } from "./sketchCorners";
 import { propertyInputs } from "./propertyInputs";
 import { featureId, independentCopy, linkInstance, inputSketches } from "./featureLinks";
 import { attach, attachPlane, propagate, numberOperations, extrudeEnds, planeFrom, planeKinds, planeFrame } from "./featureRefs";
+import { settleMates, placedByHand } from "./mates";
+import * as assembly from "./assembly";
+import { motionStudy } from "./motionStudy";
 import { editHistory, dependents } from "./featureHistory";
 import { featureIssues } from "./featureErrors";
 import { windowSelection, entityEditor, sketchIssues } from "./sketchInteraction";
 import { evaluateReport } from "./evaluationReports";
-import { partTabs, partRibbon, flyouts } from "./partRibbon";
+import { partTabs, partRibbon, splitButtons, flyouts } from "./partRibbon";
 import {
   sketchTools,
   construct,
@@ -1079,6 +1082,7 @@ function rebuild() {
   renderer.shadowMap.enabled = showShadows && !ultraDenseWebGL;
 
   // Compute global center for Exploded View offsets
+  const explodeShift = assembly.explodeOffsets(doc);
   const solidOffsets = [];
   doc.items.forEach((f, i) => {
     if (i >= limit || f.hidden) return;
@@ -1161,13 +1165,8 @@ function rebuild() {
     }
 
     if (exploded && !line(f)) {
-      const b = new T.Box3().setFromBufferAttribute(g.attributes.position);
-      const c = b.getCenter(new T.Vector3());
-      const shift = new T.Vector3(
-        c.x * 0.45 + (i % 2 ? 18 : -18) * (i > 0 ? 1 : 0),
-        i * 22,
-        c.z * 0.45,
-      );
+      const c = new T.Box3().setFromBufferAttribute(g.attributes.position).getCenter(new T.Vector3());
+      const shift = explodeShift.get(f.cadId) || new T.Vector3();
       obj.position.copy(shift);
       solidOffsets.push([c, c.clone().add(shift)]);
     }
@@ -1310,6 +1309,7 @@ function rememberWorkspace() {
 }
 
 function useWorkspace(t) {
+  motionStudy.close();
   activeDocument = t;
   doc = t?.doc || blankDocument();
   undo = t?.undo || [];
@@ -1588,7 +1588,7 @@ function change(fn, zoom = false) {
   const prev = snapshotDoc(doc);
   try {
     fn();
-    if (doc === priorDoc) propagate(doc, prev);
+    if (doc === priorDoc) propagate(doc, prev, doc.mates?.length ? (d) => settleMates(d, { pinned: placedByHand(prev, d) }) : undefined);
     const known = errorCount();
     rebuild();
     if (errorCount() > known) notice("A feature has a problem. Right-click it in the tree and choose What's Wrong?");
@@ -1636,7 +1636,7 @@ const ribbons = {
   ...specialtyTabs,
   DimXpert: "Smart Dimension,Measure,Mass Properties,|,Make Drawing",
   Assembly:
-    "Insert Part,Mate,|,Move Component,Rotate Component,Duplicate,|,Linear Pattern,Circular Pattern,Mirror,|,Exploded View,Hide/Show,Delete",
+    "Insert Part,Mate,Linear Pattern,|,Move Component,Duplicate,Hide/Show,|,Extruded Cut,Reference Plane,Bill of Materials,|,Exploded View,Interference Detection,New Motion Study,Delete",
   Drawing: "New 2D Drawing:DrawingDoc,Make Drawing,|,Section View,Measure,Mass Properties,FileProperties",
   View: "Isometric,Front,Top,Right,NormalTo,|,Zoom to Fit,Zoom to Area,Previous View,Section View,|,Wireframe,Edges,Hide/Show",
 };
@@ -1954,7 +1954,9 @@ function ui() {
   $("#ribbon").innerHTML =
     !isDrawingDoc() && partTabs[tab]
       ? partRibbon(tab, renderButtons, tool)
-      : renderButtons(rSet[tab], "large");
+      : isDrawingDoc()
+        ? renderButtons(rSet[tab], "large")
+        : rSet[tab].split(",").map((n) => splitButtons(renderButtons, tool)(n, "large")).join("");
   $("#tabs").innerHTML = Object.keys(rSet)
     .map(
       (t) =>
@@ -2290,6 +2292,7 @@ function tree() {
     });
     html += makeRow("Origin", "Origin", "Isometric", { indent: 1 });
 
+    const marks = assembly.componentMarks(doc);
     doc.items.forEach((f, i) => {
       if (q && !f.name.toLowerCase().includes(q)) return;
       const suppressed = i >= limit || f.suppressed;
@@ -2310,7 +2313,7 @@ function tree() {
       const kidKey = "feat-" + i;
       const kidsOpen = expandedNodes.has(kidKey);
       html += makeRow(
-        (issues.length ? "⚠ " : "") + (f.hidden && !f.suppressed ? "(Hidden) " : "") + f.name + (f.instance?" · "+f.instance.command:""),
+        (issues.length ? "⚠ " : "") + (f.hidden && !f.suppressed ? "(Hidden) " : "") + (marks.get(f) || "") + (f.part ? assembly.componentName(f) + " · " : "") + f.name + (f.instance?" · "+f.instance.command:""),
         featureIconName(f),
         "id" + i,
         {
@@ -2409,6 +2412,19 @@ function tree() {
         });
       }
     });
+    if (doc.mates?.length) {
+      const open = expandedNodes.has("mates");
+      const bad = doc.mates.some((m) => m.error);
+      html += makeRow((bad ? "⚠ " : "") + "Mates", "Mate", "Mate", { indent: 1, twisty: open ? "▾" : "▸", twistyId: "mates", cls: bad ? "feature-error" : "" });
+      if (open) for (const m of doc.mates) {
+        const names = m.refs.map((r) => doc.items.find((f) => f.cadId === r.body)).filter(Boolean).map(assembly.componentName);
+        html += makeRow((m.error ? "⚠ " : "") + m.name + " (" + [...new Set(names)].join(", ") + ")", "Mate", "mate:" + m.id + ":edit",
+          { indent: 2, title: m.error || "", cls: (m.suppressed ? "suppressed " : "") + (m.error ? "feature-error" : "") });
+      }
+    }
+    if (doc.explode) {
+      html += makeRow("Exploded View (" + doc.explode.steps.length + ")", "Exploded View", "Edit Exploded View", { indent: 1 });
+    }
   }
 
   $("#tree").innerHTML = html;
@@ -3240,6 +3256,7 @@ function showContextMenu(e, itemIdx = -1) {
         "Chamfer",
         "Shell",
         "|",
+        ...(doc.docType === "Assembly" && !line(item()) ? [item().fixed ? "Float" : "Fix", "Mate", "|"] : []),
         "Duplicate",
         "Delete",
       ]
@@ -3281,6 +3298,8 @@ $("#tree").addEventListener("contextmenu", (e) => {
     e.preventDefault();
     return act("edit-plane:" + planeIndex);
   }
+  const mate = e.target.closest('[data-act^="mate:"]');
+  if (mate) return mateMenu(e, mate.dataset.act.split(":")[1]);
   const child = e.target.closest("[data-feature]");
   if (child) return showFeatureMenu(e, child.dataset.feature);
   const row = e.target.closest("[data-item-idx]");
@@ -6517,7 +6536,53 @@ let lastMiddleClick = -Infinity,
   hoverRequest = 0;
 // Track the primary mouse/trackpad button before Measure handles clicks.
 // OrbitControls retains middle-button navigation and native touch gestures.
-let leftDrag = null;
+let leftDrag = null,
+  componentMove = null;
+const rayAt = (e) => {
+  const box = canvas.getBoundingClientRect();
+  const ray = new T.Raycaster();
+  ray.setFromCamera(new T.Vector2(((e.clientX - box.left) / box.width) * 2 - 1, 1 - ((e.clientY - box.top) / box.height) * 2), camera);
+  return ray;
+};
+// In an assembly a drag on a free component moves it, and a right drag turns it.
+function startComponentDrag(e, turn) {
+  if (doc.docType !== "Assembly" || exploded || propOpen || measuring || sectionState.active || motionStudy.isOpen) return null;
+  const hit = rayAt(e).intersectObjects(model.children.filter((o) => o.isMesh && o.visible), false)[0];
+  return hit ? assembly.componentDrag(assemblyApp(), hit, turn) : null;
+}
+let rightDrag = null;
+canvas.addEventListener("pointerdown", (e) => {
+  if (e.pointerType !== "mouse" || e.button !== 2 || inSketchMode || isDrawingDoc()) return;
+  const drag = startComponentDrag(e, true);
+  if (!drag) return;
+  rightDrag = { drag, x: e.clientX, y: e.clientY, moved: false };
+  e.stopImmediatePropagation();
+  canvas.setPointerCapture(e.pointerId);
+}, true);
+canvas.addEventListener("pointermove", (e) => {
+  if (!rightDrag) return;
+  const dx = e.clientX - rightDrag.x, dy = e.clientY - rightDrag.y;
+  if (!rightDrag.moved && Math.hypot(dx, dy) <= 4) return;
+  Object.assign(rightDrag, { moved: true, x: e.clientX, y: e.clientY });
+  rightDrag.drag.move(rayAt(e), dx, dy);
+  e.stopImmediatePropagation();
+}, true);
+let skipMenu = false;
+for (const event of ["pointerup", "pointercancel"])
+  canvas.addEventListener(event, (e) => {
+    if (!rightDrag) return;
+    const { drag, moved } = rightDrag;
+    rightDrag = null;
+    skipMenu = moved;
+    drag.end(event === "pointercancel");
+    if (moved) e.stopImmediatePropagation();
+  }, true);
+canvas.addEventListener("contextmenu", (e) => {
+  if (!skipMenu) return;
+  skipMenu = false;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
 canvas.addEventListener("pointerdown", (e) => {
   if (e.pointerType !== "mouse" || e.button !== 0 || zoomAreaActive ||
       !orbit.enabled || inSketchMode || isDrawingDoc()) return;
@@ -6530,6 +6595,15 @@ canvas.addEventListener("pointermove", (e) => {
     if (Math.hypot(dx, dy) <= 4) return;
     leftDrag.rotating = true;
     downPos = null;
+    componentMove = startComponentDrag({ clientX: leftDrag.x, clientY: leftDrag.y });
+    if (componentMove) canvas.style.cursor = "move";
+  }
+  if (componentMove) {
+    componentMove.move(rayAt(e));
+    return e.stopImmediatePropagation();
+  }
+  if (!leftDrag.orbiting) {
+    leftDrag.orbiting = true;
     beginOrbit();
     canvas.style.cursor = "grabbing";
   }
@@ -6542,7 +6616,12 @@ canvas.addEventListener("pointermove", (e) => {
 }, true);
 function endLeftDrag(e) {
   if (leftDrag?.id !== e.pointerId) return;
-  if (leftDrag.rotating) {
+  if (componentMove) {
+    const drag = componentMove;
+    componentMove = null;
+    drag.end(e.type === "pointercancel");
+  }
+  if (leftDrag?.rotating) {
     canvas.style.cursor = "";
     if (measuring && e.type === "pointerup") e.stopImmediatePropagation();
   }
@@ -8587,6 +8666,11 @@ function openFeaturePanel(command, opIndex = -1) {
 }
 
 function act(n) {
+  if (/^mate:/.test(n)) {
+    if (propOpen || inSketchMode) return notice("Finish or cancel the current command first.");
+    const [, id, action] = n.split(":");
+    return tryAssembly(assembly.mateAction, id, action);
+  }
   if (modal.open) return;
   if (isDrawingDoc() && sheetLabelDrag) return;
   if (isDrawingDoc() && !modifyDimEl.hidden) {
@@ -9614,9 +9698,28 @@ function act(n) {
       );
     }
     case "Exploded View":
+      if (propOpen) return notice("Accept or cancel the current command first.");
+      if (!exploded && !doc.explode) return tryAssembly(assembly.openExplode);
       exploded = !exploded;
       notice(exploded ? "Exploded View active" : "Collapsed to normal view");
       return rebuild();
+    case "Edit Exploded View":
+      if (propOpen) return notice("Accept or cancel the current command first.");
+      return tryAssembly(assembly.openExplode);
+    case "Delete Exploded View":
+      exploded = false;
+      return change(() => { delete doc.explode; });
+    case "Mate":
+      if (propOpen) return notice("Accept or cancel the current command first.");
+      if (exploded) return notice("Collapse the exploded view first.");
+      return tryAssembly(assembly.openMate);
+    case "Bill of Materials":
+      return showBom();
+    case "New Motion Study":
+      return openMotion();
+    case "Fix":
+    case "Float":
+      return f && assembly.fixFloat(assemblyApp(), f, n === "Fix");
 
     case "Section View":
       if (sectionEditor) return closePropertyManager();
@@ -10143,9 +10246,9 @@ document.addEventListener("click", (e) => {
       .querySelectorAll(".mtab")
       .forEach((b) => b.classList.remove("active"));
     mtab.classList.add("active");
+    if (mtab.dataset.mtab !== "Motion Study 1") motionStudy.close();
     if (mtab.dataset.mtab === "3D Views") toggleViewSelector(true);
-    else if (mtab.dataset.mtab === "Motion Study 1")
-      notice("Motion Study 1 — Use Exploded View or Rotate Component to inspect motion");
+    else if (mtab.dataset.mtab === "Motion Study 1") openMotion();
     return;
   }
 
@@ -10468,7 +10571,54 @@ function openSaveAsDialog(initialFormatId) {
   syncSaveAsUi();
 }
 
+// What the assembly commands need from the open document and viewport.
+function assemblyApp() {
+  return {
+    doc, model, camera, render, notice, change, openPropertyManager, setReferencePicker,
+    form: propForm,
+    unit: activeUnit,
+    expand: (key) => { expandedNodes.add(key); tree(); },
+    collapse() { if (exploded) { exploded = false; rebuild(); } },
+    explode(on) { exploded = on; rebuild(); },
+  };
+}
+function tryAssembly(command, ...args) {
+  try {
+    clearFace();
+    return command(assemblyApp(), ...args);
+  } catch (error) {
+    notice(error.message);
+  }
+}
+function showBom() {
+  const rows = assembly.billOfMaterials(doc);
+  if (!rows.length) return notice("Insert a component first.");
+  return openModal("Bill of Materials", '<table class="mp-table"><tr><th>Item No.</th><th>Part Number</th><th>Description</th><th>Qty.</th></tr>' +
+    rows.map((r, i) => "<tr>" + [i + 1, r.number || r.name, r.description, r.qty].map((t) => "<td>" + escape(String(t)) + "</td>").join("") + "</tr>").join("") +
+    "</table>", null, { okText: "Close", cancelText: "", wide: true });
+}
+function openMotion() {
+  closePopups();
+  document.querySelectorAll(".mtab").forEach((b) => b.classList.toggle("active", b.dataset.mtab === "Motion Study 1"));
+  motionStudy.open(assemblyApp());
+  notice("Motion Study 1 · Add a motor to a component, then press Play.");
+}
+function mateMenu(e, id) {
+  e.preventDefault();
+  closePopups();
+  const m = doc.mates.find((x) => x.id === +id);
+  const el = document.createElement("div");
+  el.id = "ctx-menu";
+  el.innerHTML = [["edit", "Edit Mate"], ["flip", "Flip Mate Alignment"],
+    m.suppressed ? ["unsuppress", "Unsuppress"] : ["suppress", "Suppress"], ["delete", "Delete"]]
+    .map(([a, t]) => `<button type="button" data-act="mate:${id}:${a}"><span>${t}</span></button>`).join("");
+  document.body.append(el);
+  el.style.left = Math.min(window.innerWidth - el.offsetWidth - 8, e.clientX) + "px";
+  el.style.top = Math.min(window.innerHeight - el.offsetHeight - 8, e.clientY) + "px";
+}
+
 function insertBodies(source) {
+  if (doc.docType === "Assembly") return void assembly.insertComponent(doc, source);
   for (const body of source.items || []) {
     if (!line(body) && !body.physicalMaterial && source.material)
       body.physicalMaterial = source.material;

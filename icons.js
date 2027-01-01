@@ -334,6 +334,19 @@ const ICONS = {
     <g transform="translate(11,1) scale(.62)">${CUBE}</g>
     <path d="M22,19 V26 M18.5,22.5 H25.5" stroke="#198334" stroke-width="2.4" stroke-linecap="round"/>
   `,
+  "Bill of Materials": `
+    <rect x="4" y="5" width="24" height="22" fill="#fff" stroke="#364c6b" stroke-width="1.8"/>
+    <path d="M4,11 H28 M4,16.5 H28 M4,22 H28 M10,5 V27 M22,5 V27" stroke="#364c6b" stroke-width="1.3"/>
+    <rect x="4" y="5" width="24" height="6" fill="#9db8dc" stroke="#364c6b" stroke-width="1.8"/>
+  `,
+  "New Motion Study": `
+    <circle cx="16" cy="16" r="11" fill="#eef4fb" stroke="#364c6b" stroke-width="2"/>
+    <path d="M13,10.5 L22,16 L13,21.5 Z" fill="#198334"/>
+  `,
+  "Edit Exploded View": `
+    <g transform="translate(2,13) scale(.55)">${CUBE}</g>
+    <g transform="translate(13,1) scale(.55)">${BLUE_CUBE}</g>
+  `,
   Mate: `
     <path d="M20.5,8.5 L10.5,18.5 A3.2,3.2 0 0,0 15,23 L24,14 A5.2,5.2 0 0,0 16.6,6.6 L7.5,15.7 A7.2,7.2 0 0,0 17.7,25.9 L25,18.6" fill="none" stroke="#364c6b" stroke-width="2.1" stroke-linecap="round"/>
   `,

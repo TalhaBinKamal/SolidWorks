@@ -252,11 +252,10 @@ try {
   assert.equal(new Set(rows.map((r) => r.t)).size, 12);
   assert.deepEqual(errors, []);
   for (const [parent, names] of Object.entries(flyouts)) {
-    assert.deepEqual(
-      rows.filter((r) => r.parent === parent).map((r) => r.name),
-      names,
-      parent,
-    );
+    const shown = rows.filter((r) => r.parent === parent);
+    assert.ok(shown.length, parent);
+    for (const t of new Set(shown.map((r) => r.t)))
+      assert.deepEqual(shown.filter((r) => r.t === t).map((r) => r.name), names, t + " " + parent);
   }
   const prompts = new Set([
     "Wrap",

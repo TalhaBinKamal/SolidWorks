@@ -64,6 +64,8 @@ export const partTabs = {
   ],
 };
 export const flyouts = {
+  "Move Component": ["Move Component", "Rotate Component"],
+  "Exploded View": ["Exploded View", "Edit Exploded View"],
   "Check Geometry": ["Check Geometry", "Check"],
   "Zebra Stripes": ["Zebra Stripes", "Zebra Settings"],
   "Section View": ["Section View", "Edit Section"],
@@ -108,14 +110,17 @@ export const flyouts = {
   Fillet: ["Fillet", "Chamfer"],
   "Reference Plane": ["Reference Plane", "Reference Axis", "Reference Point"],
 };
-export function partRibbon(tab, render, tool) {
-  function button(name, mode) {
+export function splitButtons(render, tool) {
+  return (name, mode) => {
     const choices = flyouts[name];
     const base = render(name, mode);
     if (!choices) return base;
     const active = choices.includes(tool);
     return `<div class="split-command${active ? " current-choice" : ""}">${base}<button type="button" class="more-tools" data-tools="${name}" title="${choices.join(" / ")}" aria-label="More ${name} tools" aria-haspopup="true">▾</button></div>`;
-  }
+  };
+}
+export function partRibbon(tab, render, tool) {
+  const button = splitButtons(render, tool);
   return partTabs[tab]
     .map((entry, i) => {
       if (!Array.isArray(entry)) return button(entry, "large");

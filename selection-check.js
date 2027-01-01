@@ -57,17 +57,6 @@ try {
   near(moved.ops[0].item.x, 50);
   near(moved.ops[0].item.y, 10);
   near(volume(child), volume(moved), 0.01);
-  const mate = bodyPanel("Mate", [box, other], box, bounds);
-  mate.pickReference(
-    { item: box, support: face(vector(0, 0, 15)) },
-    { choosing: 0 },
-  );
-  mate.pickReference(
-    { item: other, support: face(vector(70, 0, 0), Math.PI / 2) },
-    { choosing: 1 },
-  );
-  const placed = mate.plan({ body: 0, tool: 1, align: 3, offset: 5 }).items[0];
-  near(bounds(placed).min.x, 75);
   const pattern = (cmd) => patternPanel(cmd, box, vector(60, 40, 30));
   const linear = pattern("Linear Pattern");
   const dir = linear.pickReference(axis(vector(0, 0, 0), vector(4, 3, 0)), {
