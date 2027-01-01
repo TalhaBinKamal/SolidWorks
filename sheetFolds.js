@@ -120,31 +120,35 @@ function mover(f, bendLength, always) {
 }
 export const foldPoint = (f, p, bendLength) => (f.folds?.length ? mover(f, bendLength)(p, false) : p.clone());
 
-// Divide triangles at x = value along a direction. Shared edges are cut at
-// the same point from both sides.
-function divide(tri, u, value, out) {
-  const d = tri.map((p) => {
+// Divide convex faces at x = value along a direction. Shared edges are cut at
+// the same point from both sides. Pieces stay whole until every cut is made,
+// so the number of triangles grows with the cuts and not with their square.
+function divide(ring, u, value, out) {
+  let over = false, under = false;
+  const d = ring.map((p) => {
     const x = p.dot(u) - value;
+    if (x >= 1e-7) over = true;
+    else if (x <= -1e-7) under = true;
     return Math.abs(x) < 1e-7 ? 0 : x;
   });
-  if (d.every((x) => x >= 0) || d.every((x) => x <= 0)) return out.push(tri);
+  if (!over || !under) return out.push(ring);
   const before = (a, b) => a.x - b.x || a.y - b.y || a.z - b.z;
   const cross = (i, j) => {
-    if (before(tri[i], tri[j]) > 0) [i, j] = [j, i];
-    return tri[i].clone().lerp(tri[j], d[i] / (d[i] - d[j]));
+    if (before(ring[i], ring[j]) > 0) [i, j] = [j, i];
+    return ring[i].clone().lerp(ring[j], d[i] / (d[i] - d[j]));
   };
   const sides = [[], []];
-  for (let i = 0; i < 3; i++) {
-    const j = (i + 1) % 3;
-    if (d[i] >= 0) sides[0].push(tri[i]);
-    if (d[i] <= 0) sides[1].push(tri[i]);
+  for (let i = 0; i < ring.length; i++) {
+    const j = (i + 1) % ring.length;
+    if (d[i] >= 0) sides[0].push(ring[i]);
+    if (d[i] <= 0) sides[1].push(ring[i]);
     if (d[i] * d[j] < 0) {
       const p = cross(i, j);
       sides[0].push(p);
       sides[1].push(p);
     }
   }
-  for (const s of sides) for (let i = 2; i < s.length; i++) out.push([s[0], s[i - 1], s[i]]);
+  out.push(...sides);
 }
 // Bend a flat sheet given as loose triangles with the end of each face.
 export function foldTriangles(f, vertices, ends, bendLength) {
@@ -164,10 +168,10 @@ export function foldTriangles(f, vertices, ends, bendLength) {
     // A face that crosses a bend becomes one face per straight or bent piece.
     const groups = new Map();
     for (const t of list) {
-      const c = t[0].clone().add(t[1]).add(t[2]).divideScalar(3);
+      const c = t.reduce((sum, p) => sum.add(p), new V()).divideScalar(t.length);
       const key = folds.map(({ s }) => s.zones.filter((z) => c.dot(s.u) > z).length).join();
       if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(t);
+      for (let i = 2; i < t.length; i++) groups.get(key).push([t[0], t[i - 1], t[i]]);
     }
     for (const group of groups.values()) {
       for (const t of group) points.push(...t.map((p) => move(p)));

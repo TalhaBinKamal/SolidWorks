@@ -26,6 +26,9 @@ import { supportFromHit } from "./faces";
 import { meshOf, triangles } from "./surfaces";
 import { distance, offsetChain } from "./sketchCurves";
 import { geometry } from "./model";
+import { curveCommands, spaceOf } from "./curves3d";
+import { keepSplits, reshapeCommands, reshaped } from "./reshape";
+import { reshapePanel } from "./reshapePanels";
 
 const V = T.Vector3,
   P = T.Vector2,
@@ -129,7 +132,7 @@ function loft(f) {
   });
 }
 export function pathPoints(sk) {
-  if (sk.space) return spacePath(sk.space).map((p) => p.applyMatrix4(profileFrame(sk)));
+  if (sk.space) return spacePath(spaceOf(sk, geometry)).map((p) => p.applyMatrix4(profileFrame(sk)));
   const list = sk.entities
     .filter(
       (e) => !e.construction && ["line", "arc", "spline"].includes(e.kind),
@@ -559,6 +562,15 @@ function splitPlane(f, g) {
 }
 
 export function formGeometry(f, build) {
+  if (reshapeCommands.includes(f.command)) {
+    const g = build(f.source), out = reshaped(f, g, build);
+    return ["Indent", "Face Fillet"].includes(f.command) ? keepSplits(g, out) : out;
+  }
+  const split = f.source && build(f.source);
+  const out = solidForm(f, split ? (item) => (item === f.source ? split : build(item)) : build);
+  return split && f.command !== "Wrap" ? keepSplits(split, out) : out;
+}
+function solidForm(f, build) {
   if (f.command === "Wrap") return wrapped(f, build);
   if (f.command === "Draft") return draft(f, build);
   if (f.command === "Intersect") {
@@ -596,6 +608,8 @@ export function formGeometry(f, build) {
 }
 
 export const formCommands = [
+  ...reshapeCommands,
+  ...curveCommands,
   "Wrap",
   "Swept Boss/Base",
   "Swept Cut",
@@ -609,7 +623,9 @@ export const formCommands = [
   "Intersect",
   "Split",
 ];
-export function formPanel(command, { items, item, edit, face }) {
+export function formPanel(command, ctx) {
+  if ([...reshapeCommands, ...curveCommands].includes(command)) return reshapePanel(command, ctx);
+  const { items, item, edit, face } = ctx;
   const base = edit ? item : {},
     groups = [];
   const num = (k, label, d, min = -360, max = 360) => ({

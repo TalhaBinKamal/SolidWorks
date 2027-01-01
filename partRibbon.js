@@ -32,12 +32,13 @@ export const partTabs = {
     "Linear Pattern",
     ["Rib", "Draft", "Shell"],
     ["Wrap", "Dome", "Mirror"],
+    ["Split Line", "Flex", "Move/Copy"],
     "|",
     "Reference Plane",
     ["Combine", "Intersect", "Split"],
     ["Block", "Cylinder", "Sphere"],
     "|",
-    ["Move/Copy", "Edit Feature", "Edit Sketch"],
+    ["Edit Feature", "Edit Sketch"],
   ],
   Sketch: [
     "Sketch",
@@ -110,7 +111,9 @@ export const flyouts = {
     "Mirror",
   ],
   Combine: ["Combine", "Subtract", "Intersect"],
-  Fillet: ["Fillet", "Chamfer"],
+  Fillet: ["Fillet", "Face Fillet", "Chamfer"],
+  Flex: ["Flex", "Deform", "Indent"],
+  "Split Line": ["Split Line", "Projected Curve", "Helix and Spiral"],
   "Reference Plane": ["Reference Plane", "Reference Axis", "Reference Point"],
 };
 export function splitButtons(render, tool) {

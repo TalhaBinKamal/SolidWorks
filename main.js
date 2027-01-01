@@ -8951,7 +8951,7 @@ function workshopContext(command, f, index, edit) {
             } else {
               // Parents keep an id so that later edits to them reach this feature.
               for (const part of result.items)
-                for (const parent of [part.source, part.other, part.profile, part.tool, part.stock, part.section, ...(part.sections || []), ...(part.others || [])])
+                for (const parent of [part.source, part.other, part.path, part.guide, part.profile, part.tool, part.stock, part.section, ...(part.sections || []), ...(part.others || [])])
                   if (parent && doc.items.includes(parent)) featureId(doc, parent);
               const added = structuredClone(result.items);
               for (const source of result.hide || []) source.hidden = true;
@@ -9493,8 +9493,8 @@ function act(n) {
     }
   }
 
-  const in3d = line(item()) && item().space;
-  if (n === "3D Sketch" || (in3d && !inSketchMode && (n === "Edit Sketch" || n === "Edit Feature"))) {
+  const in3d = line(item()) && item().space && !(item().curve && n === "Edit Feature");
+  if (n === "3D Sketch" || (in3d && !item().curve && !inSketchMode && (n === "Edit Sketch" || n === "Edit Feature"))) {
     if (inSketchMode && !endSketch()) return;
     if (propOpen) closePropertyManager();
     if (exploded) return notice("Collapse the exploded view first.");
@@ -9624,6 +9624,7 @@ function act(n) {
   if ((!f || line(f) || f.hidden || isSurface(f)) && [
     "Shell", "Draft", "Dome", "Hole Wizard", "Linear Pattern", "Circular Pattern",
     "Sketch Driven Pattern", "Curve Driven Pattern", "Fill Pattern", "Mirror", "Split", "Intersect",
+    "Split Line", "Flex", "Deform", "Indent", "Face Fillet",
   ].includes(n)) {
     if (propOpen) return notice("Finish or cancel the current command first.");
     const solids = model.children.filter(o => o.visible && o.isMesh && !o.geometry.userData.surface);
@@ -9661,6 +9662,11 @@ function act(n) {
           });
         },
       });
+      if (n === "Fillet" && editBlend == null)
+        picker.faceFillet = () => setTimeout(() => {
+          closePropertyManager();
+          act("Face Fillet");
+        });
       clearFace();
       solidSelection = openBlendPanel(n, picker, propForm, activeUnit(), openPropertyManager,
         () => { solidSelection = null; });
@@ -9688,7 +9694,7 @@ function act(n) {
     const index = sel;
     try {
       if (modifier || pattern) return openFeaturePanel(n);
-      const before = edit && f.source && ["Draft", "Dome", "Split", "Rib"].includes(f.command)
+      const before = edit && f.source && ["Draft", "Dome", "Split", "Rib", "Split Line", "Flex", "Deform", "Indent", "Face Fillet", "Projected Curve"].includes(f.command)
         ? evaluate(f.source).geometry : null;
       return openWorkshop(command, {
         panel: bodyCommands.has(command)

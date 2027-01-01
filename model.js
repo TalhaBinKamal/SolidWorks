@@ -1,3 +1,5 @@
+import { keepSplits, moveSplits } from "./reshape";
+import { spaceOf } from "./curves3d";
 import { profileFrame, throughDepth } from "./extrusion";
 import { applyBlend } from "./edgeBlends";
 import { blockBlend, cavityTool } from "./modifiers";
@@ -719,7 +721,7 @@ function shape(f) {
       return g;
     }
     case "Sketch": {
-      if (f.space) return new T.BufferGeometry().setFromPoints(spaceLines(f.space));
+      if (f.space) return new T.BufferGeometry().setFromPoints(spaceLines(spaceOf(f, geometry)));
       ensureSketchEntities(f);
       let shapes = f.thin
         ? extractThinFeatureShapes(f)
@@ -983,7 +985,7 @@ function solid(f, around, cut) {
         g = attempt(
           op.name || (op.round ? "Fillet" : "Chamfer") + (k + 1),
           { blend: k },
-          () => applyBlend(g, op),
+          () => keepSplits(g, applyBlend(g, op)),
           g,
         );
   };
@@ -1010,6 +1012,7 @@ function solid(f, around, cut) {
     .rotateY(((f.ry || 0) * tau) / 360)
     .rotateZ(((f.rz || 0) * tau) / 360)
     .translate(f.x || 0, f.y || 0, f.z || 0);
+  if (g.userData.splits) moveSplits(g, profileFrame(f));
 
   if (stop)
     g = untilBody(g, stop, {
@@ -1048,9 +1051,9 @@ function solid(f, around, cut) {
           op.item.name || "Feature " + (index + 1),
           { op: index },
           () =>
-            isBodyFeature(op.item)
+            keepSplits(g, isBodyFeature(op.item)
               ? applyBodyFeature(g, op.item, f.ops.slice(0, index), toolMesh)
-              : csg(g, toolMesh(g, op), op.cut ? SUBTRACTION : op.common ? INTERSECTION : ADDITION),
+              : csg(g, toolMesh(g, op), op.cut ? SUBTRACTION : op.common ? INTERSECTION : ADDITION)),
           g,
         );
       blend(index + 1);

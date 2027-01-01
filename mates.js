@@ -1,5 +1,6 @@
 import * as T from "three";
 import { place } from "./featureLinks";
+import { refreshShapes } from "./mateShapes";
 
 // Assembly mates. Each mate keeps the faces, axes and points it was built on.
 // After every edit the components move until all mates hold again.
@@ -10,13 +11,16 @@ const rad = T.MathUtils.degToRad;
 
 export const mateTypes = [
   "Coincident", "Parallel", "Perpendicular", "Tangent", "Concentric", "Lock", "Distance", "Angle",
-  "Symmetric", "Width", "Linear Coupler",
-  "Gear", "Rack Pinion", "Screw", "Hinge",
+  "Symmetric", "Width", "Linear Coupler", "Path",
+  "Cam", "Slot", "Gear", "Rack Pinion", "Screw", "Hinge", "Universal Joint",
 ];
+// How a pin sits in its slot, and how a point sits on its path.
+export const slotModes = ["Free", "Center in slot", "Distance along slot", "Percent along slot"];
+export const pathModes = ["Free", "Distance along path", "Percent along path"];
 export const mateGroups = [
   ["Standard Mates", mateTypes.slice(0, 8)],
-  ["Advanced Mates", mateTypes.slice(8, 11)],
-  ["Mechanical Mates", mateTypes.slice(11)],
+  ["Advanced Mates", mateTypes.slice(8, 12)],
+  ["Mechanical Mates", mateTypes.slice(12)],
 ];
 // What to pick for each mate, in order. "any" takes a face, edge or point.
 export const mateWants = (type) =>
@@ -29,6 +33,10 @@ export const mateWants = (type) =>
     "Rack Pinion": ["direction", "axis"],
     "Linear Coupler": ["direction", "direction"],
     Hinge: ["axis", "axis", "plane", "plane"],
+    Path: ["point", "path"],
+    Cam: ["cam", "any"],
+    Slot: ["slot", "axis"],
+    "Universal Joint": ["axis", "axis"],
   })[type] || ["any", "any"];
 
 // Components that move together: everything inserted from one file.
@@ -45,8 +53,51 @@ export const entityOf = (ref) => {
     o: new V().setFromMatrixPosition(m),
     d: new V().setFromMatrixColumn(m, 2).normalize(),
     x: new V().setFromMatrixColumn(m, 0).normalize(),
+    ...(ref.pts ? pathData(ref) : {}),
+    ...(ref.ring ? { ring: ref.ring.map((p) => new T.Vector2(...p)) } : {}),
+    ...(ref.len ? { len: ref.len } : {}),
   };
 };
+// Paths and outlines stay in the frame of their component while it moves.
+const pathData = (ref) => {
+  const pts = ref.pts.map((p) => new V(...p)), sum = [0];
+  for (let i = 1; i < pts.length; i++) sum.push(sum[i - 1] + pts[i].distanceTo(pts[i - 1]));
+  return { pts, sum };
+};
+const inside = (e, p) => p.clone().applyMatrix4(frameOf(e).invert());
+function nearestOn({ pts, sum }, p) {
+  let best = { d: Infinity };
+  const v = new V(), u = new V();
+  for (let i = 1; i < pts.length; i++) {
+    v.subVectors(pts[i], pts[i - 1]);
+    const t = T.MathUtils.clamp(u.subVectors(p, pts[i - 1]).dot(v) / (v.lengthSq() || 1), 0, 1);
+    const q = pts[i - 1].clone().addScaledVector(v, t), d = q.distanceTo(p);
+    if (d < best.d) best = { d, q, s: sum[i - 1] + t * (sum[i] - sum[i - 1]) };
+  }
+  return best;
+}
+const pointAt = ({ pts, sum }, s) => {
+  const i = Math.max(1, sum.findIndex((x) => x >= s - 1e-9));
+  return pts[i - 1].clone().lerp(pts[i], (s - sum[i - 1]) / (sum[i] - sum[i - 1] || 1));
+};
+// Direction of travel, blended across the points of the path.
+function tangentAt(path, s) {
+  const { pts, sum } = path, total = sum.at(-1), closed = pts[0].distanceTo(pts.at(-1)) < 1e-4;
+  const h = Math.max(total / 400, 1e-3);
+  const at = (x) => pointAt(path, closed ? ((x % total) + total) % total : T.MathUtils.clamp(x, 0, total));
+  return at(s + h).sub(at(s - h)).normalize();
+}
+// Distance from an outline, negative inside it.
+function outside(ring, x, y) {
+  let d = Infinity, within = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const a = ring[j], b = ring[i], u = b.x - a.x, v = b.y - a.y;
+    const t = T.MathUtils.clamp(((x - a.x) * u + (y - a.y) * v) / (u * u + v * v || 1), 0, 1);
+    d = Math.min(d, Math.hypot(x - a.x - t * u, y - a.y - t * v));
+    if (a.y > y !== b.y > y && x < a.x + ((y - a.y) * u) / v) within = !within;
+  }
+  return within ? -d : d;
+}
 const moved = (e, m) => ({
   ...e,
   o: e.o.clone().applyMatrix4(m),
@@ -64,6 +115,8 @@ export function mateProblem(type, ents) {
   if (type === "Tangent" && !ents.slice(0, 2).some((e) => e.kind === "axis" && e.r))
     return "Tangent needs at least one cylindrical face.";
   if (type === "Tangent" && points) return "Tangent needs a cylinder with a face or another cylinder.";
+  if (type === "Cam" && pair[1] === "axis" && Math.abs(ents[0].d.dot(ents[1].d)) < 0.999)
+    return "The follower must be parallel to the axis of the cam.";
   if (type === "Symmetric" && pair[0] !== pair[1])
     return "Symmetric needs two entities of the same kind.";
   return "";
@@ -194,6 +247,49 @@ function residuals(mate, e, L, s, m) {
       out.push((travel(1) * mate.ratioA - travel(0) * mate.ratioB * (mate.reverse ? -1 : 1)) / L);
       break;
     }
+    case "Path": {
+      const p = inside(b, a.o), near = nearestOn(b, p), total = b.sum.at(-1);
+      const s = mate.mode ? T.MathUtils.clamp(mate.mode === 2 ? (total * mate.value) / 100 : mate.value, 0, total) : near.s;
+      vec(p.clone().sub(mate.mode ? pointAt(b, s) : near.q), 1 / L);
+      const turn = frameOf(b), go = tangentAt(b, s).transformDirection(turn);
+      const own = (k) => new V(...k).transformDirection(frameOf(a));
+      if (mate.follow) vec(own(mate.follow).addScaledVector(go, mate.align === -1 ? 1 : -1));
+      if (mate.up) out.push(own(mate.up).dot(new V(...mate.upTo)));
+      break;
+    }
+    case "Cam": {
+      if (b.kind === "plane") {
+        // The flat face rests on the point of the cam that reaches out most.
+        const m = frameOf(a), n = b.d.clone().transformDirection(m.clone().invert()), o = inside(a, b.o);
+        let low = Infinity;
+        for (const p of a.ring) low = Math.min(low, (p.x - o.x) * n.x + (p.y - o.y) * n.y);
+        out.push(low / L);
+        break;
+      }
+      const p = inside(a, b.o);
+      out.push((outside(a.ring, p.x, p.y) - (mate.inner ? -1 : 1) * b.r) / L);
+      break;
+    }
+    case "Slot": {
+      same();
+      const side = a.d.clone().cross(a.x);
+      out.push(gap().dot(side) / L);
+      const along = gap().dot(a.x), half = a.len / 2;
+      const want = mate.mode === 1 ? 0 : mate.mode === 2 ? mate.value - half : mate.mode === 3 ? (a.len * mate.value) / 100 - half : null;
+      if (want != null) out.push((along - T.MathUtils.clamp(want, -half, half)) / L);
+      else if (Math.abs(along) > half) out.push((along - Math.sign(along) * half) / L);
+      break;
+    }
+    case "Universal Joint": {
+      // The two pins of the cross stay square to each other.
+      const own = (x, k) => new V(...k).transformDirection(frameOf(x));
+      out.push(own(a, mate.yoke[0]).dot(own(b, mate.yoke[1])));
+      if (mate.joint) {
+        const at = (x, k) => new V(...k).applyMatrix4(frameOf(x));
+        vec(at(a, mate.joint[0]).sub(at(b, mate.joint[1])), 1 / L);
+      }
+      break;
+    }
     case "Gear":
       out.push(twist(m[0], s[0].d) * mate.ratioA +
         twist(m[1], s[1].d) * mate.ratioB * (mate.reverse ? -1 : 1) * (s[0].d.dot(s[1].d) < 0 ? -1 : 1));
@@ -260,6 +356,19 @@ export function mateDefaults(type, refs, align) {
     x.applyQuaternion(new Q().setFromUnitVectors(b.d, a.d.clone().multiplyScalar(k)));
     out.turn = signed(a.x, x, a.d);
   }
+  if (type === "Universal Joint") {
+    const pin = a.d.clone().cross(b.d);
+    if (pin.length() < 1e-6) pin.copy(a.x);
+    pin.normalize();
+    const own = (e, v) => v.clone().transformDirection(frameOf(e).invert()).toArray();
+    out.yoke = [own(a, pin), own(b, b.d.clone().cross(pin).normalize())];
+    // Where the two shafts come closest.
+    const w = a.o.clone().sub(b.o), k = a.d.dot(b.d), den = 1 - k * k;
+    const s = den < 1e-9 ? -w.dot(a.d) : (k * w.dot(b.d) - w.dot(a.d)) / den;
+    const t = den < 1e-9 ? 0 : (w.dot(b.d) - k * w.dot(a.d)) / den;
+    out.joint = [[0, 0, s], [0, 0, t]];
+  }
+  if (type === "Cam") out.inner = b.kind !== "plane" && a.ring && outside(a.ring, inside(a, b.o).x, inside(a, b.o).y) < -1e-6 || undefined;
   if (type === "Lock") out.pose = frameOf(a).invert().multiply(frameOf(b)).toArray();
   if (type === "Hinge" && e[3]) out.align2 = e[2].d.dot(e[3].d) < 0 ? -1 : 1;
   return out;
@@ -330,7 +439,7 @@ export function mateSystem(doc, mates = activeMates(doc)) {
     const b = bodies.get(key);
     b.items.push(f);
     // Pattern instances follow their seed.
-    if (f.fixed || f.instance) b.fixed = true;
+    if (f.fixed || f.instance || (f.type === "Sketch" && !f.depth && !f.revolve)) b.fixed = true;
   }
   const box = new T.Box3();
   const rows = mates.map((mate) => {
@@ -477,7 +586,7 @@ function unflip(sys, rows, pinned) {
   for (const row of rows) {
     const { mate, keys } = row;
     const pairs = {
-      Coincident: [[0, 1]], Concentric: [[0, 1]], Parallel: [[0, 1]], Distance: [[0, 1]], Screw: [[0, 1]],
+      Coincident: [[0, 1]], Concentric: [[0, 1]], Parallel: [[0, 1]], Distance: [[0, 1]], Screw: [[0, 1]], Slot: [[0, 1]],
       Hinge: [[0, 1], [2, 3, mate.align2 === 1 ? 1 : -1]],
     }[mate.type];
     for (const [i, j, own] of pairs || []) {
@@ -695,6 +804,7 @@ export function settleMates(doc, options) {
   if (doc.mates)
     doc.mates = doc.mates.filter((m) => m.refs.every((r) => !r.body || doc.items.some((f) => f.cadId === r.body)));
   if (!doc.mates?.length) return false;
+  refreshShapes(doc);
   const { sys, failed } = solveMates(doc, options);
   for (const m of doc.mates) {
     const lost = m.refs.some((r) => r.lost);

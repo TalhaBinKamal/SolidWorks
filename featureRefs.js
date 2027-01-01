@@ -71,7 +71,7 @@ function components(f, before = Infinity, prefix = "") {
 }
 const built = new WeakMap();
 const cleared = new Map();
-function solid(item) {
+export function solid(item) {
   const key = JSON.stringify(item);
   if (!cleared.has(key)) {
     if (cleared.size > 60) cleared.clear();
@@ -250,6 +250,8 @@ function motion(ref, where, oldBody, newBody, before) {
     return identity;
   const whole = rigidMotion(a, b);
   if (whole) return whole;
+  // Mates read slots, cams and paths again from the edited component.
+  if (["slot", "cam", "path"].includes(ref.kind)) return pose(b).multiply(pose(a).invert());
   const plane = planeOf(where);
   const list = components(a),
     next = new Map(components(b).map((c) => [c.key, c]));

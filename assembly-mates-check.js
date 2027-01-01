@@ -188,6 +188,85 @@ try {
     edit(doc, () => doc.items.pop());
     assert.equal(doc.mates.length, 1);
   });
+  const { slotOf, camOf, sketchRef, pathOfEdge } = await server.ssrLoadModule("/mateShapes.js");
+  const { meshTriangles } = await server.ssrLoadModule("/faces.js");
+  const wallOf = (f, axis = 2) => meshTriangles(geometry(f)).findIndex((t) => t.normal.lengthSq() && Math.abs(t.normal.toArray()[axis]) < 1e-3);
+  const plateWithSlot = () => ({ type: "Sketch", name: "Plate", plane: "Front", depth: 8, fixed: true, entities: [
+    { id: "e1", kind: "rect", x1: -50, y1: -20, x2: 50, y2: 20 }, { id: "e2", kind: "slot", x1: -20, y1: 0, x2: 20, y2: 0, r: 5 }] });
+  const shapeRef = (doc, f, found) => ({ ...attach(doc, { matrix: found.matrix }, f, found.kind), ...found, kind: found.kind });
+  check("slot mate centers a pin, follows the slot and limits travel", () => {
+    const doc = { items: [plateWithSlot(), cyl("Pin", 5, 20, { rx: 90, x: 13, y: 9, z: 2 })] };
+    const g = geometry(doc.items[0]);
+    const inner = meshTriangles(g).findIndex((t) => t.normal.lengthSq() && Math.abs(t.normal.z) < 1e-3 && t.verts.every((v) => Math.abs(v.x) < 30));
+    const slot = slotOf(g, inner);
+    near(slot.len, 40, 0.05); near(slot.r, 5, 0.05);
+    const pin = () => ref(doc, doc.items[1], "axis", [doc.items[1].x, doc.items[1].y, 0], [0, 0, 1], 5);
+    const m = mate(doc, "Slot", [shapeRef(doc, doc.items[0], slot), pin()], { mode: 1 });
+    assert.ok(!m.error); near(doc.items[1].x, 0); near(doc.items[1].y, 0);
+    edit(doc, () => Object.assign(doc.mates[0], { mode: 3, value: 100 }));
+    near(Math.abs(doc.items[1].x), 20, 0.05);
+    edit(doc, () => { Object.assign(doc.mates[0], { mode: 0 }); doc.items[1].x = 60; }, { pinned: rigidKey(doc.items[1]) });
+    near(doc.items[1].x, 20, 0.05);
+    edit(doc, () => Object.assign(doc.items[0].entities[1], { y1: 6, y2: 6 }));
+    near(doc.items[1].y, 6);
+  });
+  check("cam mate lifts a flat and a roller follower as the cam turns", () => {
+    for (const roller of [false, true]) {
+      const cam = { type: "Sketch", name: "Cam", plane: "Front", depth: 10, entities: [{ id: "e1", kind: "ellipse", controls: [[0, 0], [30, 0], [0, 15]] }] };
+      const doc = { items: [block("Base", 10, 10, 10, { fixed: true, z: -40 }), cam, roller ? cyl("Roller", 6, 12, { rx: 90, y: 40, z: 5 }) : block("Tappet", 8, 20, 8, { y: 60, z: 5 })] };
+      const g = geometry(cam), r = [...doc.items];
+      // The cam turns about its center, the follower slides along Y.
+      mate(doc, "Concentric", [ref(doc, r[0], "axis", [0, 0, 0], [0, 0, 1]), ref(doc, r[1], "axis", [0, 0, 0], [0, 0, 1])]);
+      mate(doc, "Coincident", [ref(doc, r[0], "plane", [0, 0, 0], [0, 0, 1]), ref(doc, r[1], "plane", [0, 0, 0], [0, 0, 1])]);
+      mate(doc, "Coincident", [ref(doc, r[0], "plane", [0, 0, 0], [1, 0, 0]), ref(doc, r[2], "plane", [0, 0, 0], [1, 0, 0])]);
+      mate(doc, "Coincident", [ref(doc, r[0], "plane", [0, 0, 5], [0, 0, 1]), ref(doc, r[2], "plane", [0, 0, 5], [0, 0, 1])]);
+      const camRef = shapeRef(doc, doc.items[1], camOf(g, wallOf(cam)));
+      const m = mate(doc, "Cam", [camRef, roller ? ref(doc, r[2], "axis", [0, 40, 5], [0, 0, 1], 6) : ref(doc, r[2], "plane", [0, 50, 5], [0, -1, 0])]);
+      assert.ok(!m.error);
+      const low = () => bounds(doc.items[2]).min.y;
+      near(low(), 15, 0.05);
+      edit(doc, () => (doc.items[1].rz = 90), { pinned: rigidKey(doc.items[1]) });
+      near(low(), 30, 0.05);
+    }
+  });
+  check("path mate keeps a vertex on a curve and turns the component with it", () => {
+    const doc = { items: [
+      { type: "Sketch", name: "Path", plane: "Top", entities: [{ id: "e1", kind: "arc", x1: 50, y1: 0, x2: -50, y2: 0, x3: 0, y3: 50 }] },
+      block("Car", 10, 6, 4, { x: 20, y: 20, z: 30 }), block("Base", 5, 5, 5, { fixed: true, y: -60 })] };
+    const car = doc.items[1];
+    const at = ref(doc, car, "point", [20, 20, 30], [0, 0, 1]);
+    const m = mate(doc, "Path", [at, sketchRef(doc, doc.items[0])], { mode: 2, value: 50, follow: [1, 0, 0] });
+    assert.ok(!m.error, m.error);
+    near(doc.items[1].x, 0, 0.05); near(doc.items[1].y, 0, 0.05); near(Math.abs(doc.items[1].z), 50, 0.05);
+    edit(doc, () => (doc.mates[0].value = 25));
+    near(Math.hypot(doc.items[1].x, doc.items[1].z), 50, 0.05); near(Math.abs(doc.items[1].x), 50 * Math.SQRT1_2, 0.1);
+    edit(doc, () => Object.assign(doc.items[0].entities[0], { x1: 30, x2: -30, y3: 30 }));
+    near(Math.hypot(doc.items[1].x, doc.items[1].z), 30, 0.05);
+  });
+  check("universal joint turns the second shaft with the varying speed of a real one", () => {
+    const beta = Math.PI / 6;
+    const doc = { items: [block("Base", 5, 5, 5, { fixed: true, y: -60 }), cyl("In", 4, 40, { rz: 90, x: -20 }), cyl("Out", 4, 40, { rz: 90 + 30, x: 20 * Math.cos(beta), y: 20 * Math.sin(beta) })] };
+    const d2 = [Math.cos(beta), Math.sin(beta), 0];
+    const axis = (i, o, d) => ref(doc, doc.items[i], "axis", o, d, 4);
+    for (const [i, d] of [[1, [1, 0, 0]], [2, d2]]) {
+      mate(doc, "Concentric", [axis(0, [0, 0, 0], d), axis(i, [0, 0, 0], d)]);
+      mate(doc, "Coincident", [ref(doc, doc.items[0], "plane", [0, 0, 0], d), ref(doc, doc.items[i], "plane", [0, 0, 0], d)]);
+    }
+    const m = mate(doc, "Universal Joint", [axis(1, [-20, 0, 0], [1, 0, 0]), axis(2, [20 * d2[0], 20 * d2[1], 0], d2)]);
+    assert.ok(!m.error); assert.equal(freedom(doc).get(rigidKey(doc.items[2])), 1);
+    const sys = mateSystem(doc), turn = (k, d) => { const q = new T.Quaternion().setFromRotationMatrix(sys.bodies.get(rigidKey(doc.items[k])).m); return 2 * Math.atan2(q.x * d[0] + q.y * d[1] + q.z * d[2], q.w); };
+    for (const a of [0.25, 0.5, Math.PI / 4]) driveMates(sys, [{ key: rigidKey(doc.items[1]), axis: { o: new V(), d: new V(1, 0, 0) }, angle: a }]);
+    near(turn(1, [1, 0, 0]), Math.PI / 4, 1e-3);
+    const out = Math.abs(Math.tan(turn(2, d2)));
+    assert.ok(Math.min(Math.abs(out - Math.cos(beta)), Math.abs(out - 1 / Math.cos(beta))) < 2e-3, String(out));
+  });
+  check("tangent and slot mates read a changed diameter", () => {
+    const doc = { items: [block("Table", 80, 10, 80, { fixed: true }), cyl("Roller", 10, 30, { rx: 90, y: 40 })] };
+    mate(doc, "Tangent", [face(doc, doc.items[0], [0, 1, 0]), ref(doc, doc.items[1], "axis", [0, 40, 0], [0, 0, 1], 10)]);
+    near(bounds(doc.items[1]).min.y, 5, 0.03);
+    edit(doc, () => (doc.items[1].radius = 16));
+    near(doc.items[1].y, 21, 0.03);
+  });
   console.log("Mate checks: " + passed + " passed, " + failed + " failed");
   if (failed) process.exitCode = 1;
 } finally {

@@ -123,6 +123,48 @@ try {
   assert.match((await p.textContent("#modal .mp-table")).replace(/\s+/g, " "), /1Base12Lid2/);
   await p.click("#modal .primary");
 
+  // A pin in a slot, through the panel.
+  await newAssembly();
+  await insert("Plate", { type: "Sketch", plane: "Front", depth: 10, entities: [
+    { id: "e1", kind: "rect", x1: -60, y1: -30, x2: 60, y2: 30 }, { id: "e2", kind: "slot", x1: -25, y1: 0, x2: 25, y2: 0, r: 10 }] });
+  await insert("Pin", { type: "Cylinder", radius: 10, height: 30, rx: 90, x: 110, z: 5 });
+  await tab("Assembly");
+  await cmd("Mate");
+  await choose("type", "Slot");
+  // Look down into the slot until its lower wall shows.
+  await p.keyboard.press("Control+7");
+  await p.waitForTimeout(400);
+  await p.mouse.click(640, 410);
+  await p.mouse.click(1020, 570);
+  await choose("slotMode", "Center in slot");
+  assert.match(await status(), /^Slot/);
+  await ok();
+  await cancel();
+  near((await items())[1].x, 0, 0.01, "pin centered in its slot");
+  // A carriage whose corner follows a sketch.
+  await newAssembly();
+  await insert("Rail", { type: "Block", width: 10, height: 10, depth: 10, y: -80 });
+  await insert("Car", { type: "Block", width: 30, height: 20, depth: 10, x: 0, y: 60 });
+  const d0 = await doc();
+  d0.items.push({ type: "Sketch", name: "Track", plane: "Front", entities: [{ id: "e1", kind: "line", x1: -80, y1: 0, x2: 80, y2: 0 }] });
+  await p.locator("#file").setInputFiles({ name: "Track.scadweb", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ ...d0, name: "Track" })) });
+  await p.waitForFunction(() => JSON.parse(localStorage.cad1).name === "Track");
+  await tab("Assembly");
+  await cmd("Mate");
+  await choose("type", "Path");
+  await view(1);
+  await p.keyboard.press("f");
+  await p.waitForTimeout(300);
+  await p.mouse.click(729, 288);
+  await p.mouse.click(600, 435);
+  await choose("pathMode", "Percent along path");
+  await field("percent").fill("25");
+  assert.match(await status(), /^Path/);
+  await ok();
+  await cancel();
+  const car = (await items())[1];
+  near(Math.abs(car.x - 15), 40, 0.01, "corner a quarter along the track");
+  near(car.y, 10, 0.01, "corner on the track");
   // A rotary motor turns a shaft inside its concentric mate.
   await newAssembly();
   await insert("Hub", { type: "Cylinder", radius: 20, height: 20 });

@@ -170,7 +170,7 @@ export function updateFeatures(doc, before, synced = new Set()) {
 }
 
 export function inputSketches(part, items) {
-  if (part?.type !== "Form") return [];
+  if (part?.type !== "Form" && !part?.curve) return [];
   const refs = [part.path, part.profile, part.guide, ...(part.sections || []), ...(part.guides || [])];
   return refs
     .filter((r) => r?.cadId)

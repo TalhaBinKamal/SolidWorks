@@ -51,7 +51,7 @@ export function openBlendPanel(
   const dim = (text, value) => ({ label: text + " (" + unit.len + ")", value: shown(value), min: 0.001 * unit.factor });
   const solid = !!picker.allLabel && "previous" in picker;
   const kinds = round
-    ? ["Constant size", "Multiple radius", "Variable size", "Full round"]
+    ? ["Constant size", "Multiple radius", "Variable size", "Full round", ...(picker.faceFillet ? ["Face fillet"] : [])]
     : ["Angle distance", "Distance distance", "Vertex"];
   const kind = !was ? 0
     : round ? (was.full ? 3 : was.variable ? 2 : was.sizes ? 1 : 0)
@@ -111,6 +111,7 @@ export function openBlendPanel(
   function update(raw) {
     const message = form.querySelector(".work-status"),
       ok = form.querySelector(".pm-ok");
+    if (raw.kind === 4) return picker.faceFillet();
     layout(raw);
     message.classList.remove("invalid");
     ok.disabled = true;

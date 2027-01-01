@@ -103,6 +103,13 @@ export const partIcons = {
     arc + ring(8, 13, 3) + ring(15, 7, 3) + ring(22, 13, 3),
   "Reference Axis": path("M3 25 27 4") + dot(8, 21) + dot(22, 8),
   "Reference Point": ring(15, 15, 4) + path("M15 3V27M3 15H27"),
+  "Helix and Spiral": path("M6 26Q2 20 15 20T24 15Q24 12 15 13T6 9Q7 5 15 6T24 3", "#165ac0", 2) + path("M15 28V2", "#8a97a8", 1),
+  "Projected Curve": path("M3 24Q9 17 15 22T27 19", "#165ac0", 2.4) + path("M5 9Q11 3 16 8T27 5", "#8a97a8", 1.6) + path("M5 11V19M16 10V18M27 7V15", "#e78512", 1.2),
+  "Split Line": solid(box) + path("M14 5 8 8.5 10 14.5V24", "#d53319", 2.2),
+  Flex: solid('<path d="M3 25V16Q3 5 15 5T27 16V25H20V17Q20 12 15 12T10 17V25Z" fill="url(#sw-gold)"/>') + path("M1 28H12M18 28H29", "#165ac0", 1.4),
+  Deform: solid('<path d="M2 20Q9 20 11 12 15 2 19 12 21 20 28 20V27H2Z" fill="url(#sw-gold)"/>') + green("M15 17V7M11 11 15 6 19 11"),
+  Indent: solid('<path d="M2 9H8V22H22V9H28V14H26V26H4V14H2Z" fill="url(#sw-gold)"/><path d="M10 2H20V20H10Z" fill="url(#sw-blue)"/>'),
+  "Face Fillet": solid('<path d="M3 26V6H11Q25 7 26 20V26Z" fill="url(#sw-gold)"/>') + path("M11 6Q25 7 26 20", "#d53319", 2.4),
   Draft: draft,
   Dome: solid(
     box + '<path d="M5 11C5 -2 24 -2 25 11Q16 19 5 11Z" fill="url(#sw-gold)"/>',

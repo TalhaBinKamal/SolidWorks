@@ -277,6 +277,10 @@ export function openWorkshop(cmd, ctx) {
               new T.LineBasicMaterial({ color: 0x604e27 }),
             ),
           );
+          if (f.curve) {
+            previewGroup.add(new T.LineSegments(g, new T.LineBasicMaterial({ color: 0xd06a00 })));
+            continue;
+          }
           previewGroup.add(mesh);
           decorations(mesh, f);
         }
@@ -290,7 +294,7 @@ export function openWorkshop(cmd, ctx) {
         !result.inspect &&
         result.items.length &&
         !result.copies &&
-        result.items.every((f) => !isSurface(f))
+        result.items.every((f) => !isSurface(f) && !f.curve)
       ) {
         const parts = previewGroup.children.filter((o) => o.isMesh);
         const mp = massProperties(parts, ctx.doc.material);
