@@ -504,32 +504,6 @@ export function pushHistoryToDisk(snapshotJson, projectKey) {
   return id;
 }
 
-export async function readHistoryFromDisk(id) {
-  const db = await openDB();
-  if (!db) return null;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STORE_HISTORY, "readonly");
-      const req = tx.objectStore(STORE_HISTORY).get(id);
-      req.onsuccess = () => resolve(req.result?.json || null);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
-export function deleteHistoryFromDisk(id) {
-  if (!id) return;
-  openDB().then((db) => {
-    if (!db) return;
-    try {
-      const tx = db.transaction(STORE_HISTORY, "readwrite");
-      tx.objectStore(STORE_HISTORY).delete(id);
-    } catch {}
-  });
-}
-
 export async function clearHistoryOnDisk() {
   const db = await openDB();
   if (!db) return;
@@ -700,27 +674,6 @@ export async function clearUnusedDiskMeshes(doc) {
     };
     tx.oncomplete = () => resolve(removed);
     tx.onabort = () => resolve(0);
-  });
-}
-
-export async function clearAllLocalDisk() {
-  ramMeshes.clear();
-  const db = await openDB();
-  if (!db) return;
-  await new Promise((resolve) => {
-    try {
-      const tx = db.transaction(
-        [STORE_MESHES, STORE_PROJECT, STORE_HISTORY],
-        "readwrite",
-      );
-      tx.objectStore(STORE_MESHES).clear();
-      tx.objectStore(STORE_PROJECT).clear();
-      tx.objectStore(STORE_HISTORY).clear();
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
   });
 }
 

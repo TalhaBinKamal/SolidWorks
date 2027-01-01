@@ -3,8 +3,6 @@ import { arc } from "./sketchCurves";
 import { nextEntId } from "./sketcher";
 import { lawPose, setLaw } from "./curveForms";
 
-const formTitles = { parabola: "Parabola", conic: "Conic", bezier: "Spline" };
-const formName = (e) => e.law ? (e.law.type === "ellipse" ? "Partial Ellipse" : "Equation Driven Curve") : formTitles[e.form];
 const turn360 = (a) => ((a % 360) + 360) % 360;
 // The ellipse of an arc in sketch coordinates. Scaling the curve scales its radii.
 function ellipseArc(e) {

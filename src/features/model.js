@@ -14,6 +14,7 @@ import { gussetOutline } from "../weldments/weldPanels";
 import { applyBodyFeature, isBodyFeature } from "./bodyFeatures";
 import { cutSheet, inState, unrolled } from "../sheetMetal/sheetUnroll";
 import { csg, moveFaces, planeCut, untilBody, withMesh } from "../geometry/solidOps";
+import { getMaterial } from "./materials";
 import { resolveMeshSync } from "../files/diskStore.js";
 import * as T from "three";
 import { Brush, Evaluator, SUBTRACTION, ADDITION, INTERSECTION } from "three-bvh-csg";
@@ -25,92 +26,6 @@ import {
 } from "../sketch/sketcher";
 
 const tau = Math.PI * 2;
-
-export const MATERIALS = [
-  {
-    name: "Plain Carbon Steel",
-    category: "Steel",
-    density: 7.8,
-    color: "#bfc7d0",
-    specular: 0x626b75,
-    shininess: 46,
-  },
-  {
-    name: "AISI 304",
-    category: "Steel",
-    density: 8.0,
-    color: "#cfd6de",
-    specular: 0x85909e,
-    shininess: 72,
-  },
-  {
-    name: "Cast Carbon Steel",
-    category: "Steel",
-    density: 7.8,
-    color: "#9ba5b0",
-    specular: 0x3b424a,
-    shininess: 22,
-  },
-  {
-    name: "6061 Alloy",
-    category: "Aluminum Alloys",
-    density: 2.7,
-    color: "#d6dde5",
-    specular: 0x909aa6,
-    shininess: 68,
-  },
-  {
-    name: "Brass",
-    category: "Copper Alloys",
-    density: 8.5,
-    color: "#d6b359",
-    specular: 0x967c35,
-    shininess: 78,
-  },
-  {
-    name: "Copper",
-    category: "Copper Alloys",
-    density: 8.9,
-    color: "#c97c57",
-    specular: 0x8f563a,
-    shininess: 64,
-  },
-  {
-    name: "Titanium",
-    category: "Other Metals",
-    density: 4.5,
-    color: "#adb4bc",
-    specular: 0x6d747d,
-    shininess: 54,
-  },
-  {
-    name: "ABS",
-    category: "Plastics",
-    density: 1.02,
-    color: "#e6e8eb",
-    specular: 0x454545,
-    shininess: 35,
-  },
-  {
-    name: "Acrylic (Medium-high impact)",
-    category: "Plastics",
-    density: 1.2,
-    color: "#5b92cc",
-    specular: 0x7098c4,
-    shininess: 85,
-  },
-  {
-    name: "Matte Rubber",
-    category: "Rubber",
-    density: 1.15,
-    color: "#3e434a",
-    specular: 0x1a1c1f,
-    shininess: 8,
-  },
-];
-
-export const getMaterial = (name) =>
-  MATERIALS.find((m) => m.name === name) || MATERIALS[0];
 
 export const example = () => ({
   name: "Bearing Support",
@@ -416,18 +331,6 @@ function makeRoundedBox(w, h, d, fillet = 0, chamfer = 0) {
   }
   return extrudeShape(s, d, fillet > 0 ? r * 0.45 : 0, chamfer > 0 ? r * 0.45 : 0)
     .translate(0, 0, -d / 2);
-}
-
-function makeSlotShape(a, b, radius) {
-  const s = new T.Shape();
-  const dx = b[0] - a[0],
-    dy = b[1] - a[1];
-  const ang = Math.atan2(dy, dx);
-  const r = Math.max(radius || 8, 1);
-  s.absarc(a[0], a[1], r, ang + Math.PI / 2, ang + (3 * Math.PI) / 2, false);
-  s.absarc(b[0], b[1], r, ang - Math.PI / 2, ang + Math.PI / 2, false);
-  s.closePath();
-  return s;
 }
 
 function shape(f) {

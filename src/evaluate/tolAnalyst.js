@@ -1,10 +1,6 @@
-import * as T from "three";
 import { bodyFeatures, liveFeature, sameFace, scheme } from "./dimxpert";
 import { components } from "../assembly/assembly";
 
-// TolAnalyst: how far a distance between two parts of an assembly can move
-// within the DimXpert tolerances, in the worst case and statistically (RSS).
-const V = T.Vector3;
 const need = (ok, text) => {
   if (!ok) throw Error(text);
 };

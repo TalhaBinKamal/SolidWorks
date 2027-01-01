@@ -576,25 +576,6 @@ function propagate(sketch, byId) {
   }
 }
 
-// ============================================================================
-// SKETCH TOOLS: FILLET, TRIM, OFFSET, MIRROR
-// ============================================================================
-export function applySketchFillet(sketch, radius = 5, targetId = null) {
-  ensureSketchEntities(sketch);
-  let applied = false;
-  for (const e of sketch.entities) {
-    if (targetId && e.id !== targetId) continue;
-    if (e.kind === "rect") {
-      const maxR = Math.min(Math.abs(e.x2 - e.x1), Math.abs(e.y2 - e.y1)) * 0.45;
-      const r = Math.min(radius, maxR);
-      e.fillets = [r, r, r, r];
-      applied = true;
-    }
-  }
-  if (applied) solveSketch(sketch);
-  return applied;
-}
-
 export function offsetSketchEntity(sketch, targetId, distance = 8, bidirectional = false) {
   ensureSketchEntities(sketch);
   const src = sketch.entities.find((e) => e.id === targetId) || sketch.entities[0];
@@ -1017,13 +998,6 @@ function centeredThinShapes(f, thickness = 3) {
   return shapes;
 }
 
-export function getSketchCenterlineAxisX(f) {
-  ensureSketchEntities(f);
-  const cl = f.entities.find((e) => e.kind === "centerline");
-  if (!cl) return null;
-  return (cl.x1 + cl.x2) / 2;
-}
-
 export function getSketchBoundsX(f) {
   let shapes = extractSketchShapes(f);
   // An open profile can still turn into a thin body.
@@ -1037,20 +1011,6 @@ export function getSketchBoundsX(f) {
     }
   }
   return minX < Infinity ? { minX, maxX } : null;
-}
-
-export function getSketchLoops2D(f) {
-  const shapes = extractSketchShapes(f);
-  const loops = [];
-  for (const s of shapes) {
-    const outer = s.getPoints(64).map((p) => [p.x, p.y]);
-    if (outer.length >= 3) loops.push(outer);
-    for (const h of s.holes || []) {
-      const holePts = h.getPoints(48).map((p) => [p.x, p.y]);
-      if (holePts.length >= 3) loops.push(holePts);
-    }
-  }
-  return loops;
 }
 
 // ============================================================================

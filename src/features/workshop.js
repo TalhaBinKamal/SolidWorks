@@ -3,16 +3,7 @@ import * as T from "three";
 import { profileFrame } from "./extrusion";
 import { sketchAxis } from "../surfaces/surfaces";
 import { faceRef } from "../geometry/solidOps";
-import {
-  edges,
-  sheetFrame,
-  sheetLayout,
-  nearestEdge,
-  straightEdges,
-  edgeName,
-  openProfile,
-  blank,
-} from "../sheetMetal/sheetMetal";
+import { sheetFrame, sheetLayout, nearestEdge, straightEdges, edgeName, openProfile } from "../sheetMetal/sheetMetal";
 import { miterPanel, foldPanel, loftedBendPanel, foldName } from "../sheetMetal/sheetCommands";
 import { cornerPanel, crossBreakPanel } from "../sheetMetal/sheetFeaturePanels";
 import { replacePanel, freeformPanel, untrimPanel } from "../surfaces/surfaceEditPanels";

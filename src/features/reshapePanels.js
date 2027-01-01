@@ -1,4 +1,3 @@
-import * as T from "three";
 import { profileFrame } from "./extrusion";
 import { extractSketchShapes } from "../sketch/sketcher";
 import { circleOf, curveCommands, curveLength, helixSize } from "../geometry/curves3d";

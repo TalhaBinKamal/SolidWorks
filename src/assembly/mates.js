@@ -17,11 +17,6 @@ export const mateTypes = [
 // How a pin sits in its slot, and how a point sits on its path.
 export const slotModes = ["Free", "Center in slot", "Distance along slot", "Percent along slot"];
 export const pathModes = ["Free", "Distance along path", "Percent along path"];
-export const mateGroups = [
-  ["Standard Mates", mateTypes.slice(0, 8)],
-  ["Advanced Mates", mateTypes.slice(8, 12)],
-  ["Mechanical Mates", mateTypes.slice(12)],
-];
 // What to pick for each mate, in order. "any" takes a face, edge or point.
 export const mateWants = (type) =>
   ({

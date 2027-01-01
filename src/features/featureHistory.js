@@ -1,3 +1,5 @@
+import { lostReference } from "./featureRefs";
+
 // Edits to the features inside a body. A hole from the Hole Wizard can span
 // several operations, so it is always handled as one feature.
 export const span = (f, index) => f.ops[index].holeSpec?.count || 1;
@@ -55,4 +57,24 @@ export function dependents(f, index) {
   return f.ops
     .filter((op) => op.item.seeds?.some((id) => id != null && ids.includes(id)))
     .map((op) => op.item.name);
+}
+
+// What's Wrong entries for one body. `issues` come from the rebuild.
+export function featureIssues(f, issues = []) {
+  const out = issues.map((i) => ({
+    name: i.name || f.name,
+    message: i.message,
+    error: true,
+    op: i.op,
+    blend: i.blend,
+  }));
+  const lost = lostReference(f);
+  if (lost) out.push({ name: f.name, message: lost });
+  if (f.driveError) out.push({ name: f.name, message: f.driveError, error: true });
+  f.ops?.forEach((op, k) => {
+    const message = !op.suppressed && lostReference(op.item);
+    if (message && !out.some((i) => i.op === k))
+      out.push({ name: op.item.name || "Feature", message, op: k });
+  });
+  return out;
 }

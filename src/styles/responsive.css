@@ -1,0 +1,18 @@
+/* Parts of the window hidden or narrowed on small screens */
+
+@media (max-width: 1020px) {
+  #search-wrap {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  #title,
+  #brand small,
+  #coords {
+    display: none;
+  }
+  aside#left-pane {
+    width: 196px;
+  }
+}

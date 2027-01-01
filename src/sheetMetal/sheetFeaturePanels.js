@@ -1,11 +1,10 @@
 import * as T from "three";
-import { profileFrame } from "../features/extrusion";
-import { blank, bendSpec, cornerProblem, cornerTypes, edgeName, sheetGeometry, straightEdges } from "./sheetMetal";
+import { blank, bendSpec, cornerProblem, cornerTypes, edgeName, straightEdges } from "./sheetMetal";
 import { finish, plain, theSheet } from "./sheetCommands";
 import { formFields, formTypes, ripDirections, sheetFeatureTypes, ventParts } from "./sheetFeatures";
 
 // Closed Corner, Cross-Break, Rip, Vent and Forming Tool.
-const V = T.Vector3, M = T.Matrix4;
+const M = T.Matrix4;
 const need = (ok, text) => {
   if (!ok) throw Error(text);
 };

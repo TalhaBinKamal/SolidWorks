@@ -1,3 +1,4 @@
+// Opens STEP, IGES and BREP files with OpenCascade, in a worker.
 export async function openIges(file) {
   const ext = (file.name.split(".").pop() || "IGES").toUpperCase();
   const label = /^ST(EP|P)$/.test(ext)

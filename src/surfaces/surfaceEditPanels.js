@@ -1,4 +1,3 @@
-import * as T from "three";
 import { geometry } from "../features/model";
 import { featureBody } from "../sheetMetal/sheetFeaturePanels";
 import { faceRef } from "../geometry/solidOps";

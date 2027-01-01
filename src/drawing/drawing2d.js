@@ -1,4 +1,4 @@
-import { modelMaterial } from "../features/bodyMaterials.js";
+import { modelMaterial } from "../features/materials.js";
 import { sheetSketch, sheetDimensionSvg } from "./sheetDimensions";
 import { sheetsOf } from "./drawingSheets";
 import { scaleText, onCircle } from "./drawingViews";

@@ -665,4 +665,3 @@ export function billOfMaterials(doc) {
   }
   return [...rows.values()];
 }
-export const assemblyPlane = (name) => profileFrame({ plane: name }).toArray();

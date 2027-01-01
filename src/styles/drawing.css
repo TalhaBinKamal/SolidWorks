@@ -1,0 +1,87 @@
+/* Drawing sheets and printing */
+
+/* Drawing Sheet Dialog */
+dialog#sheet {
+  width: min(95vw, 122vh);
+  max-height: 95vh;
+  padding: 0;
+  border: 1px solid #7388a3;
+  background: #dce3ee;
+  box-shadow: 0 14px 44px rgba(10, 22, 40, 0.45);
+}
+
+#sheet section {
+  display: flex;
+  align-items: center;
+  padding: 5px 10px;
+  background: linear-gradient(180deg, #ffffff, #d1deef);
+  border-bottom: 1px solid #96acc9;
+}
+
+#sheet b {
+  flex: 1;
+  color: #183459;
+}
+
+#sheet button {
+  border: 1px solid #8a9db5;
+  background: linear-gradient(180deg, #ffffff, #dce4f0);
+  margin-left: 6px;
+  padding: 4px 12px;
+}
+
+#sheet button:hover {
+  background: linear-gradient(180deg, #fff4c8, #f8ca5e);
+  border-color: #cc9430;
+}
+
+#sheet canvas {
+  position: static;
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* Standalone Interactive 2D Engineering Drawing (.SLDDRW) Viewport */
+#sheet2d-wrap {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: radial-gradient(circle at 50% 45%, #e6ebf2 0%, #cdd5e0 100%);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#sheet2d {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: default;
+  touch-action: none;
+}
+
+#sheet2d.drawing-tool {
+  cursor: crosshair;
+}
+
+#sheet2d .paper-shadow {
+  filter: drop-shadow(0 5px 16px rgba(24, 38, 58, 0.28));
+}
+
+.print-sheet { display: none; }
+@media print {
+  html:has(#print-sheet), body:has(#print-sheet) {
+    display: block;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+    background: white;
+  }
+  body:has(#print-sheet) > :not(.print-sheet) { display: none !important; }
+  .print-sheet { display: block; width: 100%; height: auto; }
+}
+
+#sheet2d .sw-dim[data-dim-idx] { cursor: pointer; }
+#sheet2d .sw-dim[data-dim-idx]:hover rect { fill: #fff2bb; }

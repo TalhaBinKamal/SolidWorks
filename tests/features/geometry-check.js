@@ -367,7 +367,7 @@ try {
   );
 
   // Test the exported topology, independent of how smooth the viewport looks.
-  const { exportDocument } = await server.ssrLoadModule("/src/files/fileio.js");
+  const { exportDocument } = await server.ssrLoadModule("/src/files/exportDocument.js");
   const stock = { type: "Block", height: 30, width: 60, depth: 42 };
   const shaft = { type: "Cylinder", height: 50, radius: 6 };
   const sketch = {

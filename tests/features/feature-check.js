@@ -349,7 +349,7 @@ try {
   slot.dimensions.push(width);
   solveSketch(slot);
   near(measureDimension(slot, width), 16);
-  const { exportDocument } = await server.ssrLoadModule("/src/files/fileio.js");
+  const { exportDocument } = await server.ssrLoadModule("/src/files/exportDocument.js");
   const { blob } = await exportDocument({
     formatId: "dxf",
     doc: { items: [sketch(circle, arc, ...slot.entities)] },
