@@ -3,6 +3,7 @@ import {
   measureDimension,
   resolveReference,
 } from "./dimensions";
+import { bezierBends, lawEntity } from "./curveForms";
 
 // Nonlinear constraint solver for sketches. Every relation and driving
 // dimension becomes a residual that is zero when satisfied. A minimum-change
@@ -183,8 +184,8 @@ function relationResidual(sk, rel, byId, joined) {
         ? points(vertex(a, rel.endA - 1), vertex(b, rel.endB - 1))
         : points(vertex(a, 1), vertex(b, 0));
   }
-  if (type === "Pattern") return patternResidual(sk, rel, byId);
   if (isGenerated(rel)) return null;
+  if (type === "Pattern") return patternResidual(sk, rel, byId);
   if (type === "Offset") {
     if (!a || !b || !offsetMeasure(a, b)) return null;
     const [c, d] = [byId.get(rel.c), byId.get(rel.d)];
@@ -512,6 +513,13 @@ function dimensionResidual(sk, d, byId) {
 
 // Conditions that keep an entity's own shape valid.
 function shapeResidual(e) {
+  // An equation keeps its real size, whatever else moves.
+  if (e.law?.type === "equation") {
+    const size = lawEntity(e.law).controls;
+    const span = dist(size[0], size[2]);
+    return () => [dist(e.controls[0], e.controls[2]) - span];
+  }
+  if (e.form === "bezier" && e.controls.length > 4) return () => bezierBends(e.controls);
   if (e.kind === "ellipse")
     return () => {
       const [c, a, b] = e.controls;
@@ -543,7 +551,7 @@ function shapeResidual(e) {
 }
 
 // Linked offsets that are rebuilt from their source after each solve.
-export const isGenerated = (r) => r.type === "Offset" && !!r.side;
+export const isGenerated = (r) => (r.type === "Offset" && !!r.side) || !!r.generated;
 
 export function relationIds(rel) {
   return ["a", "b", "c", "d", "e"]

@@ -520,11 +520,13 @@ export function editPanel(cmd, sk, ids, unit) {
       if (link && targets.length * nx * ny > 150)
         throw Error("Clear Link to original for more than 150 pattern entities.");
       const copies = new Map();
-      // A rebuilt offset changes shape, so copies of it stay independent.
-      const rebuilt = new Set(
-        sk.relations.filter(isGenerated).map((r) => r.b),
-      );
-      const linkable = targets.filter((e) => !rebuilt.has(e.id));
+      // A rebuilt or fitted curve changes its points, so copies are redrawn.
+      const rebuilt = new Set([
+        ...sk.relations.filter(isGenerated).map((r) => r.b),
+        ...targets.filter((e) => e.fitted && !e.law).map((e) => e.id),
+      ]);
+      const steady = targets.filter((e) => !rebuilt.has(e.id));
+      const linkable = [...steady, ...targets.filter((e) => rebuilt.has(e.id))];
       for (let i = 0; i < nx; i++)
         for (let j = 0; j < ny; j++) {
           if ((linear || circular) && !i && !j) continue;
@@ -554,9 +556,10 @@ export function editPanel(cmd, sk, ids, unit) {
             else {
               const made = append(out);
               copies.set(e.id + ":" + i + ":" + j, made.id);
-              if (link && circular && !rebuilt.has(e.id))
+              if (link && circular)
                 copy.relations.push({
                   type: "Pattern",
+                  ...(rebuilt.has(e.id) && { generated: true }),
                   a: e.id,
                   b: made.id,
                   turn,
@@ -576,9 +579,17 @@ export function editPanel(cmd, sk, ids, unit) {
             for (let j = 0; j < ny; j++) {
               const b = at(e, i, j);
               if (!b) continue;
-              const step = b === first || b === second;
+              const redrawn = rebuilt.has(e.id);
+              const step = !redrawn && (b === first || b === second);
+              if (redrawn && !steady.length) {
+                const at = (x) => (x.controls || x.points || [[x.x1, x.y1]])[0];
+                const [p, q] = [at(e), at(entity(b))];
+                copy.relations.push({ type: "Pattern", generated: true, a: e.id, b, shift: [q[0] - p[0], q[1] - p[1]] });
+                continue;
+              }
               copy.relations.push({
                 type: "Pattern",
+                ...(redrawn && { generated: true }),
                 a: e.id,
                 b,
                 ...(!step && {

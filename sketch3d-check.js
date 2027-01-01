@@ -22,6 +22,32 @@ try {
     const d = Object.fromEntries(panel.groups.flatMap((g) => Object.entries(g.fields).map(([k, f]) => [k, f.value])));
     return panel.plan({ ...d, ...v }).items;
   };
+  const { measureSpace } = await server.ssrLoadModule("/sketch3d.js");
+  check("arcs, circles and dimensions between two entities", () => {
+    const V = T.Vector3, pos = (s) => s.nodes.map((p) => new V(...p));
+    const bend = { nodes: [[0, 0, 0], [50, 0, 0], [60, 0, 10], [50 + 10 / Math.SQRT2, 0, 10 - 10 / Math.SQRT2]], curves: [l(0, 1), { kind: "arc", n: [1, 3, 2] }], corners: {} };
+    near(length(bend), 50 + 5 * Math.PI, 0.05);
+    const ring = { nodes: [[0, 0, 0], [10, 0, 0], [0, 10, 0]], curves: [{ kind: "circle", n: [0, 1, 2] }], corners: {} };
+    near(length(ring), 20 * Math.PI, 0.1);
+    const big = solveSpace({ ...ring, curves: [{ ...ring.curves[0], radius: 15 }] });
+    near(length(big), 30 * Math.PI, 0.15);
+    const pair = { nodes: [[0, 0, 0], [50, 0, 0], [0, 20, 10], [50, 20, 10]], curves: [l(0, 1), l(2, 3)], corners: {} };
+    const gap = { type: "distance", a: [0, 1], b: [2, 3], value: 40 };
+    near(measureSpace(pos(pair), gap), Math.hypot(20, 10));
+    const apart = solveSpace({ ...pair, dims: [gap] });
+    near(measureSpace(pos(apart), gap), 40, 1e-4);
+    near(measureSpace(pos(apart), { ...gap, b: [3] }), 40, 1e-4);
+    const vee = { nodes: [[0, 0, 0], [50, 0, 0], [50, 40, 0]], curves: [l(0, 1, { length: 50 }), l(1, 2, { length: 40 })], corners: {} };
+    const turn = { type: "angle", a: [0, 1], b: [1, 2], value: 60 };
+    near(measureSpace(pos(vee), turn), 90);
+    const sharp = solveSpace({ ...vee, dims: [turn] });
+    near(measureSpace(pos(sharp), turn), 60, 1e-3);
+    near(pos(sharp)[1].distanceTo(pos(sharp)[2]), 40, 1e-4);
+    const home = solveSpace({ ...vee, dims: [{ type: "distance", a: [], b: [2], value: 80 }] });
+    near(pos(home)[2].length(), 80, 1e-4);
+    assert.throws(() => solveSpace({ ...vee, dims: [{ type: "distance", a: [0], b: [2], value: 95 }] }), /cannot all be met/);
+    assert.equal(tidySpace({ ...vee, dims: [turn], curves: [vee.curves[0]] }).dims.length, 0);
+  });
   check("a path through three axes, with fillets", () => {
     near(length(pipe), 120);
     const round = { ...pipe, corners: { 1: 10, 2: 10 } };

@@ -3,6 +3,7 @@ import { profileFrame } from "./extrusion";
 import { featureId, referenceKeys as keys, updateFeatures } from "./featureLinks";
 import { axisFrame, facePatch, meshTriangles, outlines } from "./faces";
 import { geometry } from "./model";
+import { datumFrom } from "./datums";
 
 // Sketch planes, end faces, mirror planes and axes remember the body they were
 // picked on. When that body changes, the same face is found again on the part
@@ -169,6 +170,27 @@ const still = ({ x, y, z, rx, ry, rz, support, name, sketchName, hidden, color, 
   JSON.stringify(rest);
 const identity = new M();
 
+// Two corners on an edge carry the edge along when the body changes size.
+const onLine = (g, axis) => {
+  const { n, o } = planeOf(axis), list = [];
+  meshTriangles(g).flatMap((t) => t.verts).forEach((p, i) => {
+    const v = p.clone().sub(o), t = v.dot(n);
+    if (v.addScaledVector(n, -t).length() < 1e-3) list.push({ i, t, p });
+  });
+  list.sort((x, y) => x.t - y.t);
+  return list.length > 1 && list.at(-1).t - list[0].t > 1e-3 ? [list[0], list.at(-1)] : null;
+};
+function edgeMotion(g, h, axis) {
+  const ends = onLine(g, axis);
+  if (!ends) return null;
+  const u = meshTriangles(g).length, v = meshTriangles(h).flatMap((t) => t.verts);
+  if (u * 3 !== v.length) return null;
+  const [a, b] = ends.map((e) => v[e.i]), d = b.clone().sub(a), { n, o } = planeOf(axis);
+  if (d.length() < 1e-6) return null;
+  const q = new T.Quaternion().setFromUnitVectors(n, d.normalize());
+  const to = a.clone().addScaledVector(d, o.clone().sub(ends[0].p).dot(n));
+  return new M().compose(to, q, new V(1, 1, 1)).multiply(new M().makeTranslation(-o.x, -o.y, -o.z));
+}
 function axisMotion(a, b, axis) {
   // Follow the circle the axis came from, otherwise the component itself.
   const frameA = profileFrame(a.item),
@@ -186,7 +208,8 @@ function axisMotion(a, b, axis) {
     );
     return new M().makeTranslation(s.x, s.y, s.z).multiply(delta);
   }
-  return delta;
+  const g = solid(a.item), h = solid(b.item);
+  return (g && h && edgeMotion(g, h, axis)) || delta;
 }
 function pointMotion(a, b, p) {
   const u = meshTriangles(a).flatMap((t) => t.verts),
@@ -239,6 +262,10 @@ function motion(ref, where, oldBody, newBody, before) {
       const box = new T.Box3()
         .setFromBufferAttribute(g.attributes.position)
         .expandByScalar(1e-3);
+      if (onLine(g, where)) {
+        owner = c;
+        break;
+      }
       const ray = new T.Line3(
         plane.o.clone().addScaledVector(plane.n, -1e4),
         plane.o.clone().addScaledVector(plane.n, 1e4),
@@ -366,6 +393,16 @@ export function resolve(f, key) {
   if (key === "planeRef") {
     if (f.type === "Form") f.trimPlane = { matrix: ref.matrix };
     else f.plane = ref.matrix;
+  }
+  if (f.datum) {
+    try {
+      const made = datumFrom(f.datum, [f.ref1, f.ref2].filter(Boolean));
+      f.center = made.center.toArray();
+      if (made.direction) f.direction = made.direction.toArray();
+    } catch {
+      /* The picks no longer meet, so the reference stays where it was. */
+    }
+    return;
   }
   if (f.how) {
     f.support = { ...f.support, matrix: planeFrom(f) };

@@ -53,6 +53,11 @@ export const partIcons = {
   Ellipse:
     '<ellipse cx="15" cy="15" rx="14" ry="8" fill="#e3f0ff" stroke="#155cb9" stroke-width="1.8" transform="rotate(-32 15 15)"/>' +
     dot(15, 15),
+  "Partial Ellipse": path("M5 22C-2 10 16 -2 25 7 28 11 26 16 22 19") + dot(5, 22) + dot(22, 19) + dot(14, 13),
+  Parabola: path("M3 3Q15 48 27 3") + dot(15, 25) + dot(15, 17),
+  Conic: path("M3 26Q6 5 27 4") + path("M3 26 6 5 27 4", "#8a97a8", 1) + dot(3, 26) + dot(6, 5) + dot(27, 4),
+  "Equation Driven Curve": path("M2 15Q8 -6 14 15T27 15") + path("M3 28H15M3 24H15M19 22 26 29M26 22 19 29", "#e78512"),
+  "Jog Line": path("M2 22H10V8H20V22H28") + dot(10, 8) + dot(20, 8),
   "Sketch Text":
     path("M4 26 14 4H16L26 26M9 18H21", "#175499", 3) +
     path("M2 27H28", "#555", 1),

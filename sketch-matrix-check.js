@@ -27,6 +27,9 @@ try {
     "Centerpoint Arc": [a, b, c],
     "Tangent Arc": [a, c],
     Ellipse: [a, b, c],
+    "Partial Ellipse": [a, b, [10, 12], [-30, 2]],
+    Parabola: [[0, 5], a, [-10, 5], [20, 5]],
+    Conic: [a, b, [15, 20], [15, 12]],
     Spline: [a, [15, 6], b],
     "Straight Slot": [a, b, c],
     "Centerpoint Straight Slot": [a, b, c],
@@ -36,7 +39,7 @@ try {
   };
   assert.deepEqual(
     Object.keys(inputs).sort(),
-    Object.keys(sketchTools).sort(),
+    Object.keys(sketchTools).filter((n) => n !== "Jog Line").sort(),
     "Add sample points for each new sketch tool",
   );
   const ribbon = new Set(

@@ -1,3 +1,4 @@
+import { compile, dragForm, jogLine, lawEntity, lawPose, setLaw } from "./curveForms";
 import { modelMaterial } from "./bodyMaterials";
 import { bodyCommands, bodyPanel } from "./bodyCommands";
 import { blendTargets } from "./edgeBlends";
@@ -40,7 +41,7 @@ import { openIges } from "./iges";
 import { sensorStatus, sensorDialog } from "./measureSensors";
 import { openMeasure } from "./measure";
 import { sheetDimensionEdit, sheetPick, sheetSketch, sheetPreview, deleteSheetEntity, referenceView } from "./sheetDimensions";
-import { axisTypes, pointTypes, picksNeeded, usable, axisFrom, pointFrom } from "./datums";
+import { axisTypes, pointTypes, picksNeeded, usable, datumPicks, datumFrom } from "./datums";
 import * as sheetViews from "./drawingCommands";
 import { attach as attachToView, byId, dragged, midOf, viewAt } from "./drawingViews";
 import { annotation, balloonShapes } from "./drawingSymbols";
@@ -106,6 +107,7 @@ import {
   getSketchBoundsX,
   hitTestSketchEntity,
   collectSketchSnaps,
+  jogTarget,
   renderSketchSvg,
 } from "./sketcher";
 import {
@@ -737,18 +739,21 @@ function editDatum(axis, index = -1) {
     direction: axis ? [v.v0, v.v1, v.v2] : null,
     hidden: v.hidden,
   });
-  let link = null, picks = [], lastType = selectedFace ? typed : 0;
+  let link = null, built = null, picks = [], lastType = selectedFace ? typed : 0;
   const plane = (i) => {
     const name = principal[i - 1], cp = doc.planes?.find((p) => p.name === name);
     return { support: { matrix: profileFrame(cp ? { plane: cp.base, planeOffset: cp.offset, support: cp.support } : { plane: name }).toArray() }, planeName: name };
   };
   // Work the reference out from the picks and show it as coordinates.
   const solve = (v) => {
+    built = null;
     if (v.type == null || v.type === typed) return true;
     const chosen = axis && v.type === 1 ? [v.plane1 ? plane(v.plane1) : picks[0], v.plane2 ? plane(v.plane2) : picks[v.plane1 ? 0 : 1]] : picks;
     const count = picksNeeded(axis, v.type);
     if (chosen.filter(Boolean).length < count) return false;
-    const made = axis ? axisFrom(v.type, chosen) : { center: pointFrom(v.type, chosen, v) };
+    const datum = { axis, type: v.type, ...(v.type === 5 && { percent: v.percent }) }, parts = datumPicks(axis, v.type, chosen);
+    const made = datumFrom(datum, parts);
+    built = { datum, parts, center: made.center.toArray(), direction: made.direction?.toArray() };
     "012".split("").forEach((k) => {
       propForm.elements["p" + k].value = +(made.center.toArray()[k] * unit.factor).toPrecision(8);
       if (axis) propForm.elements["v" + k].value = +made.direction.toArray()[k].toPrecision(8);
@@ -776,10 +781,15 @@ function editDatum(axis, index = -1) {
           const made = value(v);
           // Typed coordinates win over the picked geometry.
           const same = (a, b) => !a || a.every((x, i) => Math.abs(x - b[i]) < 1e-4);
-          if (link && same(made.center, link.center) && same(made.direction, link.direction))
+          if (built && same(made.center, built.center) && same(made.direction, built.direction)) {
+            made.datum = built.datum;
+            built.parts.forEach(({ matrix, role, loops, size, ...part }, i) => {
+              made["ref" + (i + 1)] = linkPick({ ...part, where: { matrix, role, ...(loops && { loops, size }) } });
+            });
+          } else if (link && same(made.center, link.center) && same(made.direction, link.direction))
             made.support = attach(doc, link.where, link.item, axis ? "axis" : link.kind);
-          else if (prev?.support && same(made.center, prev.center) && same(made.direction, prev.direction))
-            made.support = prev.support;
+          else if ((prev?.support || prev?.datum) && same(made.center, prev.center) && same(made.direction, prev.direction))
+            for (const k of ["support", "datum", "ref1", "ref2"]) if (prev[k]) made[k] = prev[k];
           doc.datums[index < 0 ? doc.datums.length : index] = made;
         }
       }),
@@ -828,11 +838,6 @@ function editDatum(axis, index = -1) {
       // The getters read the model, so keep what they say now.
       picks = [...list, { edge, support, vertex, patch, item }];
       link = null;
-      if (full === 1 && (type === 0 || type === 3 || (type === 4 && !axis))) {
-        const made = axis ? axisFrom(type, picks) : { center: pointFrom(type, picks) };
-        const frame = axis ? axisFrame(made.direction, made.center) : new T.Matrix4().setPosition(made.center);
-        link = { item, kind: !axis && type === 4 ? "point" : "axis", center: made.center.toArray(), direction: made.direction?.toArray(), where: { matrix: frame.toArray() } };
-      }
       return propForm.oninput();
     }
     let point = hit.point, direction = support?.matrix.slice(8, 11), kind = "plane";
@@ -1100,6 +1105,7 @@ function rebuildHelpers() {
 let bodyIssues = [];
 const errorCount = () => bodyIssues.reduce((n, list) => n + (list?.length || 0), 0);
 function rebuild() {
+  boxed = [];
   const tRebuildStart = performance.now();
   rebuildTimings = [];
   bodyIssues = [];
@@ -1722,7 +1728,7 @@ const ribbons = {
   Assembly:
     "Insert Part,Mate,Linear Pattern,|,Move Component,Duplicate,Hide/Show,|,Extruded Cut,Reference Plane,Bill of Materials,|,Exploded View,Interference Detection,New Motion Study,Delete",
   Drawing: "New 2D Drawing:DrawingDoc,Make Drawing,|,Section View,Measure,Mass Properties,FileProperties",
-  View: "Isometric,Trimetric,Dimetric,|,Front,Back,Left,Right,Top,Bottom,NormalTo,|,Zoom to Fit,Zoom to Area,Zoom to Selection,Previous View,Section View,|,Shaded With Edges:Edges,Shaded:PartDoc,Hidden Lines Removed:HLR,Hidden Lines Visible:HLV,Wireframe,Shadows,|,Hide/Show",
+  View: "Isometric,Trimetric,Dimetric,|,Front,Back,Left,Right,Top,Bottom,NormalTo,|,Zoom to Fit,Zoom to Area,Zoom to Selection,Previous View,Rotate View,Section View,|,Shaded With Edges:Edges,Shaded:PartDoc,Hidden Lines Removed:HLR,Hidden Lines Visible:HLV,Wireframe,Shadows,|,Hide/Show",
 };
 
 const drawingRibbons = {
@@ -1777,6 +1783,7 @@ function renderButtons(list, mode = "") {
         (actName === "Curvature" && evalMode === "curvature") ||
         (actName === "Interference Detection" && evalMode === "interference") ||
         (actName === "Exploded View" && exploded) ||
+        (actName === "Rotate View" && leftRotates) ||
         (actName === "Zoom to Area" && zoomAreaActive);
       const label =
         mode === "icon"
@@ -2145,7 +2152,7 @@ function ui() {
     notice(
       item()
         ? `${item().name} selected · Double-click to edit · Right-click for Edit Sketch · Space for View Selector`
-        : "Click a face to select · Left-drag to rotate · Ctrl + middle-drag to pan · Space for views · S for shortcuts",
+        : "Click a face or drag a box to select · Middle-drag or Alt + drag to rotate · Ctrl + middle-drag to pan · Space for views · S for shortcuts",
     );
   } else if (inDrw && !drwTool) {
     notice(
@@ -4046,13 +4053,14 @@ function shouldShowEntityPane() {
 
 function formatParamField(f) {
   if (f.unit === "deg") return f.value.toFixed(2);
+  if (f.unit === "num") return f.value.toFixed(3);
   if (f.unit === "int") return String(Math.round(f.value));
   return fmtLen(f.value);
 }
 
 function paramUnitLabel(f) {
   if (f.unit === "deg") return "°";
-  if (f.unit === "int") return "";
+  if (f.unit === "int" || f.unit === "num") return "";
   return activeUnit().len;
 }
 
@@ -4062,6 +4070,7 @@ function parseParamField(f, raw) {
   let v;
   if (f.unit === "deg") v = Number(s.replace(/°$/u, ""));
   else if (f.unit === "int") v = Math.round(Number(s));
+  else if (f.unit === "num") v = Number(s);
   else v = parseDimensionExpr(s, activeUnit().factor);
   if (!Number.isFinite(v)) return NaN;
   if (f.min != null && v < f.min) return NaN;
@@ -4959,6 +4968,19 @@ function drawEntity(p) {
     return;
   }
   try {
+    if (tool === "Jog Line") {
+      const line = jogTarget(activeSketch(), points[0], 8 / scale), parts = jogLine(line, ...points);
+      points = [];
+      return commitSketchMutation((s) => {
+        const made = replaceEdges(s, [line.id], parts.map((e) => ({ ...e, construction: line.construction })), { join: true });
+        // Every side of the jog stays square to the one before it.
+        for (const [i, e] of made.slice(1).entries())
+          if (!s.relations.some((r) => ["Horizontal", "Vertical"].includes(r.type) && r.a === e.id)) {
+            const flat = [["Horizontal", "y"], ["Vertical", "x"]].find(([, k]) => Math.abs(e[k + 1] - e[k + 2]) < 1e-9);
+            s.relations.push(flat ? { type: flat[0], a: e.id } : { type: "Perpendicular", a: made[i].id, b: e.id });
+          }
+      });
+    }
     const entity = construct(tool, points, activeSketch(), closed);
     points = [];
     liveDimPill.hidden = true;
@@ -5024,8 +5046,79 @@ function drawEntity(p) {
   }
 }
 
+// Explicit curves give y for each x. Parametric ones give both from t.
+function equationCurve(id) {
+  if (!inSketchMode) enterSketchMode(line(item()) ? sel : -1);
+  const sk = activeSketch(), old = sk?.entities.find((e) => e.id === id), law = old?.law;
+  if (propOpen) closePropertyManager();
+  tool = "";
+  points = [];
+  const unit = activeUnit();
+  const make = (v) => {
+    const parametric = +v.type === 1, range = [v.from, v.to].map((s) => compile(s, "x")(0));
+    if (!range.every(Number.isFinite) || range[0] >= range[1]) throw Error("Set an end value above the start value.");
+    const next = { type: "equation", y: v.y, from: range[0], to: range[1], unit: law?.unit ?? 1 / unit.factor, ...(parametric && { x: v.x }) };
+    return lawEntity(next, old ? lawPose(old) : undefined);
+  };
+  const place = (s, made) => {
+    if (!old) return s.entities.push({ ...made, id: nextEntId(s) });
+    for (const e of s.entities)
+      if (e.id === id || s.relations.some((r) => ["Symmetric", "Pattern"].includes(r.type) && r.a === id && r.b === e.id)) setLaw(e, { x: undefined, ...made.law });
+  };
+  openPropertyManager("Equation Driven Curve", [
+    { title: "Equation Type", fields: { type: { label: "Type", options: ["Explicit", "Parametric"], value: law?.x != null ? 1 : 0 } } },
+    { title: "Parameters", fields: {
+      x: { label: "x(t) =", value: law?.x ?? "20*cos(t)" },
+      y: { label: law?.x != null ? "y(t) =" : "y(x) =", value: law?.y ?? "10*sin(x/5)" },
+      from: { label: "Start", value: String(law?.from ?? 0) },
+      to: { label: "End", value: String(law?.to ?? 50) },
+    } },
+  ], (v) => {
+    const made = make(v);
+    commitSketchMutation((s) => {
+      place(s, made);
+      sketchSel = [old ? id : s.entities.at(-1).id];
+    }, old ? "" : "Equation Driven Curve");
+  }, {
+    icon: "Equation Driven Curve",
+    status: true,
+    info: "Use sin, cos, tan, sqrt, exp, ln, log, abs, ^ and pi. Angles are in radians and results in " + unit.len + ".",
+    onPreview(v) {
+      const message = propForm.querySelector(".work-status"), ok = propForm.querySelector(".pm-ok");
+      const row = propForm.elements.x.closest(".pm-row"), on = +v.type === 1;
+      row.hidden = !on;
+      propForm.elements.y.closest(".pm-row").querySelector("label, .pm-label, span")?.replaceChildren(on ? "y(t) =" : "y(x) =");
+      try {
+        const made = make(v), copy = structuredClone(activeSketch() || { entities: [], relations: [], dimensions: [] });
+        place(copy, made);
+        dimPreviewSketch = copy;
+        message.textContent = "Preview";
+        ok.disabled = false;
+      } catch (error) {
+        dimPreviewSketch = null;
+        message.textContent = error.message;
+        ok.disabled = true;
+      }
+      message.classList.toggle("invalid", ok.disabled);
+      draw();
+    },
+    onCleanup() {
+      dimPreviewSketch = null;
+      draw();
+    },
+  });
+}
+
 function editSketchEntity(id) {
   const sk = activeSketch();
+  const shape = sk.entities.find((e) => e.id === id);
+  if (shape.law?.type === "equation") return equationCurve(id);
+  if (shape.law) {
+    // Its radii and angles are in the entity pane.
+    sketchSel = [id];
+    entityPaneDismissed = false;
+    return draw();
+  }
   const editor = entityEditor(sk, id, activeUnit());
   let result;
   const kind = sk.entities.find((e) => e.id === id).kind;
@@ -5101,7 +5194,8 @@ function dragReference(ent, ref, [dx, dy], p) {
     );
   }
   const list = e.controls || e.points;
-  if (e.kind === "ellipse" && i) {
+  if (e.form && e.kind === "spline") dragForm(e, i, [dx, dy]);
+  else if (e.kind === "ellipse" && i) {
     // Keep the two radii perpendicular while one of them moves.
     const [c, a, b] = list;
     const old = list[i],
@@ -5212,7 +5306,7 @@ draft.onpointerdown = (e) => {
       const parts = sk.entities.filter((ent) => sketchSel.includes(ent.id));
       if (!add && parts.some((ent) => !ent._defined)) {
         // A single entity can be reshaped by its endpoint, corner, side or rim.
-        let ref = parts.length === 1 ? pickReference({ ...sk, entities: parts }, p, pickRadius(e) / scale) : null;
+        let ref = parts.length === 1 ? pickReference({ ...sk, entities: parts, handles: true }, p, pickRadius(e) / scale) : null;
         const kind = hit.entity.kind;
         if (
           ref?.id !== id ||
@@ -6692,6 +6786,50 @@ let lastMiddleClick = -Infinity,
   hoverRequest = 0;
 // Track the primary mouse/trackpad button before Measure handles clicks.
 // OrbitControls retains middle-button navigation and native touch gestures.
+// The left button selects, as on the desktop, unless Rotate View is on. Alt
+// turns the view at any time for a trackpad without a middle button.
+let leftRotates = localStorage.getItem("leftRotates") === "1",
+  boxed = [];
+function boxSelect(from, to) {
+  const crossing = to.x < from.x, rect = canvas.getBoundingClientRect();
+  const [lo, hi] = [[Math.min(from.x, to.x), Math.min(from.y, to.y)], [Math.max(from.x, to.x), Math.max(from.y, to.y)]];
+  const v = new T.Vector3(), ids = [];
+  for (const o of model.children) {
+    const id = o.userData.id, pos = o.geometry?.attributes.position;
+    if (!o.visible || !pos || !doc.items[id]) continue;
+    let inside = 0, a = [Infinity, Infinity], b = [-Infinity, -Infinity];
+    const step = Math.max(1, Math.floor(pos.count / 20000));
+    for (let i = 0; i < pos.count; i += step) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld).project(camera);
+      const p = [rect.left + ((v.x + 1) / 2) * rect.width, rect.top + ((1 - v.y) / 2) * rect.height];
+      for (const k of [0, 1]) { a[k] = Math.min(a[k], p[k]); b[k] = Math.max(b[k], p[k]); }
+      if (p.every((x, k) => x >= lo[k] && x <= hi[k])) inside++;
+    }
+    const whole = [0, 1].every((k) => a[k] >= lo[k] && b[k] <= hi[k]);
+    let hit = whole || (crossing && inside);
+    if (!hit && crossing && a.every((x, k) => x < hi[k]) && b.every((x, k) => x > lo[k]))
+      // The window can lie within one large face, with no corner inside it.
+      hit = [[0.5, 0.5], [0, 0], [0, 1], [1, 0], [1, 1]].some(([s, t]) =>
+        rayAt({ clientX: lo[0] + s * (hi[0] - lo[0]), clientY: lo[1] + t * (hi[1] - lo[1]) }).intersectObject(o, false).length);
+    if (hit && !ids.includes(id)) ids.push(id);
+  }
+  clearFace();
+  selectedPlane = false;
+  sel = ids.at(-1) ?? -1;
+  rebuild();
+  boxed = ids.length > 1 ? ids : [];
+  for (const o of model.children)
+    if (boxed.includes(o.userData.id) && o.children[0]?.isLineSegments) o.children[0].material.color?.set(0x004ec4);
+  if (boxed.length) document.querySelectorAll("#tree [data-item-idx]").forEach((row) => { if (boxed.includes(+row.dataset.itemIdx)) row.classList.add("active"); });
+  render();
+  notice(ids.length ? (ids.length > 1 ? ids.length + " bodies selected" : doc.items[sel].name + " selected")
+    : "Nothing selected · To rotate, drag with the middle button, hold Alt while dragging, or turn on Rotate View");
+}
+const boxMark = document.createElement("div");
+boxMark.className = "select-box";
+boxMark.hidden = true;
+canvas.parentElement.append(boxMark);
+
 let leftDrag = null,
   componentMove = null;
 const rayAt = (e) => {
@@ -6740,9 +6878,10 @@ canvas.addEventListener("contextmenu", (e) => {
   e.stopImmediatePropagation();
 }, true);
 canvas.addEventListener("pointerdown", (e) => {
+  if (e.button === 1) orbit.mouseButtons.MIDDLE = e.shiftKey ? T.MOUSE.DOLLY : T.MOUSE.ROTATE;
   if (e.pointerType !== "mouse" || e.button !== 0 || zoomAreaActive ||
       !orbit.enabled || inSketchMode || isDrawingDoc()) return;
-  leftDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, rotating: false };
+  leftDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, from: { x: e.clientX, y: e.clientY }, rotating: false };
 }, true);
 canvas.addEventListener("pointermove", (e) => {
   if (leftDrag?.id !== e.pointerId || !(e.buttons & 1)) return;
@@ -6756,6 +6895,15 @@ canvas.addEventListener("pointermove", (e) => {
   }
   if (componentMove) {
     componentMove.move(rayAt(e));
+    return e.stopImmediatePropagation();
+  }
+  if (leftDrag.boxing || !(leftDrag.orbiting || leftRotates || e.altKey)) {
+    leftDrag.boxing = true;
+    leftDrag.to = { x: e.clientX, y: e.clientY };
+    const r = canvas.parentElement.getBoundingClientRect(), { from, to } = leftDrag;
+    boxMark.hidden = false;
+    boxMark.classList.toggle("crossing", to.x < from.x);
+    Object.assign(boxMark.style, { left: Math.min(from.x, to.x) - r.left + "px", top: Math.min(from.y, to.y) - r.top + "px", width: Math.abs(dx) + "px", height: Math.abs(dy) + "px" });
     return e.stopImmediatePropagation();
   }
   if (!leftDrag.orbiting) {
@@ -6781,7 +6929,10 @@ function endLeftDrag(e) {
     canvas.style.cursor = "";
     if (measuring && e.type === "pointerup") e.stopImmediatePropagation();
   }
+  const { boxing, from, to } = leftDrag;
   leftDrag = null;
+  boxMark.hidden = true;
+  if (boxing && e.type === "pointerup" && !propOpen && !measuring && !pickingPlane && !sectionState.active && !motionStudy.isOpen) boxSelect(from, to);
 }
 for (const event of ["pointerup", "pointercancel", "lostpointercapture"])
   canvas.addEventListener(event, endLeftDrag, true);
@@ -9381,6 +9532,7 @@ function act(n) {
     "Split Entities",
     "Trim Entities",
   ];
+  if (n === "Equation Driven Curve") return equationCurve();
   if (SKETCH_TOOLS.includes(n) || (n === "Smart Dimension" && inSketchMode)) {
     if (propOpen) closePropertyManager();
     closeModifyDim();
@@ -9702,6 +9854,11 @@ function act(n) {
 
     case "Zoom to Fit":
       return fit();
+    case "Rotate View":
+      leftRotates = !leftRotates;
+      localStorage.setItem("leftRotates", leftRotates ? "1" : "");
+      ui();
+      return notice(leftRotates ? "Rotate View is on · Drag with the left button to rotate" : "Rotate View is off · Drag with the left button to select");
     case "Zoom to Area":
       zoomAreaActive = !zoomAreaActive;
       notice(
@@ -10312,7 +10469,8 @@ function act(n) {
   switch (n) {
     case "Delete":
       return change(() => {
-        removeItem(sel);
+        for (const i of boxed.length ? boxed.slice().sort((a, b) => b - a) : [sel]) removeItem(i);
+        boxed = [];
         sel = -1;
       });
     case "Edit Sketch Plane":
@@ -10329,8 +10487,11 @@ function act(n) {
       });
     case "Hide/Show":
       return change(() => {
-        f.hidden = !f.hidden;
-        if (!f.hidden) delete f.suppressed;
+        const hide = !f.hidden;
+        for (const x of boxed.length ? boxed.map((i) => doc.items[i]) : [f]) {
+          x.hidden = hide;
+          if (!hide) delete x.suppressed;
+        }
       });
 
     case "Edit Feature":

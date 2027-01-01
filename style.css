@@ -90,6 +90,17 @@ svg#draft {
   z-index: 4;
 }
 
+.select-box {
+  position: absolute;
+  z-index: 3;
+  pointer-events: none;
+  border: 1px solid #125eac;
+  background: #438aea22;
+}
+.select-box.crossing {
+  border: 1px dashed #148337;
+  background: #37b54b22;
+}
 #zoom-box {
   position: absolute;
   border: 1px dashed #165bc2;

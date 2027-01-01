@@ -22,7 +22,8 @@ function check(name, fn) {
 }
 try {
   const { geometry, massProperties } = await server.ssrLoadModule("/model.js");
-  const { attach, attachPlane, propagate, numberOperations, extrudeEnds, lostReference } =
+  const { datumPicks } = await server.ssrLoadModule("/datums.js");
+  const { resolve, attach, attachPlane, propagate, numberOperations, extrudeEnds, lostReference } =
     await server.ssrLoadModule("/featureRefs.js");
   const { supportFromHit, facePatch, meshTriangles } =
     await server.ssrLoadModule("/faces.js");
@@ -190,6 +191,35 @@ try {
       axis: [0, 0, 1], center: [10, 0, 10], axisRef: attach(doc, { matrix: m }, base, "axis") } }];
     edit(doc, () => (base.entities[1].cx = 25));
     near(base.ops[0].item.center[0], 25);
+  });
+  check("axes and points made from two picks follow the model", () => {
+    const base = block(), doc = { items: [base], datums: [] };
+    const made = (axis, type, picks, percent) => {
+      const d = { datum: { axis, type, percent } };
+      datumPicks(axis, type, picks).forEach(({ role, matrix, loops, kind, item }, i) => (d["ref" + (i + 1)] = attach(doc, { matrix, role, ...(loops && { loops }) }, item, kind)));
+      resolve(d, "ref1");
+      doc.datums.push(d);
+      return d;
+    };
+    const V = T.Vector3, pick = (test) => ({ support: face(base, test), item: base });
+    const right = (n) => n.x > 0.9, a = new V(30, 20, 15), b = new V(-30, 20, 15);
+    const corner = (v) => ({ vertex: v, item: base });
+    const edge = { edge: { straight: true, a, b }, item: base };
+    const line = made(true, 1, [pick(top), pick(right)]);
+    const across = made(true, 2, [corner(a), corner(new V(-30, 20, -15))]);
+    const cross = made(false, 2, [edge, pick(right)]);
+    const drop = made(false, 3, [corner(a), pick((n) => n.x < -0.9)]);
+    const along = made(false, 5, [edge], 25);
+    const middle = made(false, 1, [{ ...pick(top), patch: {} }]);
+    const same = (p, q) => p.forEach((x, i) => near(x, q[i]));
+    near(line.center[0], 30); near(line.center[1], 20); same(line.direction.map(Math.abs), [0, 0, 1]);
+    same(cross.center, [30, 20, 15]); same(drop.center, [-30, 20, 15]); same(along.center, [15, 20, 15]);
+    edit(doc, () => { base.width = 100; base.height = 60; });
+    near(line.center[0], 50); near(line.center[1], 30);
+    same(across.center, [50, 30, 15]);
+    same(across.direction.map(Math.abs), [100 / Math.hypot(100, 30), 0, 30 / Math.hypot(100, 30)]);
+    same(cross.center, [50, 30, 15]); same(drop.center, [-50, 30, 15]); same(along.center, [25, 30, 15]);
+    same(middle.center, [0, 30, 0]);
   });
   check("linked copies stay linked while faces move", () => {
     const base = block(), doc = { items: [base] };
