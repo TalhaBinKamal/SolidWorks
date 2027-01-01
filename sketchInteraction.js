@@ -120,7 +120,13 @@ export function entityEditor(sk, id, unit) {
         throw Error("Delete the Fix relation to edit this entity.");
       const expected = structuredClone(e);
       copy.entities[sk.entities.indexOf(source)] = e;
-      solveSketch(copy);
+      // A moved corner turns a regular shape into a free polygon.
+      if (
+        e.form &&
+        e.points.some((p, i) => distance(p, source.points[i]) > 1e-9)
+      )
+        delete e.form;
+      solveSketch(copy, { drag: { ids: [id], hold: true } });
       if (e.kind === "arc" && !arcGeometry(e))
         throw Error("Choose three points defining a circular arc.");
       if (e.kind === "rect" && (e.x2 <= e.x1 || e.y2 <= e.y1))
@@ -143,6 +149,7 @@ export function entityEditor(sk, id, unit) {
       )
         throw Error("Choose two different endpoints.");
       if (
+        (copy._conflicts && !sk._conflicts) ||
         bindings.some((k) => Math.abs(e[k] - expected[k]) > 1e-6) ||
         (points &&
           (e.controls || e.points).some(

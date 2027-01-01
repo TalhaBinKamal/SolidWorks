@@ -1,5 +1,6 @@
 import { cornerPieces, distance, segment, trace } from "./sketchCurves";
 import { replaceEdges } from "./sketchEdits";
+import { measureDimension } from "./dimensions";
 
 // Keep the original segments as pick targets throughout a preview. A rectangle
 // has four selectable sides even though it has just one sketch entity ID.
@@ -47,18 +48,19 @@ export function sketchCorners(sk) {
 }
 
 export function applyCorners(sk, edges, selected, size, round) {
+  selected = [...selected];
   const copy = structuredClone(sk);
   const trimmed = new Map(),
     touched = new Set(),
     joins = [];
-  for (const { p, sides } of selected) {
+  for (const { p, sides: pair } of selected) {
     const [, join] = cornerPieces(
-      sides.map((e) => segment(e.a, e.b)),
+      pair.map((e) => segment(e.a, e.b)),
       size,
       round,
     );
     joins.push(join);
-    sides.forEach((edge, i) => {
+    pair.forEach((edge, i) => {
       if (!trimmed.has(edge)) trimmed.set(edge, [edge.a, edge.b]);
       const end = distance(p, edge.a) < 1e-6 ? 0 : 1;
       trimmed.get(edge)[end] = i ? [join.x2, join.y2] : [join.x1, join.y1];
@@ -66,6 +68,7 @@ export function applyCorners(sk, edges, selected, size, round) {
     });
   }
   const pieces = [];
+  const sides = new Map();
   for (const edge of edges) {
     if (!touched.has(edge.id)) continue;
     const [a, b] = trimmed.get(edge) || [edge.a, edge.b];
@@ -74,9 +77,63 @@ export function applyCorners(sk, edges, selected, size, round) {
       (b[1] - a[1]) * (edge.b[1] - edge.a[1]);
     if (remaining <= 1e-8)
       throw Error("The corners overlap. Reduce the size or remove a corner.");
+    sides.set(edge, pieces.length);
     pieces.push(segment(a, b));
   }
-  replaceEdges(copy, [...touched], [...pieces, ...joins]);
+  const made = replaceEdges(copy, [...touched], [...pieces, ...joins], {
+    join: true,
+  });
+  // Fillets stay tangent, and one dimension controls equal radii.
+  const arcs = made.slice(pieces.length);
+  const nextName = () => {
+    let n = copy.dimensions.length + 1;
+    while (copy.dimensions.some((d) => d.name === "D" + n + "@" + copy.name))
+      n++;
+    return "D" + n + "@" + copy.name;
+  };
+  if (!round)
+    selected.forEach((corner, i) => {
+      if (i) {
+        copy.relations.push({ type: "Equal", a: arcs[0].id, b: arcs[i].id });
+        return;
+      }
+      // Locate each end of the chamfer from the opposite side.
+      corner.sides.forEach((side, k) => {
+        const other = made[sides.get(corner.sides[1 - k])].id;
+        const refs = [
+          { type: "edge", id: other, i: 0 },
+          { type: "vertex", id: arcs[0].id, i: k },
+        ];
+        const d = {
+          kind: "spacing",
+          orient: "A",
+          entityId: other,
+          entityB: arcs[0].id,
+          refs,
+          name: nextName(),
+        };
+        copy.dimensions.push({ ...d, value: measureDimension(copy, d) });
+      });
+    });
+  if (round)
+    selected.forEach((corner, i) => {
+      for (const side of corner.sides)
+        copy.relations.push({
+          type: "Tangent",
+          a: made[sides.get(side)].id,
+          b: arcs[i].id,
+        });
+      if (i) copy.relations.push({ type: "Equal", a: arcs[0].id, b: arcs[i].id });
+      else {
+        copy.dimensions.push({
+          entityId: arcs[0].id,
+          kind: "radius",
+          value: size,
+          refs: [{ type: "round", id: arcs[0].id }],
+          name: nextName(),
+        });
+      }
+    });
   return { copy, joins };
 }
 
@@ -140,7 +197,7 @@ export function sketchPicker(sk, ids, round, show, commit) {
   for (const edge of edges)
     if (edge.line && ids.includes(edge.id)) toggle(edge);
   return {
-    info: "Select corners or pairs of adjoining lines. Pick again to remove. Trimming removes dimensions and relations on replaced entities.",
+    info: round ? "Select corners or pairs of adjoining lines. Pick again to remove. Fillets stay tangent and share one radius dimension." : "Select corners or pairs of adjoining lines. Pick again to remove.",
     title: "Entities to " + (round ? "Fillet" : "Chamfer"),
     allLabel: "All corners",
     all() {

@@ -164,6 +164,32 @@ export function trace(e) {
   }
   return [a, b];
 }
+// Offset straight contours using the intersections of adjacent parallel
+// edges. Reject collapsed mitres instead of generating inverted segments.
+export function offsetChain(points, d, closed = true) {
+  const pts = points.map((p) => new T.Vector2(...p));
+  const side = closed && T.ShapeUtils.area(pts) > 0 ? -1 : 1;
+  const dirs = pts
+    .slice(closed ? 0 : 1)
+    .map((_, i) => pts[(i + 1) % pts.length].clone().sub(pts[i]).normalize());
+  const normals = dirs.map((dir) =>
+    new T.Vector2(-dir.y, dir.x).multiplyScalar(side),
+  );
+  const out = pts.map((p, i) => {
+    const a = normals[i - 1] || (closed ? normals.at(-1) : normals[0]);
+    const b = normals[i] || normals.at(-1);
+    if (1 + a.dot(b) < 1e-6) throw Error("Cannot offset a reversing corner.");
+    return p.clone().addScaledVector(a.clone().add(b), d / (1 + a.dot(b)));
+  });
+  if (
+    dirs.some(
+      (u, i) => out[(i + 1) % out.length].clone().sub(out[i]).dot(u) < 1e-6,
+    )
+  )
+    throw Error("Reduce the offset to keep each edge.");
+  return out.map((p) => p.toArray());
+}
+
 export const sketchTools = {
   "Midpoint Line": ["Midpoint", "End"],
   Point: ["Position"],
@@ -196,10 +222,15 @@ export function construct(tool, p, sk, closed = false, sides = 6) {
   const u = unit(a, b),
     v = normal(u),
     r = distance(a, b);
-  const polygon = (points) => ({ kind: "polygon", points });
+  const polygon = (points, form) => ({
+    kind: "polygon",
+    points,
+    ...(form && { form }),
+  });
   if (tool === "Regular Polygon")
     return polygon(
       seq(sides, (t) => polar(a, r, angle(a, b) + t * tau)).slice(0, -1),
+      "regular",
     );
   if (tool === "Tangent Arc") {
     let tangent;
@@ -258,9 +289,12 @@ export function construct(tool, p, sk, closed = false, sides = 6) {
         add(b, shift, -1),
         add(b, shift),
         add(q, shift),
-      ]);
+      ], "rectangle");
     }
-    return polygon([a, b, add(b, shift), add(a, shift)]);
+    return polygon(
+      [a, b, add(b, shift), add(a, shift)],
+      tool === "Parallelogram" ? "parallelogram" : "rectangle",
+    );
   }
   const delta = wrap(angle(a, c) - angle(a, b) + Math.PI) - Math.PI;
   const g = tool.startsWith("Centerpoint")
@@ -299,7 +333,174 @@ export function construct(tool, p, sk, closed = false, sides = 6) {
 // is removed. Keep the surviving circular portions as dimensionable arcs.
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
 const wrap = (t) => ((t % tau) + tau) % tau;
+// Refit an open stretch of a smooth curve. Dense points keep it within a
+// thousandth of a millimeter, and both ends land exactly on the curve.
+function curvePiece(at, t, u) {
+  let controls;
+  for (let n = 16; n <= 256; n *= 2) {
+    controls = seq(n, (k) => at(t + (u - t) * k));
+    const fit = splineCurve({ controls });
+    const fine = seq(n * 8, (k) => at(t + (u - t) * k));
+    const off = Math.max(
+      ...seq(n * 2, (k) => k).map((k) => {
+        const q = fit.getPoint(k),
+          p = [q.x, q.y];
+        let best = Infinity;
+        for (let i = 1; i < fine.length; i++) {
+          const a = fine[i - 1],
+            v = sub(fine[i], a);
+          const s = T.MathUtils.clamp(
+            dot(sub(p, a), v) / (dot(v, v) || 1),
+            0,
+            1,
+          );
+          best = Math.min(best, distance(p, add(a, v, s)));
+        }
+        return best;
+      }),
+    );
+    if (off < 1e-3) break;
+  }
+  return { kind: "spline", closed: false, fitted: true, controls };
+}
+const isCurve = (e) => e.kind === "ellipse" || e.kind === "spline";
+function smoothEdge(e) {
+  const curve = e.kind === "ellipse" ? ellipseCurve(e) : splineCurve(e);
+  const closed = e.kind === "ellipse" || !!e.closed;
+  const at = (t) => {
+    const p = curve.getPoint(
+      closed ? t - Math.floor(t) : T.MathUtils.clamp(t, 0, 1),
+    );
+    return [p.x, p.y];
+  };
+  const count = Math.max(200, 8 * (e.controls?.length || 0));
+  const samples = seq(count, at);
+  // Nearest parameter: coarse search, then shrink the interval.
+  const param = (p) => {
+    let best = 0;
+    samples.forEach((q, i) => {
+      if (distance(p, q) < distance(p, samples[best])) best = i;
+    });
+    let lo = (best - 1) / count,
+      hi = (best + 1) / count;
+    if (!closed) {
+      lo = Math.max(0, lo);
+      hi = Math.min(1, hi);
+    }
+    for (let i = 0; i < 80; i++) {
+      const a = lo + (hi - lo) / 3,
+        b = hi - (hi - lo) / 3;
+      if (distance(p, at(a)) < distance(p, at(b))) hi = b;
+      else lo = a;
+    }
+    const t = (lo + hi) / 2;
+    return closed ? t - Math.floor(t) : t;
+  };
+  return {
+    smooth: true,
+    closed,
+    samples,
+    at,
+    param,
+    part: (t, u) => curvePiece(at, t, u),
+    // Continue straight along the end direction to the nearest boundary.
+    extend(atStart, boundaries) {
+      const end = atStart ? 0 : 1,
+        p = at(end),
+        inner = at(atStart ? 1e-5 : 1 - 1e-5);
+      // A spline leaves its end along the line to the neighbouring point.
+      const speed = distance(p, inner) / 1e-5;
+      const beside = e.controls.at(atStart ? 1 : -2);
+      const v = unit(beside, p).map((x) => x * speed);
+      const ray = edge(segment(p, add(p, v)));
+      let reach = Infinity;
+      for (const m of boundaries)
+        for (const q of intersections(ray, m)) {
+          const u = m.param(q);
+          if (u < -eps || u > 1 + eps) continue;
+          const s = ray.param(q);
+          if (s * Math.hypot(...v) > eps) reach = Math.min(reach, s);
+        }
+      if (reach === Infinity)
+        throw Error("No intersecting boundary in that direction.");
+      const along = (t) =>
+        t < 0 ? add(at(0), v, -t) : t > 1 ? add(at(1), v, t - 1) : at(t);
+      return atStart
+        ? curvePiece(along, -reach, 1)
+        : curvePiece(along, 0, 1 + reach);
+    },
+  };
+}
+function smoothIntersections(l, m) {
+  const n = l.samples.length - 1,
+    found = [];
+  const keep = (p) => {
+    if (!found.some((q) => distance(p, q) < 1e-5)) found.push(p);
+  };
+  if (!m.smooth) {
+    // Signed distance to the infinite line or full circle.
+    const f = m.g
+      ? (p) => distance(p, m.g.a) - m.g.r
+      : (p) => cross(m.d, sub(p, m.a)) / Math.hypot(...m.d);
+    for (let i = 0; i < n; i++) {
+      let lo = i / n,
+        hi = (i + 1) / n,
+        a = f(l.samples[i]);
+      const b = f(l.samples[i + 1]);
+      if (Math.abs(a) < 1e-9) {
+        keep(l.samples[i]);
+        continue;
+      }
+      if (Math.abs(b) < 1e-9) {
+        keep(l.samples[i + 1]);
+        continue;
+      }
+      if (a * b > 0) continue;
+      for (let k = 0; k < 60; k++) {
+        const t = (lo + hi) / 2,
+          v = f(l.at(t));
+        if (v * a > 0) {
+          lo = t;
+          a = v;
+        } else hi = t;
+      }
+      keep(l.at((lo + hi) / 2));
+    }
+    return found;
+  }
+  const k = m.samples.length - 1;
+  for (let i = 0; i < n; i++)
+    for (let j = 0; j < k; j++) {
+      const a = l.samples[i],
+        c = m.samples[j],
+        u = sub(l.samples[i + 1], a),
+        v = sub(m.samples[j + 1], c),
+        det = cross(u, v);
+      if (Math.abs(det) < 1e-14) continue;
+      let s = cross(sub(c, a), v) / det,
+        t = cross(sub(c, a), u) / det;
+      if (s < -0.01 || s > 1.01 || t < -0.01 || t > 1.01) continue;
+      s = (i + s) / n;
+      t = (j + t) / k;
+      for (let step = 0; step < 12; step++) {
+        const p = l.at(s),
+          q = m.at(t),
+          h = 1e-6;
+        const du = sub(l.at(s + h), l.at(s - h)).map((x) => x / (2 * h)),
+          dv = sub(m.at(t + h), m.at(t - h)).map((x) => x / (2 * h)),
+          e = cross(du, dv);
+        if (Math.abs(e) < 1e-9) break;
+        const r = sub(q, p);
+        s += cross(r, dv) / e;
+        t += cross(r, du) / e;
+      }
+      if (distance(l.at(s), m.at(t)) < 1e-6) keep(l.at(s));
+    }
+  return found;
+}
+
 function edge(e) {
+  if (isCurve(e)) return smoothEdge(e);
   const g =
     e.kind === "circle"
       ? { a: [e.cx, e.cy], r: e.r, start: 0, delta: tau }
@@ -326,6 +527,8 @@ function edge(e) {
   };
 }
 function intersections(l, m) {
+  if (l.smooth) return smoothIntersections(l, m);
+  if (m.smooth) return smoothIntersections(m, l);
   if (!l.g && !m.g) {
     const det = cross(l.d, m.d);
     return Math.abs(det) < eps ? [] : [l.at(cross(sub(m.a, l.a), m.d) / det)];
@@ -351,7 +554,37 @@ function intersections(l, m) {
   return [1, -1].map((k) => add(p, v, k * Math.sqrt(Math.max(0, hh))));
 }
 function edges(e) {
-  if (["circle", "line", "centerline", "arc"].includes(e.kind)) return [e];
+  if (["circle", "line", "centerline", "arc"].includes(e.kind) || isCurve(e))
+    return [e];
+  // Slots and rounded rectangles keep true arcs when they are cut.
+  if (e.kind === "slot") {
+    const a = [e.x1, e.y1],
+      b = [e.x2, e.y2],
+      n = normal(unit(a, b)),
+      t = angle(a, b);
+    return [
+      segment(add(a, n, -e.r), add(b, n, -e.r)),
+      arc(b, e.r, t - Math.PI / 2, Math.PI),
+      segment(add(b, n, e.r), add(a, n, e.r)),
+      arc(a, e.r, t + Math.PI / 2, Math.PI),
+    ];
+  }
+  if (e.kind === "rect" && e.fillets?.[0]) {
+    const [x, X] = [e.x1, e.x2].sort((u, v) => u - v),
+      [y, Y] = [e.y1, e.y2].sort((u, v) => u - v);
+    const r = Math.min(e.fillets[0], (X - x) * 0.45, (Y - y) * 0.45),
+      q = Math.PI / 2;
+    return [
+      segment([x + r, y], [X - r, y]),
+      arc([X - r, y + r], r, -q, q),
+      segment([X, y + r], [X, Y - r]),
+      arc([X - r, Y - r], r, 0, q),
+      segment([X - r, Y], [x + r, Y]),
+      arc([x + r, Y - r], r, q, q),
+      segment([x, Y - r], [x, y + r]),
+      arc([x + r, y + r], r, 2 * q, q),
+    ];
+  }
   const pts = trace(e);
   return pts.slice(1).map((p, i) => segment(pts[i], p));
 }
@@ -359,12 +592,12 @@ export function editEdge(e, pt, entities, action) {
   const parts = edges(e);
   if (!parts.length) return [];
   if (
-    !["circle", "line", "centerline", "rect", "polygon", "arc"].includes(
+    !["circle", "line", "centerline", "rect", "polygon", "arc", "slot"].includes(
       e.kind,
-    ) ||
-    e.fillets?.[0]
+    ) &&
+    !isCurve(e)
   )
-    throw Error("Pick a line, arc, circle or straight contour.");
+    throw Error("This entity cannot be cut.");
   const gap = (s) => {
     const l = edge(s);
     return distance(l.at(T.MathUtils.clamp(l.param(pt), 0, 1)), pt);
@@ -375,7 +608,7 @@ export function editEdge(e, pt, entities, action) {
     hits = [];
   const others = parts.filter((s) => s !== pick);
   if (action === "Split Entities") {
-    if (pick.kind === "circle")
+    if (pick.kind === "circle" || l.closed)
       return [l.part(t, t + 0.5), l.part(t + 0.5, t + 1)];
     if (!(t > eps && t < 1 - eps)) throw Error("Click inside the segment.");
     return [...others, l.part(0, t), l.part(t, 1)];
@@ -391,19 +624,27 @@ export function editEdge(e, pt, entities, action) {
   }
   hits.sort((x, y) => x - y);
   if (action === "Extend Entities") {
-    if (l.g || parts.length > 1)
-      throw Error("Pick the end of a straight line.");
+    if (pick.kind === "circle" || l.closed || parts.length > 1)
+      throw Error("Pick the end of a line, arc or open spline.");
+    if (l.smooth) return [l.extend(t < 0.5, entities.filter((x) => x !== e).flatMap((x) => edges(x).map(edge)))];
+    if (l.g) {
+      // Parameters past 1 continue around the circle back to the start.
+      const full = tau / Math.abs(l.g.delta);
+      const gap = hits.filter((v) => v > 1 + eps && v < full - eps);
+      if (!gap.length) throw Error("No intersecting boundary in that direction.");
+      return [t < 0.5 ? l.part(gap.at(-1) - full, 1) : l.part(0, gap[0])];
+    }
     const u =
       t < 0.5 ? hits.findLast((v) => v < -eps) : hits.find((v) => v > 1 + eps);
     if (u == null) throw Error("No intersecting boundary in that direction.");
     return [t < 0.5 ? l.part(u, 1) : l.part(0, u)];
   }
   const inner = hits.filter((v) => v > eps && v < 1 - eps);
-  if (pick.kind === "circle" && hits.length) {
+  if ((pick.kind === "circle" || l.closed) && hits.length) {
     const a = hits.findLast((v) => v < t) ?? hits.at(-1) - 1,
       b = hits.find((v) => v >= t) ?? hits[0] + 1;
     if (a + 1 - b < eps)
-      throw Error("Two intersections are needed to trim a circle.");
+      throw Error("Two intersections are needed to trim a closed curve.");
     return [l.part(b, a + 1)];
   }
   const a = inner.findLast((v) => v < t) ?? 0,
@@ -411,6 +652,58 @@ export function editEdge(e, pt, entities, action) {
   if (a > eps) others.push(l.part(0, a));
   if (b < 1 - eps) others.push(l.part(b, 1));
   return others;
+}
+
+// Offset connected lines and arcs as one path. Positive distances move a
+// closed path outward and an open path to the left of its direction.
+export function offsetPath(path, d, closed) {
+  if (closed) {
+    const pts = path.flatMap((s) => trace(s).slice(0, -1));
+    if (T.ShapeUtils.area(pts.map((p) => new T.Vector2(...p))) > 0) d = -d;
+  }
+  const moved = path.map((s) => {
+    const g = s.kind === "arc" && arcGeometry(s);
+    if (!g) {
+      const a = [s.x1, s.y1],
+        b = [s.x2, s.y2],
+        n = normal(unit(a, b));
+      return segment(add(a, n, d), add(b, n, d));
+    }
+    const r = g.r - Math.sign(g.delta) * d;
+    if (r < 1e-6) throw Error("Reduce the offset to keep each arc.");
+    return arc(g.a, r, g.start, g.delta);
+  });
+  const ends = moved.map((s) => [
+    [s.x1, s.y1],
+    [s.x2, s.y2],
+  ]);
+  const last = moved.length - (closed ? 0 : 1);
+  for (let i = 0; i < last; i++) {
+    const j = (i + 1) % moved.length;
+    const p = ends[i][1],
+      q = ends[j][0];
+    if (distance(p, q) < eps) continue;
+    const mid = add(p, sub(q, p), 0.5);
+    const hit = intersections(edge(moved[i]), edge(moved[j])).sort(
+      (u, v) => distance(u, mid) - distance(v, mid),
+    )[0];
+    if (!hit) throw Error("Reduce the offset to keep the corners joined.");
+    ends[i][1] = ends[j][0] = hit;
+  }
+  return moved.map((s, i) => {
+    const [a, b] = ends[i];
+    if (s.kind !== "arc") {
+      if (dot(sub(b, a), sub([s.x2, s.y2], [s.x1, s.y1])) < eps)
+        throw Error("Reduce the offset to keep each edge.");
+      return segment(a, b);
+    }
+    const g = arcGeometry(s),
+      start = angle(g.a, a);
+    const turn = wrap((angle(g.a, b) - start) * Math.sign(g.delta));
+    if (turn < eps || Math.abs(turn - Math.abs(g.delta)) > Math.PI)
+      throw Error("Reduce the offset to keep each arc.");
+    return arc(g.a, g.r, start, turn * Math.sign(g.delta));
+  });
 }
 
 export function transformEntity(e, fn, k = 1) {
@@ -423,6 +716,7 @@ export function transformEntity(e, fn, k = 1) {
       return {
         id: e.id,
         kind: "polygon",
+        form: "rectangle",
         points: pts,
         construction: e.construction,
       };
