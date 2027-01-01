@@ -10,6 +10,7 @@ import { sheetGeometry } from "./sheetMetal";
 import { memberGeometry, boxFrame } from "./members";
 import { meshOf, surfaceGeometry } from "./surfaces";
 import { moldGeometry } from "./molds";
+import { gussetOutline } from "./weldPanels";
 import { applyBodyFeature, isBodyFeature } from "./bodyFeatures";
 import { cutSheet, inState, unrolled } from "./sheetUnroll";
 import { csg, moveFaces, planeCut, untilBody, withMesh } from "./solidOps";
@@ -445,9 +446,7 @@ function shape(f) {
     case "EndCap":
     case "Gusset": {
       if (f.type === "Gusset") {
-        s.moveTo(0, 0);
-        s.lineTo(f.width, 0);
-        s.lineTo(0, f.height);
+        s.setFromPoints(gussetOutline(f));
         s.closePath();
       } else if (f.round) s.absarc(0, 0, f.width / 2, 0, tau);
       else {
@@ -467,7 +466,7 @@ function shape(f) {
         .translate(
           0,
           0,
-          f.type === "Gusset" ? -f.thickness / 2 : f.start ? -f.thickness : 0,
+          f.type === "Gusset" ? [-f.thickness / 2, 0, -f.thickness][f.side || 0] + (f.offset || 0) : f.start ? -f.thickness : 0,
         )
         .applyMatrix4(new T.Matrix4().fromArray(f.frame));
     }

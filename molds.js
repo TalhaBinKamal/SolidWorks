@@ -1,8 +1,10 @@
 import * as T from "three";
-import { Brush, Evaluator, SUBTRACTION } from "three-bvh-csg";
+import { Brush, Evaluator, INTERSECTION, SUBTRACTION } from "three-bvh-csg";
 import { MeshBVH } from "three-mesh-bvh";
 import { sliceMesh } from "./section";
 import { triangles, meshOf } from "./surfaces";
+import { outerSheet, partingLines, toolingHalf } from "./moldParting";
+import { boundsOf, csg } from "./solidOps";
 
 const V = T.Vector3;
 function centroid(g) {
@@ -33,6 +35,8 @@ export function moldSection(g, f) {
 
 export function moldGeometry(f, build) {
   const g = build(f.source);
+  if (f.command === "Core") return coreHalf(g, f, build);
+  if (f.command === "Parting Surfaces" && f.line === 0) return meshOf(outerSheet(partingLines(g, f.axis), f.axis, f.margin).sheet);
   if (f.command === "Parting Surfaces") {
     const { frame, loops } = moldSection(g, f);
     const paths = loops.filter((l) => l.depth === 0).map((l) => l.loop);
@@ -62,6 +66,10 @@ export function moldGeometry(f, build) {
     g.computeVertexNormals();
   }
   if (f.command === "Scale") return g;
+  if (f.command === "Tooling Split" && f.line === 0) {
+    const half = toolingHalf(g, f);
+    return f.gap ? half.translate(...new V().setComponent(f.axis, ((f.upper ? 1 : -1) * f.gap) / 2).toArray()) : half;
+  }
   const box = new T.Box3().setFromBufferAttribute(g.attributes.position);
   const split =
     f.command === "Tooling Split" ? center.getComponent(f.axis) + f.offset : 0;
@@ -110,9 +118,26 @@ export function moldGeometry(f, build) {
   return result;
 }
 
+// A core pulled out of a mold half along a sketch, and the half without it.
+function coreHalf(g, f, build) {
+  const reach = boundsOf(g).getSize(new V()).length() * 2;
+  const tool = build({ ...f.profile, hidden: false, depth: f.through ? reach : f.depth, depth2: f.away, reverse: f.reverse, draft: f.draft || 0, draftOut: !!f.draftOut });
+  const out = csg(g, tool, f.piece === "core" ? INTERSECTION : SUBTRACTION);
+  if (!out.attributes.position.count) throw Error(f.piece === "core" ? "The core does not meet the mold half. Reverse the direction or make it deeper." : "The core takes up the whole mold half.");
+  return out;
+}
+
 // Display-only inspection. Keep the part's material, face IDs and export
 // geometry untouched, including when the inspection is saved and reopened.
 export function inspection(g, f) {
+  if (f.command === "Parting Lines" && f.line === 0) {
+    const { outer, holes } = partingLines(g, f.axis), loops = [outer, ...holes];
+    const geom = new T.BufferGeometry().setFromPoints(loops.flatMap((l) => l.flatMap((p, i) => [p, l[(i + 1) % l.length]])));
+    const lines = new T.LineSegments(geom, new T.LineBasicMaterial({ color: 0xff5600, depthTest: false, depthWrite: false }));
+    lines.renderOrder = 5;
+    const length = outer.reduce((n, p, i) => n + p.distanceTo(outer[(i + 1) % outer.length]), 0);
+    return { overlay: lines, summary: "Parting line " + length.toFixed(2) + " mm" + (holes.length ? " · " + holes.length + " hole(s) to shut off" : "") };
+  }
   if (f.command === "Parting Lines") {
     const { frame, outlines, loops } = moldSection(g, f);
     const geom = new T.BufferGeometry()

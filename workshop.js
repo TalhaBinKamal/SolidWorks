@@ -15,6 +15,8 @@ import {
 } from "./sheetMetal";
 import { miterPanel, foldPanel, loftedBendPanel, foldName } from "./sheetCommands";
 import { cornerPanel, crossBreakPanel } from "./sheetFeaturePanels";
+import { replacePanel, freeformPanel, untrimPanel } from "./surfaceEditPanels";
+import { endCapPanel, gussetPanel } from "./weldPanels";
 import { convertBlock, rectBlank, rederive } from "./sheetLinks";
 import {
   boxFrame,
@@ -34,9 +36,9 @@ export const specialtyTabs = {
   "Sheet Metal":
     "Base Flange/Tab,Convert to Sheet Metal,Lofted Bend,|,Edge Flange,Miter Flange,Hem,Jog,Sketched Bend,Cross-Break,|,Closed Corner,Forming Tool,|,Extruded Cut,Hole Wizard,Vent,|,Unfold,Fold,Flatten,|,Rip,Export Flat DXF,|,Edit Feature",
   Surfaces:
-    "Extruded Surface,Revolved Surface,Swept Surface,Lofted Surface,Boundary Surface,Filled Surface,|,Planar Surface,Offset Surface,Ruled Surface,|,Delete Face,Extend Surface,Trim Surface,Knit Surface,|,Thicken,Thickened Cut,Cut With Surface,|,Reference Plane,Edit Feature",
+    "Extruded Surface,Revolved Surface,Swept Surface,Lofted Surface,Boundary Surface,Filled Surface,|,Planar Surface,Offset Surface,Ruled Surface,|,Delete Face,Freeform,|,Extend Surface,Trim Surface,Knit Surface,|,Thicken,Thickened Cut,Cut With Surface,|,Reference Plane,Edit Feature",
   "Mold Tools":
-    "Draft Analysis,Undercut Analysis,Parting Lines,Clear Analysis,|,Planar Surface,Offset Surface,Ruled Surface,Filled Surface,Knit Surface,|,Draft,Split,Scale,|,Shut-off Surfaces,Parting Surfaces,|,Tooling Split,Cavity,|,Edit Feature",
+    "Draft Analysis,Undercut Analysis,Parting Lines,Clear Analysis,|,Planar Surface,Offset Surface,Ruled Surface,Filled Surface,Knit Surface,|,Draft,Split,Scale,|,Shut-off Surfaces,Parting Surfaces,|,Tooling Split,Core,Cavity,|,Edit Feature",
   "Structure System":
     "Primary Member,Secondary Member,Frame,|,Corner Management,Trim/Extend,|,Gusset,End Cap,Cut List,|,Edit Feature",
   Weldments:
@@ -44,7 +46,7 @@ export const specialtyTabs = {
 };
 export const inspections = ["Thickness Analysis", "Symmetry Check"];
 export const specialtyCommands = new Set(
-  [...formCommands, ...inspections, ...Object.values(specialtyTabs)]
+  [...formCommands, ...inspections, "Replace Face", "Untrim Surface", ...Object.values(specialtyTabs)]
     .join(",")
     .split(",")
     .filter((n) => !["|", "Rip", "Vent", "Forming Tool", "Edit Feature", "Weld Bead", "Reference Plane", "Extruded Cut", "Extruded Boss/Base", "Hole Wizard", "Chamfer", "Fillet"].includes(n)),
@@ -462,7 +464,7 @@ function surfaceEdit(cmd, { item, edit, items, face, planes: refs = [] }) {
     return {
       info: cutting
         ? "Pick the surface or choose a plane. The arrow side is removed, and Flip cut keeps the other part."
-        : "Trim with a plane or a flat surface. Keep the other side with Flip.",
+        : "Trim with a plane or another surface. A curved surface must reach past the edges. Tick Keep negative side for the other part.",
       groups: [
         group("Selections", {
           body: select(cutting ? "Solid to cut" : "Surface to trim", bodies.map((f) => f.name), Math.max(0, bodies.indexOf(item))),
@@ -604,6 +606,17 @@ function surfaceEdit(cmd, { item, edit, items, face, planes: refs = [] }) {
 
 function surfacePanel(cmd, ctx) {
   const { item, face, edit, items, orientation } = ctx;
+  if (cmd === "Replace Face") return replacePanel(ctx, isSurface);
+  if (cmd === "Freeform") return freeformPanel(ctx);
+  if (cmd === "Untrim Surface") return untrimPanel(ctx, isSurface);
+  if (cmd === "Shut-off Surfaces" && (edit ? item.source : !face && item && !sketch(item) && !isSurface(item))) {
+    const body = edit ? item.source : item;
+    return {
+      info: "Closes every hole that goes through the part along the pull direction.",
+      groups: [group("Direction of pull", { axis: select("Axis", axis, edit ? item.axis : body.analysis?.axis ?? 1) })],
+      plan: (v) => ({ items: [{ ...(edit ? item : {}), type: "Surface", command: cmd, source: body, axis: v.axis }], hide: [] }),
+    };
+  }
   if (["Cut With Surface", "Thickened Cut", "Trim Surface", "Knit Surface", "Delete Face", "Filled Surface", "Extend Surface", "Ruled Surface"].includes(cmd))
     return surfaceEdit(cmd, ctx);
   const base = edit
@@ -775,6 +788,7 @@ function surfacePanel(cmd, ctx) {
 }
 
 const sizesOf = (section) => standardSizes[section] || [];
+const isRolled = (section) => section === 3 || section === 4;
 const sizeNames = (section) => ["Custom", ...sizesOf(section).map((x) => sizeLabel(x, section))];
 // Choosing a type lists its ISO sizes, and a size fills in the dimensions.
 const sizeFields = (groups, current) => {
@@ -782,7 +796,7 @@ const sizeFields = (groups, current) => {
   let section = current;
   const pick = (i) => {
     const s = sizesOf(section)[i - 1];
-    return s ? { width: s[0], height: s[1], wall: s[2] } : {};
+    return s ? { width: s[0], height: s[1], wall: s[2], flange: s[3] ?? s[2] } : {};
   };
   return {
     section(i) {
@@ -793,6 +807,8 @@ const sizeFields = (groups, current) => {
     size: (i) => pick(i),
   };
 };
+// Only channels and I beams have flanges of their own thickness.
+const rolled = ({ flange, ...v }) => (isRolled(v.section) ? { ...v, flange } : v);
 function structurePanel(cmd, { item, edit, items }) {
   const member = item?.type === "Member";
   const base = edit ? item : {};
@@ -851,63 +867,9 @@ function structurePanel(cmd, { item, edit, items }) {
     };
   }
   if (cmd === "End Cap" || cmd === "Gusset") {
-    const cap = cmd === "End Cap";
     if (!edit) requirePart(member, "Select a member to locate this feature.");
-    const target = edit ? item.target : item;
-    const { frame, end } = placedMember(target);
-    return {
-      info: cap
-        ? "A solid plate closes the selected member end."
-        : "A triangular stiffener extends along the member axis and out from its side.",
-      groups: [
-        group("Position", {
-          start: flag("At start", base.start),
-          ...(!cap ? { reverse: flag("Opposite side", base.reverse) } : {}),
-        }),
-        group("Dimensions", {
-          thickness: len("Thickness", base.thickness ?? 3),
-          ...(cap
-            ? { inset: coord("Inset", base.inset ?? 0) }
-            : {
-                width: len("Leg along axis", base.width ?? 30),
-                height: len("Leg outward", base.height ?? 30),
-              }),
-        }),
-      ],
-      plan: (v) => {
-        const m = frame.clone();
-        if (!v.start) m.setPosition(end);
-        const part = {
-          ...base,
-          type: cap ? "EndCap" : "Gusset",
-          command: cmd,
-          target,
-          ...v,
-        };
-        if (cap) {
-          part.round = roundSection(target.section);
-          part.width = target.width - 2 * v.inset;
-          part.height =
-            (part.round ? target.width : target.height) - 2 * v.inset;
-          requirePart(
-            Math.min(part.width, part.height) > 0,
-            "Reduce the inset to leave a positive cap size.",
-          );
-        } else {
-          const sign = v.reverse ? -1 : 1;
-          m.multiply(
-            new T.Matrix4().makeTranslation((sign * target.width) / 2, 0, 0),
-          ).multiply(
-            new T.Matrix4().makeBasis(
-              new V(0, 0, v.start ? 1 : -1),
-              new V(sign, 0, 0),
-              new V(0, (v.start ? 1 : -1) * sign, 0),
-            ),
-          );
-        }
-        return { items: [{ ...part, frame: m.toArray() }] };
-      },
-    };
+    const ctx = { cmd, base, edit, item, items, placed: placedMember };
+    return cmd === "End Cap" ? endCapPanel(ctx) : gussetPanel(ctx);
   }
   const template = member ? item : {};
   const groups = [
@@ -918,6 +880,7 @@ function structurePanel(cmd, { item, edit, items }) {
       width: len("Width / Ø", template.width ?? 20),
       height: len("Height", template.height ?? 20),
       wall: len("Wall", template.wall ?? 2),
+      flange: len("Flange thickness", template.flange ?? template.wall ?? 2),
     }),
   ];
   let info =
@@ -933,9 +896,10 @@ function structurePanel(cmd, { item, edit, items }) {
     );
     return {
       groups,
+      visible: (v) => ({ flange: !v.size && isRolled(v.section) }),
       onSelect: sizeFields(groups, template.section ?? 0),
       info: "Creates individual posts and butt-trimmed rails. Edit each member in the tree.",
-      plan: ({ size, ...v }) => ({ items: boxFrame(v) }),
+      plan: ({ size, ...v }) => ({ items: boxFrame(rolled(v)) }),
     };
   }
   const along = !edit && sketch(item) && cmd !== "Secondary Member";
@@ -1002,8 +966,10 @@ function structurePanel(cmd, { item, edit, items }) {
   return {
     groups,
     info,
+    visible: (v) => ({ flange: !v.size && isRolled(v.section) }),
     onSelect: sizeFields(groups, template.section ?? 0),
-    plan: ({ size, corner = 0, ...v }) => {
+    plan: ({ size, corner = 0, ...raw }) => {
+      const v = rolled(raw);
       let paths = [{}];
       if (along) paths = sketchMembers(item).map((path, segment) => ({ ...path, profile: item, segment }));
       if (bridge) {
@@ -1059,12 +1025,15 @@ function structurePanel(cmd, { item, edit, items }) {
 }
 
 function moldPanel(cmd, { item, edit, items }) {
+  if (cmd === "Core") return corePanel({ item, edit, items });
   const base = edit ? item : {},
     source = edit ? item.source : item;
   requirePart(
     source && !sketch(source) && !isSurface(source),
     "Select a solid part to use as the mold pattern.",
   );
+  // Features made before silhouettes existed stay on their planar section.
+  const lined = ["Parting Lines", "Parting Surfaces", "Tooling Split"].includes(cmd);
   const undercut = cmd === "Undercut Analysis";
   const inspect = cmd === "Draft Analysis" || cmd === "Parting Lines" || undercut || inspections.includes(cmd);
   const draft = cmd === "Draft Analysis" || undercut,
@@ -1083,6 +1052,7 @@ function moldPanel(cmd, { item, edit, items }) {
     groups.push(
       group("Direction of pull", {
         axis: select("Axis", axis, base.axis ?? previous.axis ?? 1),
+        ...(lined ? { line: select("Parting line", ["Silhouette edges", "Planar section"], edit ? base.line ?? 1 : previous.line ?? (previous.command === "Parting Lines" ? 1 : 0)) } : {}),
         ...(draft
           ? {
               ...(undercut ? {} : { angle: number("Draft (°)", previous.angle ?? 3, 0, 89) }),
@@ -1145,20 +1115,20 @@ function moldPanel(cmd, { item, edit, items }) {
     "Undercut Analysis":
       "Red faces are blocked by the part itself when the mold opens along the pull direction.",
     "Parting Lines":
-      "Shows the closed intersection contours at a planar split. Adjust the plane before generating tooling.",
+      "Finds the line where the part turns away from the pull direction, and the holes to shut off. Or choose a planar section.",
     "Parting Surfaces":
-      "Creates a planar parting sheet around the outside of the section.",
+      "Creates a sheet from the parting line out past the part.",
     Scale:
       "Scales the body about its centroid or the origin. Sketches and dimensions stay as they are.",
     "Tooling Split":
-      "Subtracts the pattern from two blocks that meet at the parting plane. The depths are measured from that plane.",
+      "Makes a core and a cavity block that meet at the parting line, with the holes shut off. The depths are measured from that line.",
     Cavity:
       "Subtract the selected pattern from a new block or another solid. A fully enclosed void may require STEP surface export.",
   }[cmd];
   return {
     groups,
     info,
-    visible: (v) => (cmd === "Scale" ? { ky: !v.uniform, kz: !v.uniform } : {}),
+    visible: (v) => (cmd === "Scale" ? { ky: !v.uniform, kz: !v.uniform } : lined ? { offset: v.line === 1 } : {}),
     plan: ({ uniform, kx, ky, kz, ...v }) => {
       if (kx != null) {
         v.factors = uniform ? [kx, kx, kx] : [kx, ky, kz];
@@ -1183,6 +1153,42 @@ function moldPanel(cmd, { item, edit, items }) {
   };
 }
 
+function corePanel({ item, edit, items }) {
+  const halves = edit ? [item.source] : items.filter((f) => f.type === "Mold" && !f.hidden && !isSurface(f) && f.command !== "Scale");
+  requirePart(halves.length, "Make a Tooling Split first.");
+  const sketches = edit ? [item.profile] : items.filter((f) => sketch(f) && !f.curve && !f.hidden);
+  requirePart(sketches.length, "Draw the outline of the core in a closed sketch first.");
+  const base = edit ? item : {};
+  return {
+    info: "Splits a core out of a mold half along a sketch, for a side action or a shape that the two halves cannot release.",
+    groups: [
+      group("Selections", {
+        profile: select("Core sketch", sketches.map((f) => f.name), Math.max(0, sketches.indexOf(item))),
+        body: select("Core/Cavity body", halves.map((f) => f.name), Math.max(0, halves.indexOf(item))),
+      }),
+      group("Parameters", {
+        reverse: flag("Reverse extraction direction", base.reverse),
+        draft: number("Draft (°)", base.draft ?? 0, 0, 45),
+        draftOut: flag("Draft outward", base.draftOut),
+        through: flag("Through all", base.through ?? false),
+        depth: len("Depth along extraction direction", base.depth ?? 20),
+        away: len("Depth away from extraction direction", base.away ?? 0, 0),
+      }),
+    ],
+    visible: (v) => ({ depth: !v.through }),
+    pickReference({ item: f }) {
+      const a = sketches.indexOf(f), b = halves.indexOf(f);
+      requirePart(a >= 0 || b >= 0, "Pick the core sketch or a mold half.");
+      return a >= 0 ? { profile: a } : { body: b };
+    },
+    plan: ({ profile, body, ...v }) => {
+      const make = (piece) => ({ ...base, type: "Mold", command: cmdCore, source: halves[body], profile: sketches[profile], ...v, piece });
+      return { items: edit ? [make(base.piece)] : [make("core"), make("rest")], hide: edit ? [] : [halves[body], sketches[profile]] };
+    },
+  };
+}
+const cmdCore = "Core";
+
 export function featurePanel(cmd, ctx) {
   if (formCommands.includes(cmd)) return formPanel(cmd, ctx);
   if (
@@ -1204,7 +1210,8 @@ export function featurePanel(cmd, ctx) {
     return sheetPanel(cmd, ctx);
   if (
     cmd === "Shut-off Surfaces" ||
-    (specialtyTabs.Surfaces.split(",").includes(cmd) && specialtyCommands.has(cmd))
+    (specialtyTabs.Surfaces.split(",").includes(cmd) && specialtyCommands.has(cmd)) ||
+    cmd === "Replace Face" || cmd === "Untrim Surface"
   )
     return surfacePanel(cmd, ctx);
   if (inspections.includes(cmd) || (specialtyTabs["Mold Tools"].split(",").includes(cmd) && !specialtyTabs.Surfaces.split(",").includes(cmd)))
