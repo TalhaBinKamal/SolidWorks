@@ -97,6 +97,10 @@ const icons = {
   Datum: '<path d="M8 4h14v12H8Z" fill="#fff" stroke="#22539a" stroke-width="2"/><path d="M12 14 15 6l3 8m-5-3h4M15 16v5M10 27l5-6 5 6Z" stroke="#22539a" fill="#22539a" stroke-width="1.5"/>',
   "Geometric Tolerance": '<path d="M2 9h26v12H2ZM11 9v12M20 9v12" fill="#fff" stroke="#22539a" stroke-width="1.8"/><circle cx="6.5" cy="15" r="2.5" fill="none" stroke="#c73525" stroke-width="1.5"/><path d="M6.5 11v8M3 15h7" stroke="#c73525"/>',
   "Show Tolerance Status": '<path d="M3 6h7v18H3Z" fill="#58bf68"/><path d="M11 6h7v18h-7Z" fill="#f2cf35"/><path d="M19 6h7v18h-7Z" fill="#ec5448"/>',
+  "Copy Scheme": '<path d="M3 4h14v10H3Z" fill="#fff" stroke="#123f8c" stroke-width="1.6"/><path d="M6 9h8" stroke="#123f8c"/><path d="M13 16h14v10H13Z" fill="#dff0d8" stroke="#2a8a3c" stroke-width="1.6"/><path d="M16 21h8" stroke="#2a8a3c"/><path d="M6 17v5h4M8 19.500 10.500 22 8 24.500" fill="none" stroke="#c73525" stroke-width="1.5"/>',
+  TolAnalyst: '<path d="M3 20h10v7H3ZM17 14h10v13H17Z" fill="#9fc0e6" stroke="#1d4d8a"/><path d="M3 4v10M27 4v8M4 7h22" stroke="#c73525" stroke-width="1.5"/><path d="M8 4 4 7l4 3M22 4l4 3-4 3" fill="none" stroke="#c73525" stroke-width="1.5"/>',
+  "Deviation Analysis": '<path d="M2 24Q9 12 15 15T28 8V20Q20 20 15 24T2 27Z" fill="#9fc0e6" stroke="#1d4d8a"/><path d="M7 16V7M5 9l2-3 2 3M15 14V5M13 7l2-3 2 3" stroke="#2a8a3c" stroke-width="1.6" fill="none"/><path d="M23 10V2M21 4l2-3 2 3" stroke="#c73525" stroke-width="1.6" fill="none"/>',
+  "Hole Alignment": '<path d="M2 15h26v11H2Z" fill="#9fc0e6" stroke="#1d4d8a"/><path d="M5 4h20v11H5Z" fill="#cfe0f3" stroke="#1d4d8a"/><path d="M11 15h7v11h-7ZM13 4h7v11h-7Z" fill="#fff" stroke="#1d4d8a"/><path d="M14.500 2v26M16.500 2v26" stroke="#c73525" stroke-dasharray="4 1.500"/>',
   "Delete All Tolerances": '<path d="M2 9h26v12H2ZM11 9v12" fill="#fff" stroke="#7b8795" stroke-width="1.8"/><path d="M8 4 24 26M24 4 8 26" stroke="#c73525" stroke-width="2.6"/>',
   Thicken: blue + surface,
   "Draft Analysis":

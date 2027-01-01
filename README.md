@@ -135,6 +135,9 @@ Select a body in the tree or on the model. Right-click it and choose **Edit Mate
 - **Mass Properties** shows mass, volume, area, center of mass, bounding box, inertia at the center and origin, and principal moments and axes. The marker uses all visible solids. Choose a target, units and precision in the report. Overlapping bodies are counted separately.
 - **Section Properties** measures a planar face, sketch or active section plane. Results include holes, centroid, perimeter and second moments of area in local coordinates. With several cutting planes, select one plane at a time.
 - **Check Geometry** counts unmatched and non-manifold mesh edges and degenerate triangles. Check the source model separately for self-intersections. Copy results or save a CSV from these reports or Measurement History.
+- **Hole Alignment** lists holes of different components that are close together but not in line. **Deviation Analysis** measures the angle between the two faces along an edge, which is zero where they are tangent.
+- **TolAnalyst** (DimXpert tab) adds up DimXpert tolerances between two faces or axes of an assembly. Pick both, choose the base part and how each component sits on the others, and read the worst case and RSS limits with the share of each tolerance. Each component is located by one constraint along the measured direction, and tilt is not included. Parts bring their DimXpert dimensions with them when inserted.
+- Each configuration has its own DimXpert scheme. **Copy Scheme** takes it over from another configuration.
 - Use **Interference Detection** to highlight overlapping volumes. **Curvature** estimates curvature from triangle geometry. **Draft Analysis** uses the selected body's pull direction. **Performance Evaluation** lists rebuild times and mesh sizes.
 - Choose **Zebra Settings** in the Zebra Stripes menu to preview stripe count, direction, width and inversion. **Export Selected STL** limits the mesh export to the selected body.
 
