@@ -967,7 +967,8 @@ function solid(f, around, cut) {
       blend(index + 1);
     }
   }
-  if (f.flip != null) {
+  // `flip` is the axis of a mirrored body. Other features use it as a check box.
+  if (typeof f.flip === "number") {
     const a = [1, 1, 1];
     a[f.flip] = -1;
     g.scale(...a);

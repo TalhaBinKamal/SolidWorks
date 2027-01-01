@@ -106,6 +106,12 @@ try {
     near(box.max.z, 10);
     near(box.min.z, -5);
   });
+  check("circles that touch are separate contours", () => {
+    const ring = Array.from({ length: 6 }, (_, i) => circle(10 * Math.cos((i * Math.PI) / 3), 10 * Math.sin((i * Math.PI) / 3), 5));
+    near(volume(sketch(ring, { depth: 10 })), 6 * 250 * Math.PI, 5);
+    // A circle that touches its outline from inside is still a hole.
+    near(volume(sketch([circle(0, 0, 20), circle(10, 0, 9)], { depth: 10 })), (400 - 81) * 10 * Math.PI, 15);
+  });
   check("excess draft is refused", () =>
     assert.throws(
       () => geometry(sketch(plate, { depth: 40, draft: 20 })),

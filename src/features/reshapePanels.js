@@ -250,12 +250,12 @@ export function reshapePanel(command, ctx) {
         { title: "Selections", fields: {
           toolIndex: select("Tool body", labels(others)),
           cut: flag("cut", "Cut"),
-          flip: flag("flip", "Form the wall on the other side"),
+          otherSide: flag("otherSide", "Form the wall on the other side", base.flip === true),
         } },
         { title: "Parameters", fields: { thickness: dim("thickness", "Thickness", 2), clearance: dim("clearance", "Clearance", 0, 0) } },
         ...(edit ? [] : [{ title: "Options", fields: { keep: flag("keep", "Keep the tool body visible", true) } }]),
       ],
-      visible: (v) => ({ thickness: !v.cut, flip: !v.cut }),
+      visible: (v) => ({ thickness: !v.cut, otherSide: !v.cut }),
       pickReference(ref) {
         need(others.includes(ref.item), "Pick the tool body.");
         return { toolIndex: others.indexOf(ref.item) };

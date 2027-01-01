@@ -819,6 +819,13 @@ function ptInPoly2(pt, poly) {
 }
 
 // Extracts outer THREE.Shapes with inner contours automatically punched as Shape.holes!
+// Contours may touch, so one point on both of them decides nothing.
+function encloses(outer, inner) {
+  const step = Math.max(1, Math.floor(inner.length / 9));
+  const some = inner.filter((_, i) => i % step === 0);
+  return some.filter((p) => ptInPoly2(p, outer)).length > some.length / 2;
+}
+
 export function extractSketchShapes(f) {
   ensureSketchEntities(f);
   const raw = [];
@@ -861,9 +868,8 @@ export function extractSketchShapes(f) {
   items.sort((a, b) => b.area - a.area);
 
   for (let i = 1; i < items.length; i++) {
-    const samplePt = items[i].pts[0];
     for (let j = i - 1; j >= 0; j--) {
-      if (ptInPoly2(samplePt, items[j].pts)) {
+      if (encloses(items[j].pts, items[i].pts)) {
         if (items[j].isHole) break;
         const holePath = new T.Path();
         const pts = items[i].pts.slice();

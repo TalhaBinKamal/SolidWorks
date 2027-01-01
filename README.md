@@ -138,7 +138,7 @@ Select a body in the tree or on the model. Right-click it and choose **Edit Mate
 - **Hole Alignment** lists holes of different components that are close together but not in line. **Deviation Analysis** measures the angle between the two faces along an edge, which is zero where they are tangent.
 - **TolAnalyst** (DimXpert tab) adds up DimXpert tolerances between two faces or axes of an assembly. Pick both, choose the base part and how each component sits on the others, and read the worst case and RSS limits with the share of each tolerance. Each component is located by one constraint along the measured direction, and tilt is not included. Parts bring their DimXpert dimensions with them when inserted.
 - Each configuration has its own DimXpert scheme. **Copy Scheme** takes it over from another configuration.
-- Use **Interference Detection** to highlight overlapping volumes. **Curvature** estimates curvature from triangle geometry. **Draft Analysis** uses the selected body's pull direction. **Performance Evaluation** lists rebuild times and mesh sizes.
+- Use **Interference Detection** to highlight overlapping volumes. **Curvature** estimates curvature from triangle geometry and reports the tightest radius. Sharp edges are left out. **Draft Analysis** uses the selected body's pull direction. **Performance Evaluation** lists rebuild times and mesh sizes.
 - Choose **Zebra Settings** in the Zebra Stripes menu to preview stripe count, direction, width and inversion. **Export Selected STL** limits the mesh export to the selected body.
 
 ## Measure

@@ -458,7 +458,7 @@ function rib(f, body) {
 // cylinder. Curved caps and straight edges then share the same subdivisions.
 // The wall of a cylinder body or of an extruded circle, axis along local Y.
 export function cylinderOf(f) {
-  if (f.flip != null || f.fillet || f.chamfer || f.edgeBlends?.length) return null;
+  if (typeof f.flip === "number" || f.fillet || f.chamfer || f.edgeBlends?.length) return null;
   if (f.type === "Cylinder")
     return f.radiusTop ? null : { radius: f.radius, height: f.height, frame: profileFrame(f) };
   const list = (f.entities || []).filter((e) => !e.construction);

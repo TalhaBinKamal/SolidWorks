@@ -1,4 +1,5 @@
 // FeatureManager design tree, its flyout copy and the rollback bar.
+import { bodyLabel } from "../../features/bodyNames";
 import * as assembly from "../../assembly/assembly";
 import { sheetName, sheetsOf } from "../../drawing/drawingSheets";
 import { isBodyFeature } from "../../features/bodyFeatures";
@@ -259,7 +260,7 @@ export function tree() {
       const kidKey = "feat-" + i;
       const kidsOpen = state.expandedNodes.has(kidKey);
       html += makeRow(
-        (issues.length ? "⚠ " : "") + (f.hidden && !f.suppressed ? "(Hidden) " : "") + (marks.get(f) || "") + (f.part ? assembly.componentName(f) + " · " : "") + f.name + (f.instance?" · "+f.instance.command:""),
+        (issues.length ? "⚠ " : "") + (f.hidden && !f.suppressed ? "(Hidden) " : "") + (marks.get(f) || "") + bodyLabel(f) + (f.instance?" · "+f.instance.command:""),
         featureIconName(f),
         "id" + i,
         {

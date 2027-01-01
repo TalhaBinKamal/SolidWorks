@@ -1005,10 +1005,15 @@ export function act(n) {
 
     case "Duplicate":
       return change(() => {
-        const copy = independentCopy(structuredClone(f));
-        copy.name += "-" + (state.doc.items.length + 1);
-        move(copy, "x", size(f).x + 10);
-        state.sel = state.doc.items.push(copy) - 1;
+        const part = f.part && assembly.nextPart(state.doc, f.part), step = size(f).x + 10;
+        for (const body of assembly.siblings(state.doc, f)) {
+          const copy = independentCopy(structuredClone(body));
+          if (part) copy.part = part;
+          else copy.name += "-" + (state.doc.items.length + 1);
+          delete copy.fixed;
+          move(copy, "x", step);
+          state.sel = state.doc.items.push(copy) - 1;
+        }
       }, true);
 
 
