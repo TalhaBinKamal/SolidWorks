@@ -41,7 +41,7 @@ try {
     near(volume(c), 72000 * 3, 0.1);
   });
   check("tooling split is closed by default and uses block depths", () => {
-    const [core, cavity] = plan("Tooling Split", block, { up: 50, down: 30, margin: 10 });
+    const [core, cavity] = plan("Tooling Split", block, { line: "Planar section", up: 50, down: 30, margin: 10 });
     near(box(core).min.y, -30); near(box(core).max.y, 0); near(box(cavity).min.y, 0); near(box(cavity).max.y, 50);
     near(volume(core) + volume(cavity), 80 * 80 * 50 - 72000, 0.5);
   });

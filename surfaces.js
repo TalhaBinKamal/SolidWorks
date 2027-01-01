@@ -7,6 +7,9 @@ import { meshTriangles } from "./faces";
 import { trace } from "./sketchCurves";
 import { csg, pickedFace, planeCut, trianglesIn } from "./solidOps";
 
+import { freeform, replaceFace, trimCurved, untrim } from "./surfaceEdits";
+import { shutOffs } from "./moldParting";
+
 const V = T.Vector3,
   V2 = T.Vector2;
 const rad = T.MathUtils.degToRad;
@@ -171,7 +174,7 @@ export function sheetPrism(pts, reach, reverse) {
   return meshOf(out);
 }
 // Open edges joined into loops, in the direction their triangles run.
-function openLoops({ edges }) {
+export function openLoops({ edges }) {
   const next = new Map(edges.map(([a, b]) => [a, b]));
   const loops = [];
   while (next.size) {
@@ -183,7 +186,7 @@ function openLoops({ edges }) {
 }
 // Patch a loop. A flat loop gets a flat face, and any other a smooth one that
 // meets its boundary.
-function fillLoop(loop, out) {
+export function fillLoop(loop, out) {
   const n = new V(), c = new V();
   loop.forEach((p, i) => {
     const q = loop[(i + 1) % loop.length];
@@ -248,7 +251,14 @@ export function surfaceGeometry(f, build) {
   const points = [];
   const quad = (a, b, c, d) => points.push(a, b, c, a, c, d);
   switch (f.command) {
+    case "Untrim Surface":
+      return untrim(f, build);
+    case "Replace Face":
+      return replaceFace(f, build);
+    case "Freeform":
+      return freeform(f, build);
     case "Shut-off Surfaces":
+      if (f.source) return meshOf(shutOffs(build(f.source), f.axis));
       return new T.ShapeGeometry(
         f.loops.map((loop) => new T.Shape(loop.map((p) => new V2(...p)))),
       ).applyMatrix4(placement(f));
@@ -414,7 +424,7 @@ export function surfaceGeometry(f, build) {
     case "Trim Surface": {
       const src = triangles(build(f.source));
       const cut = cuttingPlane(f, build);
-      if (!cut) throw Error("Trim with a plane or a flat surface.");
+      if (!cut) return trimCurved(f, build);
       const dist = (p) => p.clone().sub(cut.o).dot(cut.n) * (f.reverse ? -1 : 1);
       for (let i = 0; i < src.length; i += 3) {
         const poly = [];
@@ -571,7 +581,7 @@ function close(a, b, gap) {
   });
 }
 class WindingError extends Error {}
-function weld(points) {
+export function weld(points) {
   const g = mergeVertices(new T.BufferGeometry().setFromPoints(points), 1e-5);
   const vertices = Array.from({ length: g.attributes.position.count }, (_, i) =>
     new V().fromBufferAttribute(g.attributes.position, i),

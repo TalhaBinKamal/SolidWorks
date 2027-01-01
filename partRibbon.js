@@ -66,6 +66,8 @@ export const partTabs = {
   ],
 };
 export const flyouts = {
+  "Delete Face": ["Delete Face", "Replace Face"],
+  "Trim Surface": ["Trim Surface", "Untrim Surface"],
   "Move Component": ["Move Component", "Rotate Component"],
   "Exploded View": ["Exploded View", "Edit Exploded View"],
   "Check Geometry": ["Check Geometry", "Check"],

@@ -15,11 +15,14 @@ export const profiles = [
 export const roundSection = (p) => p === 1 || p === 6;
 // ISO sizes as width, height, wall. Custom keeps whatever was typed.
 export const standardSizes = {
-  0: [[20, 20, 2], [30, 30, 2.6], [40, 40, 4], [50, 30, 2.6], [60, 40, 3.2], [80, 40, 3.2], [120, 80, 8]],
-  1: [[21.3, 21.3, 2.3], [26.9, 26.9, 3.2], [33.7, 33.7, 4]],
-  2: [[20, 20, 3], [25, 25, 3], [35, 35, 5]],
+  0: [[20, 20, 2], [30, 30, 2.6], [40, 40, 4], [50, 30, 2.6], [60, 40, 3.2], [80, 40, 3.2], [100, 50, 4], [100, 60, 5], [120, 80, 8]],
+  1: [[21.3, 21.3, 2.3], [26.9, 26.9, 3.2], [33.7, 33.7, 4], [42.4, 42.4, 3.2], [48.3, 48.3, 3.2], [60.3, 60.3, 3.6], [88.9, 88.9, 4]],
+  2: [[20, 20, 3], [25, 25, 3], [35, 35, 5], [40, 40, 4], [50, 50, 5], [60, 60, 6], [80, 80, 8], [100, 100, 10]],
+  // Parallel flange channels (UPE) and I beams (IPE), with the flange last.
+  3: [[50, 80, 4, 7], [55, 100, 4.5, 7.5], [60, 120, 5, 8], [65, 140, 5, 9], [70, 160, 5.5, 9.5], [75, 180, 5.5, 10.5], [80, 200, 6, 11]],
+  4: [[46, 80, 3.8, 5.2], [55, 100, 4.1, 5.7], [64, 120, 4.4, 6.3], [73, 140, 4.7, 6.9], [82, 160, 5, 7.4], [91, 180, 5.3, 8], [100, 200, 5.6, 8.5]],
 };
-export const sizeLabel = ([w, h, t], section) => (section === 1 ? "Ø" + w : w + " × " + h) + " × " + t;
+export const sizeLabel = ([w, h, t], section) => section === 3 ? "UPE " + h : section === 4 ? "IPE " + h : (section === 1 ? "Ø" + w : w + " × " + h) + " × " + t;
 export function memberFrame(f) {
   // Members made from a sketch follow its lines.
   if (f.profile) {
@@ -50,9 +53,11 @@ function section(f) {
   const a = f.width / 2,
     b = f.height / 2,
     t = f.wall,
+    u = f.flange ?? t,
     p = f.section;
   if (p < 5 && t >= Math.min(a, roundSection(p) ? a : b))
     throw Error("Reduce wall thickness below half the section size.");
+  if ((p === 3 || p === 4) && u >= b) throw Error("Reduce the flange thickness below half the section height.");
   const s = new T.Shape(),
     h = new T.Path();
   const poly = (path, pts) => {
@@ -81,10 +86,10 @@ function section(f) {
     poly(s, [
       [-a, -b],
       [a, -b],
-      [a, -b + t],
-      [-a + t, -b + t],
-      [-a + t, b - t],
-      [a, b - t],
+      [a, -b + u],
+      [-a + t, -b + u],
+      [-a + t, b - u],
+      [a, b - u],
       [a, b],
       [-a, b],
     ]);
@@ -92,16 +97,16 @@ function section(f) {
     poly(s, [
       [-a, -b],
       [a, -b],
-      [a, -b + t],
-      [t / 2, -b + t],
-      [t / 2, b - t],
-      [a, b - t],
+      [a, -b + u],
+      [t / 2, -b + u],
+      [t / 2, b - u],
+      [a, b - u],
       [a, b],
       [-a, b],
-      [-a, b - t],
-      [-t / 2, b - t],
-      [-t / 2, -b + t],
-      [-a, -b + t],
+      [-a, b - u],
+      [-t / 2, b - u],
+      [-t / 2, -b + u],
+      [-a, -b + u],
     ]);
   } else {
     poly(s, rect(a, b));
@@ -168,7 +173,7 @@ export function sketchMembers(sk) {
 
 // Posts run through. Rails butt against the post faces without overlapping.
 export function boxFrame(v) {
-  const { span, rise, run, width: w, section, wall, height } = v;
+  const { span, rise, run, width: w, section, wall, flange, height } = v;
   const d = roundSection(section) ? w : height;
   if (span <= 2 * w || run <= 2 * d || rise <= 2 * d)
     throw Error("Increase the frame size to clear the posts and rails.");
@@ -183,6 +188,7 @@ export function boxFrame(v) {
       width: w,
       height,
       wall,
+      ...(flange ? { flange } : {}),
       roll,
       trimStart: 0,
       trimEnd: 0,
@@ -275,6 +281,7 @@ export function cutList(items) {
     const size = [f.width];
     if (!roundSection(f.section)) size.push(f.height);
     if (f.section < 5) size.push(f.wall);
+    if (f.flange && f.flange !== f.wall) size.push(f.flange);
     if (
       !Number.isInteger(f.section) ||
       !profiles[f.section] ||

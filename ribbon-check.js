@@ -259,6 +259,7 @@ try {
   }
   const prompts = new Set([
     "Closed Corner",
+    "Core",
     "Helix and Spiral",
     "Projected Curve",
     "Indent",
@@ -292,7 +293,7 @@ try {
     "Shut-off Surfaces",
     "Hide/Show",
   ]);
-  const bad = rows.filter((r) => /^(Select |Create |Draw |Add |No )/.test(r.state) && !prompts.has(r.name)).map((r) => r.t + " / " + r.name + ": " + r.state);
+  const bad = rows.filter((r) => /^(Select |Create |Draw |Add |Make |No )/.test(r.state) && !prompts.has(r.name)).map((r) => r.t + " / " + r.name + ": " + r.state);
   assert.deepEqual(bad, []);
   for (const { t, name, state } of rows) {
     const label = t + " / " + name;
@@ -305,7 +306,7 @@ try {
       )
     ) {
       assert.ok(
-        prompts.has(name) && /^(Select |Create |Draw |Add |No )/.test(state),
+        prompts.has(name) && /^(Select |Create |Draw |Add |Make |No )/.test(state),
         label + " produced " + state,
       );
     }

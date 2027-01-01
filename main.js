@@ -8931,6 +8931,8 @@ function workshopContext(command, f, index, edit) {
         commit(result) {
           change(() => {
             rollbackIdx = null;
+            // A cap set into a member shortens that member.
+            for (const { item: body, set } of result.changes || []) Object.assign(body, set);
             // Connect picked faces, axes and sketches now that the edit is real.
             for (const { target, key, pick, sketch } of result.links || [])
               if (sketch) target[key].cadId = featureId(doc, sketch);
@@ -8971,6 +8973,7 @@ function workshopContext(command, f, index, edit) {
                     ? part.upper
                       ? "Cavity"
                       : "Core"
+                    : part.command === "Core" && part.piece === "rest" ? "Mold-Body"
                     : part.command === "Base Flange/Tab"
                       ? "Base-Flange"
                       : part.command.replace("/Base", "").replaceAll(" ", "-");

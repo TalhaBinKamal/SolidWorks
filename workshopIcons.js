@@ -72,6 +72,10 @@ const icons = {
   "Offset Surface":
     blue + '<g transform="translate(0 -5)">' + surface + "</g>" + up,
   "Trim Surface": surface + cut,
+  "Untrim Surface": surface + '<path d="M20 20 27 24M20 20l1 5m-1-5 5-1" stroke="#2066bc" stroke-width="1.8" fill="none"/>',
+  "Replace Face": block + '<path d="M3 9Q10 1 16 5t11 0" fill="none" stroke="#2d9fd0" stroke-width="2.4"/>',
+  Freeform: surface + '<path d="M9 14v-8m7 7V4m6 8V6" stroke="#7a3db8" stroke-width="1.4"/><g fill="#7a3db8"><circle cx="9" cy="6" r="2"/><circle cx="16" cy="4" r="2"/><circle cx="22" cy="6" r="2"/></g>',
+  Core: block + '<path d="M11 15h8v12h-8Z" fill="#7d8b9a" stroke="#3b4754"/><path d="M15 13V3m-3 3 3-3 3 3" stroke="#cf301a" stroke-width="1.8" fill="none"/>',
   "Knit Surface":
     surface +
     '<path d="M15 10 11 22m1-10 6 2m-7 1 6 2m-7 1 6 2" stroke="#187948" stroke-width="1.5"/>',
