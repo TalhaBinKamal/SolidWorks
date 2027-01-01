@@ -43,7 +43,7 @@ const pose = (f) =>
     )
     .setPosition(f.x || 0, f.y || 0, f.z || 0);
 
-function place(f, delta) {
+export function place(f, delta) {
   const m = delta.clone().multiply(pose(f));
   const r = new T.Euler().setFromRotationMatrix(m, "ZYX");
   [f.rx, f.ry, f.rz] = [r.x, r.y, r.z].map(T.MathUtils.radToDeg);
