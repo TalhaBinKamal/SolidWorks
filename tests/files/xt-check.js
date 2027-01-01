@@ -1,0 +1,242 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { chromium, devices } from "playwright";
+import { parseXT, readXT } from "@margoengine/brep";
+import { readParasolid } from "../../src/files/xtReader.js";
+import { writeXT } from "../../src/files/xtWriter.js";
+
+// Independent seven-node V13 sphere, 15 mm radius. One analytic face, no
+// polygon soup, no stored mesh. The app must evaluate the surface to open it.
+const sphere = Buffer.from(
+  "T51 : TRANSMIT FILE created by modeller version 130000017 SCH_1300000_130060 " +
+    "12 1 7 0 0 0 0 0 0 1000 1e-8 0 0 0 1 0 1 1 4 7 0 0 3 0 0 " +
+    "19 2 2 0 1 0 3 4 S19 3 3 0 1 2 0 5 V" +
+    "13 4 4 0 1 0 6 0 0 2 0 13 5 5 0 0 0 0 0 0 3 6 " +
+    "14 6 6 0 ?0 0 0 4 7 +0 0 0 0 5 " +
+    "53 7 7 0 6 0 0 0 +0 0 0 0.015 0 0 1 1 0 0 1 0\n",
+);
+assert.throws(
+  () =>
+    writeXT([
+      {
+        vertices: [
+          [0, 0, 0],
+          [1, 0, 0],
+          [0, 1, 0],
+        ],
+        triangles: [[0, 1, 2]],
+      },
+    ]),
+  /closed solids/,
+);
+
+// Nested shells in a single mesh represent a void. Never export two
+// overlapping solids as a substitute.
+const tetra = [
+  [0, 0, 0],
+  [10, 0, 0],
+  [0, 10, 0],
+  [0, 0, 10],
+];
+const faces = [
+  [0, 1, 2],
+  [0, 1, 3],
+  [0, 2, 3],
+  [1, 2, 3],
+];
+assert.throws(
+  () =>
+    writeXT([
+      {
+        vertices: [...tetra, ...tetra.map((v) => v.map((x) => 1 + x * 0.25))],
+        triangles: [...faces, ...faces.map((f) => f.map((i) => i + 4))],
+      },
+    ]),
+  /enclosed cavity/,
+);
+
+function records(data, type) {
+  return [...readXT(data).nodes.values()].filter((node) => node.name === type);
+}
+
+// A 72-sided prism intentionally has no round feature information. Only an
+// older web header with the recovery option enabled should turn it round.
+function oldWebPrism() {
+  const vertices = [],
+    triangles = [];
+  for (let i = 0; i < 72; i++) {
+    const t = (i * Math.PI) / 36;
+    for (const y of [0, 12])
+      vertices.push([5 * Math.cos(t), y, 5 * Math.sin(t)]);
+    const a = i * 2,
+      b = (a + 2) % 144;
+    triangles.push([a, b, a + 1], [b, b + 1, a + 1]);
+    if (i > 0 && i < 71) triangles.push([0, b, a], [1, a + 1, b + 1]);
+  }
+  return Buffer.from(
+    writeXT([{ vertices, triangles }]).replace(
+      "APPL=SolidWorks Web 2;",
+      "APPL=SolidWorks Web;",
+    ),
+  );
+}
+
+const browser = await chromium.launch({
+  executablePath: process.env.CHROMIUM || "/usr/bin/chromium",
+  args: ["--no-sandbox", "--enable-unsafe-swiftshader"],
+});
+try {
+  const page = await browser.newPage({ ...devices["iPad Pro 11"] });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(process.env.URL || "http://localhost:5173/");
+  const open = async (name, buffer) => {
+    const picker = page.waitForEvent("filechooser");
+    await page.locator('[data-act="Open"]').first().tap();
+    await (
+      await picker
+    ).setFiles({ name, buffer, mimeType: "application/octet-stream" });
+    await page.waitForFunction(() => !document.querySelector("#file").value);
+  };
+  const saved = () => page.evaluate(() => JSON.parse(localStorage.cad1));
+  const save = async (name, format = "x_t", restore) => {
+    await page.locator('[data-act="Save As"]').first().tap();
+    await page.tap(`[data-sa-fmt="${format}"]`);
+    assert.equal(await page.isVisible("#sa-opt-round"), restore !== undefined);
+    if (restore !== undefined) {
+      assert.ok(await page.isChecked('input[name="restore"]'));
+      if (!restore) await page.uncheck('input[name="restore"]');
+    }
+    await page.fill("#sa-name", name);
+    assert.equal(await page.inputValue("#sa-type"), format);
+    const download = page.waitForEvent("download");
+    await page.tap("#modal .primary");
+    const file = await download;
+    assert.equal(
+      file.suggestedFilename(),
+      name + (format === "step" ? ".STEP" : ".x_t"),
+    );
+    return readFileSync(await file.path());
+  };
+  await open("Ball.X_T", sphere);
+  const ball = await saved();
+  assert.equal(ball.name, "Ball");
+  assert.ok(ball.items[0].indices.length > 50);
+  assert.ok(Math.abs(Math.max(...ball.items[0].positions) - 15) < 0.01);
+  assert.deepEqual(await save("copy"), sphere);
+  await open("bad.x_t", Buffer.from("Not a Parasolid stream"));
+  await page.waitForSelector("#modal[open]");
+  assert.match(await page.innerText("#modal"), /Parasolid/);
+  await page.tap("#modal .primary");
+  assert.equal((await saved()).name, "Ball");
+
+  // Input dimensions are always model mm, including when displaying inches.
+  const block = {
+    type: "Block",
+    width: 28,
+    height: 47,
+    depth: 12,
+    name: "Block1",
+  };
+  await open(
+    "Pair.scadweb",
+    Buffer.from(
+      JSON.stringify({
+        name: "Pair",
+        docType: "Assembly",
+        units: "IPS",
+        items: [block, { ...block, name: "Block2", x: 50 }],
+      }),
+    ),
+  );
+  const data = await save("pair");
+  assert.equal(readXT(data).schema, "SCH_1300000_13006");
+  assert.deepEqual(
+    parseXT(data).bodies.map((b) => b.faces.length),
+    [6, 6],
+  );
+  const { items, warnings } = readParasolid(data);
+  assert.deepEqual(warnings, []);
+  assert.equal(items.length, 2);
+  await open("Pair.xmt_txt", data);
+  const pair = await saved();
+  assert.equal(pair.items[1].format, "Parasolid");
+  assert.deepEqual(pair.items[1].faceEnds, [2, 4, 6, 8, 10, 12]);
+  for (const [i, item] of pair.items.entries()) {
+    const x = item.positions.filter((_, j) => j % 3 === 0);
+    assert.ok(Math.abs(Math.min(...x) - (i * 50 - 14)) < 1e-4);
+    assert.ok(Math.abs(Math.max(...x) - (i * 50 + 14)) < 1e-4);
+  }
+  await page.tap("#dp-toggle");
+  await page.tap('[data-dp-hide="1"]');
+  assert.equal((await saved()).items[1].hidden, true);
+  const one = await save("visible");
+  assert.equal(
+    parseXT(one).bodies.length,
+    1,
+    "a hidden body must invalidate the original-file shortcut",
+  );
+  // Exercise the actual sketch, CSG operation, worker and download. A
+  // circular cut must have one inward-facing wall and two closed rims.
+  const plate = {
+    ...block,
+    width: 80,
+    depth: 44,
+    height: 18,
+    ops: [
+      {
+        cut: true,
+        item: {
+          type: "Sketch",
+          plane: "Top",
+          depth: 25,
+          y: -12,
+          entities: [{ kind: "circle", id: "c", cx: 7, cy: 0, r: 8 }],
+        },
+      },
+    ],
+  };
+  await open(
+    "Hole.scadweb",
+    Buffer.from(
+      JSON.stringify({
+        name: "Hole",
+        docType: "Part",
+        units: "MMGS",
+        items: [plate],
+      }),
+    ),
+  );
+  const hole = await save("hole");
+  assert.equal(records(hole, "PLANE").length, 6);
+  assert.equal(records(hole, "CIRCLE").length, 2);
+  const walls = records(hole, "CYLINDER");
+  assert.equal(walls.length, 1);
+  assert.equal(walls[0].fields.radius, 0.008);
+  assert.ok(Math.abs(walls[0].fields.pvec[0] - 0.007) < 1e-8);
+  const faces = records(hole, "FACE");
+  assert.equal(faces.length, 7);
+  assert.equal(
+    faces.find((f) => f.index === walls[0].fields.owner).fields.sense,
+    "-",
+  );
+  assert.deepEqual(readParasolid(hole).warnings, []);
+  const step = (await save("hole", "step")).toString();
+  assert.equal(step.match(/=CYLINDRICAL_SURFACE\(/g)?.length, 1);
+  assert.equal(step.match(/=ADVANCED_FACE\(/g)?.length, 7);
+  const old = oldWebPrism();
+  assert.equal(records(old, "CYLINDER").length, 0);
+  await open("Old.x_t", old);
+  const repaired = await save("restored", "x_t", true);
+  assert.equal(records(repaired, "FACE").length, 3);
+  assert.equal(records(repaired, "CYLINDER")[0].fields.radius, 0.005);
+  assert.deepEqual(await save("unchanged", "x_t", false), old);
+  await open("Repaired.x_t", repaired);
+  assert.deepEqual(await save("again"), repaired);
+  assert.deepEqual(errors, []);
+  console.log(
+    "Parasolid touch Open and Save As, analytic sphere, circular cut, STEP, legacy recovery, original bytes, invalid input, units and multiple bodies passed.",
+  );
+} finally {
+  await browser.close();
+}
