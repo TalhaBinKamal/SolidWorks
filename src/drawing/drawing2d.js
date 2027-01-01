@@ -16,6 +16,10 @@ export const SHEET_FORMATS = {
   "ANSI-B": { w: 431.8, h: 279.4, code: "B" },
 };
 
+// A sheet opened from a SOLIDWORKS file keeps its own size.
+export const sheetFormat = (drw) =>
+  drw.size ? { ...drw.size, code: drw.size.code || "" } : SHEET_FORMATS[drw.format] || SHEET_FORMATS["A3 (ISO)"];
+
 export function createDefaultDrawing(format = "A3 (ISO)") {
   return {
     format,
@@ -81,7 +85,7 @@ function arcFrom3Pts(p1, p2, p3) {
 
 export function renderSheetSvgContent(doc, opts = {}) {
   const drw = doc.drawing || createDefaultDrawing();
-  const fmt = SHEET_FORMATS[drw.format] || SHEET_FORMATS["A3 (ISO)"];
+  const fmt = sheetFormat(drw);
   const W = fmt.w;
   const H = fmt.h;
   const selId = opts.selId ?? -1;
@@ -119,6 +123,8 @@ export function renderSheetSvgContent(doc, opts = {}) {
   ${showGrid ? `<rect x="${mIn}" y="${mIn}" width="${inW}" height="${inH}" fill="url(#drw-grid-major)"/>` : ""}
   `;
 
+  // A sheet from a SOLIDWORKS file brings its own border and title block.
+  if (!drw.ownFormat) {
   // ANSI / ISO Double Sheet Border & Zone Markers
   svg += `<g stroke="#14181f" fill="none">
     <rect x="${mOut}" y="${mOut}" width="${W - mOut * 2}" height="${H - mOut * 2}" stroke-width="0.55"/>
@@ -192,6 +198,8 @@ export function renderSheetSvgContent(doc, opts = {}) {
     <text x="${mIn + 4}" y="${H - mIn - 3.5}" font-family="Tahoma, Arial" font-size="2.8" fill="#303b4a">UNLESS OTHERWISE SPECIFIED: DIMENSIONS ARE IN ${esc(units)}   |   THIRD ANGLE PROJECTION   |   DO NOT SCALE DRAWING</text>
     <text x="${mIn + 4}" y="${H - mIn - 8.5}" font-family="Tahoma, Arial" font-style="italic" font-size="2.6" fill="#68768a">SOLIDWORKS 2014 2D Engineering Drawing</text>
   </g>`;
+
+  }
 
   // Render all 2D entities
   const entities = drw.entities || [];
@@ -363,7 +371,10 @@ export function renderSheetSvgContent(doc, opts = {}) {
             ${arrowPoly(e.lx, e.ly, e.x - e.lx, e.y - e.ly)}
           </g>`;
         }
-        svg += `<text x="${e.x}" y="${e.y}" font-family="Tahoma, Arial" font-size="${e.fontSize || 4.2}" fill="${col}">${esc(e.text)}</text>`;
+        const own = e.saved
+          ? ` xml:space="preserve"${e.turn ? ` transform="rotate(${+e.turn} ${e.x} ${e.y})"` : ""}${e.wide ? ` textLength="${+e.wide}" lengthAdjust="spacingAndGlyphs"` : ""}${e.bold ? ' font-weight="bold"' : ""}${e.italic ? ' font-style="italic"' : ""}`
+          : "";
+        svg += `<text x="${e.x}" y="${e.y}" font-family="${e.font ? esc(e.font) + ", " : ""}Tahoma, Arial" font-size="${e.fontSize || 4.2}" fill="${isSel ? col : esc(e.color || col)}"${own}>${esc(e.text)}</text>`;
         break;
       }
       case "Balloon": {
@@ -444,7 +455,25 @@ export function renderSheetSvgContent(doc, opts = {}) {
         svg += `</g>`;
         break;
       }
+      // Dimension lines, tables and the sheet format of a SOLIDWORKS drawing.
+      case "Saved Linework": {
+        const dashes = { hidden: "2 1", centre: "6 1.2 1 1.2" };
+        for (const s of e.strokes)
+          svg += `<path d="${esc(s.d)}" fill="none" stroke="${esc(s.color || "#11161d")}" stroke-width="0.18"${dashes[s.dash] ? ` stroke-dasharray="${dashes[s.dash]}"` : ""}/>`;
+        for (const f of e.fills) svg += `<path d="${esc(f.d)}" fill="${esc(f.color || "#11161d")}"/>`;
+        break;
+      }
       case "Model View": {
+        if (e.crop) {
+          // The part of the saved sheet picture that shows this view. The
+          // picture holds the sheet centred.
+          const [sw, sh] = e.crop, ph = Math.max(sh, sw / e.shape), pw = ph * e.shape;
+          svg += `<svg x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" viewBox="${e.from[0]} ${e.from[1]} ${e.w} ${e.h}"><image href="${esc(e.img)}" x="${(sw - pw) / 2}" y="${(sh - ph) / 2}" width="${pw}" height="${ph}"/></svg>`;
+          if (isSel || !opts.exportMode)
+            svg += `<rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" fill="none" stroke="${isSel ? "#1280ff" : "#c77700"}" stroke-width="0.3" stroke-dasharray="3 2"/>`;
+          svg += `<text x="${e.x + e.w / 2}" y="${e.y + e.h + 3}" text-anchor="middle" font-family="Tahoma, Arial" font-size="2.4" fill="#a05f00">${esc(e.note)}</text>`;
+          break;
+        }
         if (e.lines) {
           const path = (list) => list.map((l) => `M${l[0]} ${l[1]}L${l[2]} ${l[3]}`).join("");
           const clip = e.round && `view-clip-${idx}`;
@@ -559,7 +588,7 @@ function hitAmong(entities, pt, tol, views) {
     } else if (e.type === "Note") {
       if (
         pt[0] >= e.x - tol &&
-        pt[0] <= e.x + (e.text?.length || 6) * 3 + tol &&
+        pt[0] <= e.x + (e.wide || (e.text?.length || 6) * 3) + tol &&
         Math.abs(pt[1] - e.y) <= 5
       )
         return i;

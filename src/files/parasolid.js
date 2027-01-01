@@ -1,6 +1,33 @@
 import { Matrix4 } from "three";
 import { internMeshFromItem } from "./diskStore.js";
 
+// Whether a mesh encloses a volume: every edge has a partner that runs back.
+function isClosed({ positions, indices }) {
+  const names = new Map(), edges = new Map();
+  const at = (i) => {
+    const key = [0, 1, 2].map((k) => Math.round(positions[i * 3 + k] * 1e4)).join();
+    if (!names.has(key)) names.set(key, names.size);
+    return names.get(key);
+  };
+  for (let i = 0; i < indices.length; i += 3) {
+    const [a, b, c] = [at(indices[i]), at(indices[i + 1]), at(indices[i + 2])];
+    if (a === b || b === c || a === c) continue;
+    for (const [p, q] of [[a, b], [b, c], [c, a]]) {
+      const key = Math.min(p, q) + "," + Math.max(p, q);
+      edges.set(key, (edges.get(key) || 0) + (p < q ? 1 : -1));
+    }
+  }
+  return edges.size > 0 && [...edges.values()].every((n) => !n);
+}
+// How many faces are still missing in OpenCascade's version of a body, or null
+// if it is no better. It can split a round face in two, so the number of faces
+// only tells something while it is below the expected one.
+export function facesMissing({ missing, expected, count }, { items, coveredFaces }) {
+  if (items.length !== count) return null;
+  if (items.every(isClosed)) return 0;
+  return coveredFaces > expected - missing && coveredFaces <= expected ? expected - coveredFaces : null;
+}
+
 // Keep conversion off the UI thread. Terminating the worker also releases
 // its schema, triangulation data and any abandoned import on cancellation.
 export async function convertXT(request) {
@@ -36,25 +63,20 @@ export async function convertXT(request) {
       request.bytes ? [request.bytes.buffer] : [],
     );
     if (!result.retry) return result;
-    const { step, missing, expected, count } = result.retry;
+    const { step, missing, expected } = result.retry;
     worker.terminate();
     let omitted = missing;
     try {
       worker = new Worker("./iges-worker.js");
-      const { items, coveredFaces } = await run(
-        new File([step], "preview.step"),
-      );
-      if (
-        items.length === count &&
-        coveredFaces > expected - missing &&
-        coveredFaces <= expected
-      ) {
-        result.items = items.map((item, i) => ({
+      const made = await run(new File([step], "preview.step"));
+      const left = facesMissing(result.retry, made);
+      if (left !== null) {
+        result.items = made.items.map((item, i) => ({
           ...item,
           format: "Parasolid",
           name: "Parasolid" + (i + 1),
         }));
-        omitted = expected - coveredFaces;
+        omitted = left;
       }
     } catch (error) {
       if (error.name === "AbortError") throw error;

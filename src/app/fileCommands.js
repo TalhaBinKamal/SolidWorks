@@ -1,6 +1,6 @@
 // Open, Save As, downloads and files dropped on the workspace.
 import * as assembly from "../assembly/assembly";
-import { buildStandaloneSvg, SHEET_FORMATS } from "../drawing/drawing2d";
+import { buildStandaloneSvg, sheetFormat } from "../drawing/drawing2d";
 import { drawing } from "../drawing/previewSheet";
 import { modelMaterial } from "../features/materials";
 import { massProperties } from "../features/model";
@@ -8,11 +8,12 @@ import { exportDocument } from "../files/exportDocument";
 import { importFile } from "../files/importFile";
 import { SAVE_FORMATS, UNIT_SCALES } from "../files/saveFormats";
 import { openIges } from "../files/importOcct";
+import { isNative } from "../files/solidworksImport";
 import { legacyXT } from "../files/parasolid";
 import { solveSketch } from "../sketch/sketcher";
 import { ensureDrawing, isDrawingDoc, line } from "./currentDocument";
 import { blankDocument } from "./documentTemplate";
-import { canLeaveDesign, change, openDesign } from "./documents";
+import { canLeaveDesign, change, closeDesign, openDesign } from "./documents";
 import { $, canvas, escape, modal, modalForm, notice } from "./dom";
 import { fitSheet2d, refreshAllSheets } from "./drawing/drawingSheet";
 import { openModal } from "./panels/propertyManager";
@@ -36,7 +37,7 @@ export function downloadBlob(blob, fileName) {
 async function captureExportCanvas(captureMode = "auto", source = state.doc) {
   if (isDrawingDoc()) {
     const svgText = buildStandaloneSvg(source);
-    const fmt = SHEET_FORMATS[source.drawing.format] || SHEET_FORMATS["A3 (ISO)"];
+    const fmt = sheetFormat(source.drawing);
     const scalePx = 5;
     const w = Math.round(fmt.w * scalePx);
     const h = Math.round(fmt.h * scalePx);
@@ -301,24 +302,92 @@ function insertBodies(source) {
   }
 }
 
-async function handleImportFile(selection, mode = "Open") {
-  const files = Array.from(selection || []);
-  const assembly = files.find((f) => /\.sldasm$/i.test(f.name));
+const isAssemblyFile = (f) => /\.(sldasm|asmdot)$/i.test(f.name);
+// Files that SOLIDWORKS and macOS keep beside the real ones.
+const isLeftover = (f) => /^(~\$|\._|\.DS_Store)/.test(f.name);
+
+// An assembly is opened, but some of its parts are in files that were not
+// selected. Browsers cannot look for them, so the user picks them.
+function askForParts(asm, files, res, opened) {
+  const names = res.missing.slice(0, 6).join(", ") + (res.missing.length > 6 ? ` and ${res.missing.length - 6} more` : "");
+  openModal(
+    "Find Missing Parts",
+    `<p>${escape(asm.name)} uses files that were not selected: ${escape(names)}.</p>
+     <p>Choose them, or choose the folder that holds the assembly. Nothing is uploaded.</p>
+     ${opened ? "" : "<p>None of its parts can be shown without them. If you do not have them, save the assembly as STEP (.step) in SOLIDWORKS.</p>"}
+     ${opened && res.warning ? `<details><summary>Details</summary><p>${escape(res.warning)}</p></details>` : ""}
+     <div class="find-parts"><button type="button" data-find="files">Choose files…</button> <button type="button" data-find="folder">Choose folder…</button></div>`,
+    null,
+    { okText: opened ? "Leave them out" : "Cancel", cancelText: "" },
+  );
+  modalForm.querySelectorAll("[data-find]").forEach((button) => {
+    button.onclick = () => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.multiple = true;
+      input.webkitdirectory = button.dataset.find === "folder";
+      input.onchange = async () => {
+        modal.close();
+        const more = Array.from(input.files).filter((f) => isNative(f.name) && !isLeftover(f) && !(f.name === asm.name && f.size === asm.size));
+        // The complete assembly takes the place of the incomplete one.
+        if (await handleImportFile([asm, ...files.filter((f) => f !== asm), ...more], "Open", { top: true }))
+          if (opened && state.activeDocument !== opened) closeDesign(opened);
+      };
+      input.click();
+    };
+  });
+}
+
+// Files in dropped folders, with their paths inside the folder.
+async function droppedFiles(transfer) {
+  const entries = Array.from(transfer.items || [], (i) => i.webkitGetAsEntry?.()).filter(Boolean);
+  if (!entries.some((e) => e.isDirectory)) return Array.from(transfer.files);
+  const found = [];
+  const walk = async (entry) => {
+    if (found.length > 5000) return;
+    if (entry.isFile) {
+      const file = await new Promise((done, fail) => entry.file(done, fail));
+      if (isLeftover(file) || !isNative(file.name)) return;
+      file.path = entry.fullPath.slice(1);
+      return found.push(file);
+    }
+    const reader = entry.createReader();
+    for (let batch; (batch = await new Promise((done, fail) => reader.readEntries(done, fail))).length; )
+      for (const child of batch) await walk(child);
+  };
+  for (const entry of entries) await walk(entry);
+  return found;
+}
+
+// Returns true once a document has been opened.
+async function handleImportFile(selection, mode = "Open", { top = false } = {}) {
+  let files = Array.from(selection || []);
+  if (files.length > 1) files = files.filter((f) => !isLeftover(f));
+  const assembly = top ? files[0] : files.find(isAssemblyFile);
+  // Drawings picked along with an assembly open in their own tabs.
+  const drawings = assembly && !top ? files.filter((f) => /\.(slddrw|drwdot)$/i.test(f.name)) : [];
+  if (drawings.length) {
+    const opened = await handleImportFile(files.filter((f) => !drawings.includes(f)), mode);
+    await modalClosed();
+    for (const f of drawings) {
+      await handleImportFile([f], mode);
+      await modalClosed();
+    }
+    return opened;
+  }
   const file = assembly || files[0];
   if (!file || !canLeaveDesign()) return;
   // Keep assembly dependencies together. Independent documents open in their own tabs.
   if (
     files.length > 1 &&
-    (!assembly || files.every((f) => /\.sldasm$/i.test(f.name)))
+    !top &&
+    (!assembly || files.every(isAssemblyFile))
   ) {
     for (const f of files) {
       await handleImportFile([f], mode);
-      if (modal.open)
-        await new Promise((resolve) =>
-          modal.addEventListener("close", resolve, { once: true }),
-        );
+      await modalClosed();
     }
-    return;
+    return true;
   }
   const destination = state.activeDocument;
   function receive(project, options) {
@@ -358,9 +427,10 @@ async function handleImportFile(selection, mode = "Open") {
     }
 
     // 2. Full SolidWorks 2014 multi-format reader (SLDPRT/SLDASM/SLDDRW, STEP, IGES, X_T, SAT, VDA, STL, 3MF, AMF, VRML, OBJ, PLY, GLB/GLTF, DAE, USDZ, FBX, OFF, XYZ, DXF, SVG)
-    const res = await importFile(file, files);
+    const res = await importFile(file, files, { top });
     if (res.kind === "document") {
       const v = res.doc;
+      if (res.missing?.length && !v.items.length) return void askForParts(file, files, res, null);
       const success = receive({ ...blankDocument(), ...v });
       if (!success)
         throw Error(
@@ -372,14 +442,15 @@ async function handleImportFile(selection, mode = "Open") {
         ? "Browser autosave is unavailable for this model. Use File → Save to download a .scadweb project before closing."
         : "";
       const warning = [res.warning, storageWarning].filter(Boolean).join(" ");
-      if (warning)
+      if (res.missing?.length && mode === "Open") askForParts(file, files, { ...res, warning }, state.activeDocument);
+      else if (warning)
         openModal(
           (res.format || "SOLIDWORKS") + " Import",
           `<p>${escape(warning)}</p>`,
           null,
           { cancelText: "" },
         );
-      return;
+      return true;
     }
 
     if (res.kind === "mesh") {
@@ -431,6 +502,11 @@ async function handleImportFile(selection, mode = "Open") {
   }
 }
 
+function modalClosed() {
+  if (modal.open)
+    return new Promise((resolve) => modal.addEventListener("close", resolve, { once: true }));
+}
+
 // Drag-and-drop CAD / Drawing file opening onto the workspace
 let dragDepth = 0;
 const dropOverlay = $("#drop-overlay");
@@ -461,10 +537,12 @@ export function wireFileCommands() {
     if (dragDepth === 0) dropOverlay.hidden = true;
   });
   window.addEventListener("drop", async (e) => {
-    if (!e.dataTransfer?.files?.length) return;
+    if (!e.dataTransfer?.types?.includes("Files")) return;
     e.preventDefault();
     dragDepth = 0;
     dropOverlay.hidden = true;
-    await handleImportFile(e.dataTransfer.files, "Open");
+    const files = await droppedFiles(e.dataTransfer);
+    if (files.length) await handleImportFile(files, "Open");
+    else notice("The folder holds no SOLIDWORKS files.");
   });
 }

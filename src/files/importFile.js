@@ -17,9 +17,9 @@ import {
 import { fitDrawingEntitiesToSheet, importDXF, importSVG, mkEntId } from "./importDrawing";
 import { extractPositionsFromObject, geometryToPositions } from "./importGeometry";
 import { convertXT, rememberXT } from "./parasolid";
-import { openSolidWorks } from "./solidworksImport";
+import { isNative, openSolidWorks } from "./solidworksImport";
 
-export async function importFile(file, files = [file]) {
+export async function importFile(file, files = [file], { top = false } = {}) {
   const name = file.name || "Imported";
   const baseName = name.includes(".")
     ? name.replace(/\.[^./\\]+$/, "") || "Imported"
@@ -27,17 +27,16 @@ export async function importFile(file, files = [file]) {
   let ext = name.includes(".") ? (name.split(".").pop() || "").toLowerCase() : "";
   // Only a text project can use the old web-document reader. Native
   // SOLIDWORKS files can start with arbitrary bytes, including a literal "{".
-  let nativeError;
   if (ext === "zip") return openSolidWorks([file]);
-  if (ext === "sldasm" || ext === "sldprt") {
-    const head = new Uint8Array(await file.slice(0, 512).arrayBuffer());
+  const head = new Uint8Array(await file.slice(0, 512).arrayBuffer());
+  let nativeError;
+  if (isNative(name)) {
     const isProject = !head.includes(0) && new TextDecoder().decode(head).trimStart().startsWith("{");
     if (!isProject) {
       try {
-        return await openSolidWorks(files);
+        return await openSolidWorks(/asm/i.test(ext) ? files.filter((f) => isNative(f.name)) : [file], { top });
       } catch (error) {
         if (error.name === "AbortError" || head[0] !== 0xd0 || head[1] !== 0xcf) throw error;
-        // Preserve the old OLE fallback for uncompressed Parasolid streams.
         nativeError = error;
       }
     }
@@ -45,20 +44,8 @@ export async function importFile(file, files = [file]) {
   const buf = await file.arrayBuffer();
   const bytes = new Uint8Array(buf);
 
-  // Detect Windows OLE2 Compound File Binary Format (proprietary Windows SolidWorks .SLDPRT/.SLDASM/.SLDDRW)
-  const isOLE2 =
-    bytes.length >= 8 &&
-    bytes[0] === 0xd0 &&
-    bytes[1] === 0xcf &&
-    bytes[2] === 0x11 &&
-    bytes[3] === 0xe0 &&
-    bytes[4] === 0xa1 &&
-    bytes[5] === 0xb1 &&
-    bytes[6] === 0x1a &&
-    bytes[7] === 0xe1;
-
-  if (isOLE2) {
-    // Check if an uncompressed ASCII Parasolid stream exists inside the compound file
+  if (nativeError) {
+    // Some old files hold an uncompressed text Parasolid stream.
     const latin = new TextDecoder("latin1").decode(bytes);
     const psIdx = latin.indexOf("**ABCDEFGHIJKLMNOPQRSTUVWXYZ");
     if (psIdx >= 0) {
@@ -67,21 +54,16 @@ export async function importFile(file, files = [file]) {
         return {
           kind: "mesh",
           name: baseName,
-          format: (ext || "SLDPRT").toUpperCase(),
+          format: ext.toUpperCase(),
           positions,
           summary: `Imported ${Math.round(positions.length / 9)} triangles from ${name}`,
         };
       } catch {
-        // Fall through to helpful diagnostic below
+        // The reader's own message says what to do.
       }
     }
-    if (nativeError) throw nativeError;
-    throw new Error(
-      `Binary Windows SOLIDWORKS file (${name}) uses proprietary compressed Parasolid OLE2 streams. In Windows SOLIDWORKS, use File → Save As → STEP (.step), IGES (.igs), STL (.stl), 3MF (.3mf), OBJ (.obj), or DXF (.dxf) to open it here with full geometry.`,
-    );
+    throw nativeError;
   }
-
-  if (nativeError) throw nativeError;
 
   // Content-based sniffing when filename has no known CAD extension
   const knownExts = new Set([
@@ -136,7 +118,7 @@ export async function importFile(file, files = [file]) {
       if (!text.trimStart().startsWith("{")) throw Error();
       parsed = JSON.parse(text);
     } catch {
-      throw Error("This file is not a readable web project. Open a .scadweb project, a supported .SLDASM or .SLDPRT, or export a drawing as DXF.");
+      throw Error("This file is not a readable web project. Open a .scadweb project or a file saved by desktop SOLIDWORKS.");
     }
     if (!parsed || (!Array.isArray(parsed.items) && !parsed.drawing)) {
       throw new Error(`Invalid SOLIDWORKS document structure in ${name}`);

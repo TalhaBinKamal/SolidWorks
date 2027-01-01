@@ -3,7 +3,7 @@ import * as T from "three";
 import { placedByHand, settleMates } from "../../assembly/mates";
 import {
   buildStandaloneSvg, collectSnapPoints, createDefaultDrawing, exportDrawingPng, previewMarkup,
-  renderSheetSvgContent, SHEET_FORMATS,
+  renderSheetSvgContent, sheetFormat, SHEET_FORMATS,
 } from "../../drawing/drawing2d";
 import * as sheetViews from "../../drawing/drawingCommands";
 import {
@@ -127,7 +127,7 @@ export function refreshAllSheets() {
 export function sheetApp(drw = ensureDrawing()) {
   return {
     doc: state.doc, drw, pending: sheetPending, unit: activeUnit(), tol: state.drwCam.w * 0.007, notice,
-    format: SHEET_FORMATS[drw.format] || SHEET_FORMATS["A3 (ISO)"],
+    format: sheetFormat(drw),
     meshes: () => model.children.filter((o) => o.isMesh && o.visible),
     configMeshes, newPosition,
     commit(run) {
@@ -167,7 +167,7 @@ export function refreshDrawing(force) {
 
 export function fitSheet2d() {
   const drw = ensureDrawing();
-  const fmt = SHEET_FORMATS[drw.format] || SHEET_FORMATS["A3 (ISO)"];
+  const fmt = sheetFormat(drw);
   const [vw, vh] = dims();
   const aspect = vw / Math.max(vh, 1);
   const pad = 22;
@@ -428,7 +428,7 @@ export function editDrawingEntity(idx) {
 async function printSheet() {
   refreshAllSheets();
   const pages = sheetDocs(state.doc).map((sheet, i) => {
-    const fmt = SHEET_FORMATS[sheet.drawing.format] || SHEET_FORMATS["A3 (ISO)"], image = new Image();
+    const fmt = sheetFormat(sheet.drawing), image = new Image();
     image.src = URL.createObjectURL(new Blob([buildStandaloneSvg(sheet)], {type:"image/svg+xml"}));
     image.id = "print-sheet" + (i || "");
     image.className = "print-sheet";
@@ -551,7 +551,8 @@ export function drawingCommand(n) {
   if (n === "Sheet Format") {
     const drw = ensureDrawing();
     const cp = state.doc.customProps || {};
-    const fmtKeys = Object.keys(SHEET_FORMATS);
+    // A sheet from a SOLIDWORKS file can keep its own size and title block.
+    const fmtKeys = [...(drw.ownFormat ? ["Saved"] : []), ...Object.keys(SHEET_FORMATS)];
     return openPropertyManager(
       "Sheet Properties",
       [
@@ -560,7 +561,7 @@ export function drawingCommand(n) {
           fields: {
             format: {
               label: "Standard Sheet Size",
-              options: fmtKeys,
+              options: fmtKeys.map((k) => (k === "Saved" ? `As saved (${+drw.size.w.toFixed(1)} × ${+drw.size.h.toFixed(1)} mm)` : k)),
               value: Math.max(0, fmtKeys.indexOf(drw.format)),
             },
             scale: { label: "Drawing Scale", value: drw.scale || "1:1" },
@@ -580,6 +581,10 @@ export function drawingCommand(n) {
       (v) => {
         change(() => {
           drw.format = fmtKeys[v.format];
+          if (drw.format !== "Saved") {
+            delete drw.size;
+            delete drw.ownFormat;
+          }
           drw.scale = v.scale || "1:1";
           state.doc.name = v.title || state.doc.name;
           state.doc.customProps = {

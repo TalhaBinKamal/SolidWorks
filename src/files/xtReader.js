@@ -2,18 +2,83 @@ import { xtToSTEP, parseSTEP, tessellateSTEP } from "@margoengine/brep";
 import { Matrix4, Matrix3, Vector3 } from "three";
 import { normalizeParasolid } from "./xtNormalize.js";
 
+// The inner sheet of a self-crossing torus (a barrel shape) is valid STEP, but
+// STEP readers mesh the outer sheet instead. Write the same surface as an exact
+// rational spline: circles around the axis, and the tube's arc from pole to pole.
+function barrelsAsSplines(step) {
+  let next = 0;
+  for (const [, id] of step.matchAll(/^#(\d+)\s*=/gm)) next = Math.max(next, +id);
+  const entity = (ref) =>
+    new RegExp(`^#${ref}\\s*=\\s*([^;]*);`, "m").exec(step)?.[1] ?? "";
+  const refs = (text) => [...text.matchAll(/#(\d+)/g)].map((m) => m[1]);
+  const numbers = (ref) =>
+    /\(([^()]*)\)\s*\)\s*$/.exec(entity(ref))[1].split(",").map(Number);
+  return step.replace(
+    /^#(\d+)\s*=\s*DEGENERATE_TOROIDAL_SURFACE\('[^']*',\s*#(\d+),([^,]+),([^,]+),\s*\.F\.\s*\);/gm,
+    (_, surface, placement, major, minor) => {
+      const [c, zAxis, xAxis] = refs(entity(placement)).map(numbers);
+      const z = new Vector3(...zAxis).normalize();
+      const x = new Vector3(...xAxis).addScaledVector(z, -z.dot(new Vector3(...xAxis)));
+      x.normalize();
+      const y = new Vector3().crossVectors(z, x);
+      const gap = Math.abs(Number(major)),
+        radius = Number(minor);
+      const pole = Math.acos(Math.min(1, gap / radius)),
+        half = Math.cos(pole / 2);
+      const arc = [-2, -1, 0, 1, 2].map((k) => {
+        const weight = k % 2 ? half : 1,
+          angle = (k * pole) / 2;
+        return {
+          weight,
+          out: k % 2 || !k ? (radius / weight) * Math.cos(angle) - gap : 0,
+          up: (radius / weight) * Math.sin(angle),
+        };
+      });
+      const lines = [];
+      const points = [],
+        weights = [];
+      for (let k = 0; k <= 8; k++) {
+        const corner = k % 2 ? Math.SQRT1_2 : 1,
+          angle = ((k % 8) * Math.PI) / 4;
+        points.push(
+          arc.map(({ out, up }) => {
+            const p = new Vector3(...c)
+              .addScaledVector(x, (out / corner) * Math.cos(angle))
+              .addScaledVector(y, (out / corner) * Math.sin(angle))
+              .addScaledVector(z, up);
+            const text = p.toArray().map((v) => v.toExponential(15).toUpperCase());
+            lines.push(`#${++next}=CARTESIAN_POINT('',(${text.join(",")}));`);
+            return "#" + next;
+          }),
+        );
+        weights.push(arc.map((a) => (a.weight * corner).toFixed(16)));
+      }
+      const grid = (rows) => "(" + rows.map((row) => `(${row.join(",")})`).join(",") + ")";
+      lines.push(
+        `#${surface}=(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,2,${grid(points)},.UNSPECIFIED.,.T.,.F.,.F.)` +
+          "B_SPLINE_SURFACE_WITH_KNOTS((3,2,2,2,3),(3,2,3),(0.,0.25,0.5,0.75,1.),(0.,0.5,1.),.UNSPECIFIED.)" +
+          `GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(${grid(weights)})` +
+          "REPRESENTATION_ITEM('')SURFACE());",
+      );
+      return lines.join("\n");
+    },
+  );
+}
+
 // XT and the reader's world transforms use metres. Model space uses mm.
 // Keep one indexed feature per placed body, including repeated instances.
 export function readParasolid(bytes) {
   let step, conversionWarnings, model;
   try {
     ({ step, warnings: conversionWarnings } = xtToSTEP(bytes));
+    step = barrelsAsSplines(step);
     model = parseSTEP(step);
     if (!model.instances.length) throw Error("No Parasolid bodies parsed directly");
   } catch (directError) {
     try {
       const normalized = normalizeParasolid(bytes);
       ({ step, warnings: conversionWarnings } = xtToSTEP(normalized));
+      step = barrelsAsSplines(step);
       model = parseSTEP(step);
     } catch {
       throw directError;
