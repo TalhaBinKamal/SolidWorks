@@ -164,6 +164,32 @@ export function trace(e) {
   }
   return [a, b];
 }
+// Offset straight contours using the intersections of adjacent parallel
+// edges. Reject collapsed mitres instead of generating inverted segments.
+export function offsetChain(points, d, closed = true) {
+  const pts = points.map((p) => new T.Vector2(...p));
+  const side = closed && T.ShapeUtils.area(pts) > 0 ? -1 : 1;
+  const dirs = pts
+    .slice(closed ? 0 : 1)
+    .map((_, i) => pts[(i + 1) % pts.length].clone().sub(pts[i]).normalize());
+  const normals = dirs.map((dir) =>
+    new T.Vector2(-dir.y, dir.x).multiplyScalar(side),
+  );
+  const out = pts.map((p, i) => {
+    const a = normals[i - 1] || (closed ? normals.at(-1) : normals[0]);
+    const b = normals[i] || normals.at(-1);
+    if (1 + a.dot(b) < 1e-6) throw Error("Cannot offset a reversing corner.");
+    return p.clone().addScaledVector(a.clone().add(b), d / (1 + a.dot(b)));
+  });
+  if (
+    dirs.some(
+      (u, i) => out[(i + 1) % out.length].clone().sub(out[i]).dot(u) < 1e-6,
+    )
+  )
+    throw Error("Reduce the offset to keep each edge.");
+  return out.map((p) => p.toArray());
+}
+
 export const sketchTools = {
   "Midpoint Line": ["Midpoint", "End"],
   Point: ["Position"],
@@ -377,6 +403,32 @@ function smoothEdge(e) {
     at,
     param,
     part: (t, u) => curvePiece(at, t, u),
+    // Continue straight along the end direction to the nearest boundary.
+    extend(atStart, boundaries) {
+      const end = atStart ? 0 : 1,
+        p = at(end),
+        inner = at(atStart ? 1e-5 : 1 - 1e-5);
+      // A spline leaves its end along the line to the neighbouring point.
+      const speed = distance(p, inner) / 1e-5;
+      const beside = e.controls.at(atStart ? 1 : -2);
+      const v = unit(beside, p).map((x) => x * speed);
+      const ray = edge(segment(p, add(p, v)));
+      let reach = Infinity;
+      for (const m of boundaries)
+        for (const q of intersections(ray, m)) {
+          const u = m.param(q);
+          if (u < -eps || u > 1 + eps) continue;
+          const s = ray.param(q);
+          if (s * Math.hypot(...v) > eps) reach = Math.min(reach, s);
+        }
+      if (reach === Infinity)
+        throw Error("No intersecting boundary in that direction.");
+      const along = (t) =>
+        t < 0 ? add(at(0), v, -t) : t > 1 ? add(at(1), v, t - 1) : at(t);
+      return atStart
+        ? curvePiece(along, -reach, 1)
+        : curvePiece(along, 0, 1 + reach);
+    },
   };
 }
 function smoothIntersections(l, m) {
@@ -572,8 +624,9 @@ export function editEdge(e, pt, entities, action) {
   }
   hits.sort((x, y) => x - y);
   if (action === "Extend Entities") {
-    if (pick.kind === "circle" || l.smooth || parts.length > 1)
-      throw Error("Pick the end of a line or arc.");
+    if (pick.kind === "circle" || l.closed || parts.length > 1)
+      throw Error("Pick the end of a line, arc or open spline.");
+    if (l.smooth) return [l.extend(t < 0.5, entities.filter((x) => x !== e).flatMap((x) => edges(x).map(edge)))];
     if (l.g) {
       // Parameters past 1 continue around the circle back to the start.
       const full = tau / Math.abs(l.g.delta);

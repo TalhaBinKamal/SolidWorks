@@ -349,6 +349,13 @@ function offsetSpan(e, f) {
     );
     return { a: add(g.a, v, g.r), b: add(g.a, v, h.r), orient: "A" };
   }
+  // Rebuilt curves start at the offset of the source's first point.
+  if (e.controls && f.controls)
+    return {
+      a: e.controls[e.kind === "ellipse" ? 1 : 0],
+      b: f.controls[0],
+      orient: "A",
+    };
   const side = (x) => {
     const [a, b] =
       x.kind === "rect"

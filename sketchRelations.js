@@ -391,6 +391,22 @@ export function carryConstraints(before, sk, ids, pieces) {
     }
     if (ok) add(next);
   }
+  // A spline cut or extended into one piece still drives its offsets.
+  const heir = new Map();
+  for (const e of old)
+    if (e.kind === "spline" && !e.closed && old.length === 1 && pieces.length === 1)
+      heir.set(e.id, pieces[0].id);
+  const pass = (id) => heir.get(id) || id;
+  const alive = (...list) =>
+    list.every((id) => !id || sk.entities.some((e) => e.id === id));
+  for (const r of before.relations) {
+    if (r.type !== "Offset" || ![r.a, r.c].some((id) => heir.has(id))) continue;
+    const next = { ...r, a: pass(r.a), ...(r.c && { c: pass(r.c) }) };
+    if (alive(next.a, next.b, next.c, next.d)) add(next);
+  }
+  for (const d of before.dimensions)
+    if (d.kind === "offset" && heir.has(d.entityId) && alive(d.entityB))
+      sk.dimensions.push({ ...d, entityId: pass(d.entityId) });
   // Pieces of one sloped line or arc stay on their common curve.
   for (const e of old) {
     const [first, ...rest] = pieces.filter((p) => sameCarrier(e, p));

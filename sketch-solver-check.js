@@ -486,6 +486,104 @@ try {
   assert.notEqual(solveSketch(row), "Over Defined");
   for (const e of row.entities) near(e.y2 - e.y1, 9);
 
+  // Curved and lettered offsets are rebuilt when the source or distance moves.
+  const clear = (sk, a, b, want, tol) => {
+    const [p, q] = [a, b].map((id) => trace(sk.entities.find((e) => e.id === id)));
+    for (const x of q) {
+      let best = Infinity;
+      for (let i = 1; i < p.length; i++) {
+        const v = [p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]],
+          w = [x[0] - p[i - 1][0], x[1] - p[i - 1][1]];
+        const t = Math.max(0, Math.min(1, (v[0] * w[0] + v[1] * w[1]) / (v[0] ** 2 + v[1] ** 2 || 1)));
+        best = Math.min(best, Math.hypot(w[0] - t * v[0], w[1] - t * v[1]));
+      }
+      assert.ok(Math.abs(best - want) < tol, "offset gap " + best + " vs " + want);
+    }
+  };
+  const gentle = {
+    id: "e1",
+    kind: "spline",
+    controls: [[0, 0], [15, 8], [35, 4], [55, 12]],
+  };
+  const letter = {
+    kind: "polygon",
+    points: Array.from({ length: 24 }, (_, i) => {
+      const t = (i * Math.PI) / 12;
+      return [20 * Math.cos(t), (12 + 4 * Math.cos(t)) * Math.sin(t)];
+    }),
+  };
+  const plate = { kind: "rect", x1: 0, y1: 0, x2: 40, y2: 20, fillets: [5, 5, 5, 5] };
+  for (const [name, e] of Object.entries({ oval, gentle, letter, plate })) {
+    const source = sketch([{ ...structuredClone(e), id: "e1" }]);
+    solveSketch(source);
+    const out = plan("Offset Entities", source, { distance: 1 });
+    const id = out.entities[1].id;
+    assert.equal(out.dimensions.length, 1, name);
+    assert.equal(analyseSketch(out).freedom, analyseSketch(source).freedom, name);
+    const exact = name === "oval" || name === "gentle";
+    if (exact) clear(out, "e1", id, 1, 0.03);
+    out.dimensions[0].value = 2;
+    assert.notEqual(solveSketch(out), "Over Defined", name);
+    if (exact) clear(out, "e1", id, 2, 0.03);
+    const kept = structuredClone(out.entities);
+    // Reshape the source and compare with a fresh offset of the new shape.
+    const s = out.entities[0];
+    if (s.controls) s.controls[1] = [s.controls[1][0] + 3, s.controls[1][1]];
+    else if (s.points) s.points = s.points.map(([x, y]) => [x * 1.2, y * 1.2]);
+    else s.x2 = 55;
+    assert.notEqual(solveSketch(out), "Over Defined", name);
+    const fresh = plan("Offset Entities", sketch([structuredClone(s)]), {
+      distance: 2,
+      link: false,
+    }).entities[1];
+    trace(fresh).forEach((q, i) =>
+      assert.ok(Math.hypot(...q.map((v, k) => v - trace(out.entities[1])[i][k])) < 1e-6, name + " follows"),
+    );
+    if (name === "plate") assert.equal(out.entities[1].fillets[0], 7);
+    // A distance that cannot be built reports a conflict and keeps the shape.
+    if (name !== "oval") continue;
+    out.entities = kept;
+    const shrink = plan("Offset Entities", source, { distance: 1, reverse: true });
+    const was = structuredClone(shrink.entities[1].controls);
+    shrink.dimensions[0].value = 14;
+    assert.equal(solveSketch(shrink), "Over Defined");
+    assert.deepEqual(shrink.entities[1].controls, was);
+  }
+  // Mixed selections share one distance, and attached geometry follows.
+  const mixed = plan(
+    "Offset Entities",
+    sketch([{ ...structuredClone(oval), id: "e1" }, { id: "e2", kind: "circle", cx: 80, cy: 0, r: 5 }]),
+    { distance: 1, bi: true },
+  );
+  assert.equal(mixed.dimensions.length, 1);
+  const outer = mixed.relations.find((r) => r.side === 1).b;
+  mixed.dimensions[0].value = 2.5;
+  solveSketch(mixed);
+  clear(mixed, "e1", outer, 2.5, 0.03);
+  const tail = plan("Offset Entities", sketch([{ ...structuredClone(gentle), id: "e1" }]), { distance: 1 });
+  const copy = tail.entities[1];
+  const tip = copy.controls.at(-1);
+  tail.entities.push(line("e9", ...tip, 60, 30));
+  tail.relations.push({ type: "Coincident", a: "e9", b: copy.id, ra: vertex("e9", 0), rb: vertex(copy.id, copy.controls.length - 1) });
+  solveSketch(tail);
+  tail.dimensions[0].value = 3;
+  assert.notEqual(solveSketch(tail), "Over Defined");
+  near(tail.entities[2].x1, tail.entities[1].controls.at(-1)[0]);
+  near(tail.entities[2].y1, tail.entities[1].controls.at(-1)[1]);
+
+  // Extending a spline keeps its shape and continues along its end direction.
+  const reach = sketch([structuredClone(wave), line("e2", 60, -40, 60, 60), circle("e3", -20, -24, 6)]);
+  const [longer] = trim(reach, "e1", [39, 7], "Extend Entities");
+  near(longer.controls.at(-1)[0], 60);
+  near(longer.controls.at(-1)[1], 8 + (20 * 14) / 15, "straight continuation");
+  clear({ entities: [longer, { ...wave, id: "w" }] }, longer.id, "w", 0, 0.01);
+  const [both] = trim(reach, longer.id, [1, 1], "Extend Entities");
+  near(Math.hypot(both.controls[0][0] + 20, both.controls[0][1] + 24), 6);
+  assert.throws(
+    () => editEdge(reach.entities.at(-1), [1, 1], [reach.entities.at(-1)], "Extend Entities"),
+    /boundary/,
+  );
+
   console.log(
     "Solved coupled dimensions, arcs, symmetry, polygons, conflicts and freedom counts. 60-line chain in " +
       Math.round(ms) + " ms.",

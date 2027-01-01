@@ -7,8 +7,16 @@ import {
   offsetSketchEntity,
 } from "./sketcher";
 import { resolveReference } from "./dimensions";
-import { transformEntity, distance, offsetPath } from "./sketchCurves";
-import { offsetMeasure, relationIds } from "./sketchSolver";
+import {
+  transformEntity,
+  distance,
+  offsetChain,
+  offsetPath,
+} from "./sketchCurves";
+import { offsetShape } from "./sketchOffsets";
+
+export { offsetChain };
+import { isGenerated, offsetMeasure, relationIds } from "./sketchSolver";
 import {
   carryConstraints,
   joinPieces,
@@ -49,32 +57,6 @@ export function replaceEdges(sk, ids, parts, { join = false } = {}) {
   if (join) joinPieces(sk, pieces);
   carryConstraints(before, sk, ids, pieces);
   return pieces;
-}
-
-// Offset straight contours using the intersections of adjacent parallel
-// edges. Reject collapsed mitres instead of generating inverted segments.
-export function offsetChain(points, d, closed = true) {
-  const pts = points.map((p) => new T.Vector2(...p));
-  const side = closed && T.ShapeUtils.area(pts) > 0 ? -1 : 1;
-  const dirs = pts
-    .slice(closed ? 0 : 1)
-    .map((_, i) => pts[(i + 1) % pts.length].clone().sub(pts[i]).normalize());
-  const normals = dirs.map((dir) =>
-    new T.Vector2(-dir.y, dir.x).multiplyScalar(side),
-  );
-  const out = pts.map((p, i) => {
-    const a = normals[i - 1] || (closed ? normals.at(-1) : normals[0]);
-    const b = normals[i] || normals.at(-1);
-    if (1 + a.dot(b) < 1e-6) throw Error("Cannot offset a reversing corner.");
-    return p.clone().addScaledVector(a.clone().add(b), d / (1 + a.dot(b)));
-  });
-  if (
-    dirs.some(
-      (u, i) => out[(i + 1) % out.length].clone().sub(out[i]).dot(u) < 1e-6,
-    )
-  )
-    throw Error("Reduce the offset to keep each edge.");
-  return out.map((p) => p.toArray());
 }
 
 // Order connected lines and arcs head to tail, reversing where needed.
@@ -204,14 +186,18 @@ const freeName = (sk) => {
 // Keep offsets at one shared distance from their sources.
 function linkOffsets(sk, pairs) {
   let lead;
-  for (const { from, to, ends } of pairs) {
-    const m = offsetMeasure(from, to);
-    if (!m) continue;
+  // Shapes that are rebuilt from their source take the distance from a
+  // constrained pair when there is one.
+  const list = pairs.map((p) => ({ ...p, m: offsetMeasure(p.from, p.to) }));
+  list.sort((p, q) => !p.m - !q.m);
+  for (const { from, to, ends, d, m } of list) {
+    if (!m && !(d && offsetShape(from, d))) continue;
     sk.relations.push({
       type: "Offset",
       a: from.id,
       b: to.id,
       ...(ends.length && { ends }),
+      ...(!m && { side: Math.sign(d), gap: Math.abs(d) }),
       ...(lead && { c: lead.from.id, d: lead.to.id }),
     });
     if (lead) continue;
@@ -221,7 +207,7 @@ function linkOffsets(sk, pairs) {
       entityB: to.id,
       kind: "offset",
       orient: "A",
-      value: m.gap,
+      value: m ? m.gap : Math.abs(d),
       name: freeName(sk),
     });
   }
@@ -409,7 +395,8 @@ export function editPanel(cmd, sk, ids, unit) {
     } else if (cmd === "Offset Entities") {
       const start = copy.entities.length;
       const pairs = [];
-      const pair = (from, to, ends = []) => pairs.push({ from, to, ends });
+      const pair = (from, to, ends = [], d = 0) =>
+        pairs.push({ from, to, ends, d });
       const ofPath = (path, made, closed) =>
         made.forEach((to, i) => {
           const from = targets.find((e) => e.id === path[i].id);
@@ -458,6 +445,8 @@ export function editPanel(cmd, sk, ids, unit) {
                 points: offsetChain(e.points, d),
                 ...(e.form && { form: e.form }),
               }),
+              [],
+              d,
             );
           continue;
         }
@@ -472,7 +461,7 @@ export function editPanel(cmd, sk, ids, unit) {
           throw Error(
             "Select lines, rectangles, polygons, slots, circles, ellipses, arcs or splines and check the offset.",
           );
-        for (const to of copy.entities.slice(before))
+        for (const [i, to] of copy.entities.slice(before).entries())
           pair(
             e,
             to,
@@ -482,6 +471,7 @@ export function editPanel(cmd, sk, ids, unit) {
                   [1, 1],
                 ]
               : [],
+            offsets[i],
           );
       }
       if (v.link !== false) linkOffsets(copy, pairs);
@@ -509,6 +499,7 @@ export function editPanel(cmd, sk, ids, unit) {
               (selected.has(r.a) || selected.has(r.b)) &&
               (r.toOrigin ||
                 r.type === "Fix" ||
+                (isGenerated(r) && selected.has(r.b) && !selected.has(r.a)) ||
                 r.rb?.type === "origin" ||
                 (rotate && ["Horizontal", "Vertical"].includes(r.type))),
           ) ||
@@ -529,6 +520,11 @@ export function editPanel(cmd, sk, ids, unit) {
       if (link && targets.length * nx * ny > 150)
         throw Error("Clear Link to original for more than 150 pattern entities.");
       const copies = new Map();
+      // A rebuilt offset changes shape, so copies of it stay independent.
+      const rebuilt = new Set(
+        sk.relations.filter(isGenerated).map((r) => r.b),
+      );
+      const linkable = targets.filter((e) => !rebuilt.has(e.id));
       for (let i = 0; i < nx; i++)
         for (let j = 0; j < ny; j++) {
           if ((linear || circular) && !i && !j) continue;
@@ -558,7 +554,7 @@ export function editPanel(cmd, sk, ids, unit) {
             else {
               const made = append(out);
               copies.set(e.id + ":" + i + ":" + j, made.id);
-              if (link && circular)
+              if (link && circular && !rebuilt.has(e.id))
                 copy.relations.push({
                   type: "Pattern",
                   a: e.id,
@@ -569,13 +565,13 @@ export function editPanel(cmd, sk, ids, unit) {
             }
           }
         }
-      if (link && linear) {
-        const lead = targets[0].id;
+      if (link && linear && linkable.length) {
+        const lead = linkable[0].id;
         const at = (e, i, j) => copies.get(e.id + ":" + i + ":" + j);
-        const first = nx > 1 ? at(targets[0], 1, 0) : null,
-          second = ny > 1 ? at(targets[0], 0, 1) : null;
+        const first = nx > 1 ? at(linkable[0], 1, 0) : null,
+          second = ny > 1 ? at(linkable[0], 0, 1) : null;
         const entity = (id) => copy.entities.find((e) => e.id === id);
-        for (const e of targets)
+        for (const e of linkable)
           for (let i = 0; i < nx; i++)
             for (let j = 0; j < ny; j++) {
               const b = at(e, i, j);

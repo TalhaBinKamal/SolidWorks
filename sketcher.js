@@ -11,9 +11,11 @@ import { arcPath, dimensionSvg, referenceSvg, driveDimension, measureDimension, 
 import {
   analyseSketch,
   closeConstraints,
+  isGenerated,
   relationIds,
   satisfied,
 } from "./sketchSolver";
+import { rebuildOffsets } from "./sketchOffsets";
 import { pickReferenceOf } from "./sketchRelations";
 import * as T from "three";
 
@@ -286,7 +288,33 @@ export function solveSketch(sketch, { drag } = {}) {
   );
   const entry = structuredClone(sketch.entities);
   if (!drag && !satisfied(sketch)) propagate(sketch, byId);
-  const conflicts = closeConstraints(sketch, entry, drag);
+  const start = structuredClone(entry);
+  let conflicts = closeConstraints(sketch, entry, drag);
+  // Rebuilt offsets can move geometry attached to them, so repeat until calm.
+  if (sketch.relations.some(isGenerated))
+    for (let round = 0; round < 8; round++) {
+      const { moved, failed } = rebuildOffsets(sketch);
+      if (failed.length || (round === 7 && moved > 1e-6))
+        conflicts.relations.push(
+          ...(failed.length
+            ? failed
+            : sketch.relations.flatMap((r, i) => (isGenerated(r) ? [i] : []))),
+        );
+      if (conflicts.relations.length + conflicts.dimensions.length) {
+        sketch.entities.forEach((e, i) => {
+          for (const k of Object.keys(e)) delete e[k];
+          Object.assign(e, start[i]);
+        });
+        break;
+      }
+      if (moved < 1e-9) break;
+      for (const r of sketch.relations)
+        if (isGenerated(r)) {
+          const i = entry.findIndex((e) => e.id === r.b);
+          entry[i] = structuredClone(sketch.entities.find((e) => e.id === r.b));
+        }
+      conflicts = closeConstraints(sketch, entry, drag);
+    }
   sketch._conflicts = conflicts.relations.length + conflicts.dimensions.length
     ? conflicts
     : undefined;
@@ -687,7 +715,8 @@ export function mirrorSketchEntities(sketch, targetIds, axis = null) {
       id: nextEntId(sketch),
     };
     sketch.entities.push(copy);
-    if (linked && (s.kind === copy.kind) && !s.fitted)
+    if (linked && (s.kind === copy.kind) && !s.fitted &&
+      !sketch.relations.some((r) => isGenerated(r) && r.b === s.id))
       sketch.relations.push({
         type: "Symmetric",
         a: s.id,

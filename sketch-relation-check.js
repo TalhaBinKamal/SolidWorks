@@ -183,10 +183,48 @@ try {
     [10, 35, 60],
     "One spacing dimension moves every copy",
   );
+  // Offset a spline, change the distance, then extend the original.
+  await p.keyboard.press("Control+a");
+  await p.keyboard.press("Delete");
+  await tool("Spline");
+  for (const q of [[-60, 0], [-40, 15], [-10, 5], [10, 15]]) await at(...q);
+  await p.keyboard.press("Enter");
+  await tool("Line");
+  await at(40, -30);
+  await at(40, 60);
+  await p.keyboard.press("Escape");
+  await p.keyboard.press("Escape");
+  await at(90, -60);
+  await at(-40, 15);
+  await tool("Offset Entities");
+  await p.fill("#prop-form [name=distance]", "4");
+  await p.click("#prop-form .pm-ok");
+  s = await sk();
+  const end = () => s.entities.find((e) => e.fitted).controls[0];
+  near(Math.hypot(end()[0] + 60, end()[1]), 4);
+  await p.locator('[data-dim-idx="0"] text').click({ force: true });
+  await p.fill("#md-input", "7");
+  await p.click("#md-ok");
+  s = await sk();
+  near(Math.hypot(end()[0] + 60, end()[1]), 7);
+  await p.keyboard.press("Escape");
+  await more("Trim Entities", "Extend Entities");
+  await at(9, 14.4);
+  s = await sk();
+  assert.ok(
+    s.entities.some((e) => e.fitted && Math.abs(e.controls.at(-1)[0] - 40) < 1e-6),
+    "The spline reaches the line",
+  );
+  assert.equal(s.relations.filter((r) => r.type === "Offset").length, 1);
+  assert.equal(
+    s.entities.filter((e) => e.fitted && e.controls.at(-1)[0] > 35).length,
+    2,
+    "The offset follows the extended spline",
+  );
   if (process.env.SHOT) await p.screenshot({ path: process.env.SHOT });
   assert.deepEqual(errors, []);
   console.log(
-    "Automatic relations, corner and rim dragging, point relations, redundant dimensions, curve trimming and linked patterns passed.",
+    "Automatic relations, corner and rim dragging, point relations, redundant dimensions, curve trimming, linked patterns, curve offsets and spline extension passed.",
   );
 } finally {
   await browser.close();

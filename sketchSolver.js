@@ -184,6 +184,7 @@ function relationResidual(sk, rel, byId, joined) {
         : points(vertex(a, 1), vertex(b, 0));
   }
   if (type === "Pattern") return patternResidual(sk, rel, byId);
+  if (isGenerated(rel)) return null;
   if (type === "Offset") {
     if (!a || !b || !offsetMeasure(a, b)) return null;
     const [c, d] = [byId.get(rel.c), byId.get(rel.d)];
@@ -541,6 +542,9 @@ function shapeResidual(e) {
   return null;
 }
 
+// Linked offsets that are rebuilt from their source after each solve.
+export const isGenerated = (r) => r.type === "Offset" && !!r.side;
+
 export function relationIds(rel) {
   return ["a", "b", "c", "d", "e"]
     .map((k) => rel[k] || rel["r" + k]?.id)
@@ -551,7 +555,9 @@ export function relationIds(rel) {
 function components(sketch) {
   const byId = new Map(sketch.entities.map((e) => [e.id, e]));
   const fixed = new Set(
-    sketch.relations.filter((r) => r.type === "Fix").map((r) => r.a),
+    sketch.relations.flatMap((r) =>
+      r.type === "Fix" ? [r.a] : isGenerated(r) ? [r.b] : [],
+    ),
   );
   const parent = new Map(sketch.entities.map((e) => [e.id, e.id]));
   const find = (x) => {
@@ -573,7 +579,12 @@ function components(sketch) {
     if (relation.type !== "Fix") use({ relation, index }, relationIds(relation));
   });
   sketch.dimensions.forEach((dimension, index) => {
-    if (!dimension.driven)
+    const rebuilt =
+      dimension.kind === "offset" &&
+      sketch.relations.some(
+        (r) => isGenerated(r) && r.b === dimension.entityB,
+      );
+    if (!dimension.driven && !rebuilt)
       use({ dimension, index }, [
         dimension.entityId,
         dimension.entityB,
@@ -885,8 +896,9 @@ export function satisfied(sketch) {
 export function closeConstraints(sketch, entry, drag) {
   const before = new Map(entry.map((e) => [e.id, e]));
   for (const r of sketch.relations)
-    if (r.type === "Fix") {
-      const e = sketch.entities.find((x) => x.id === r.a);
+    if (r.type === "Fix" || isGenerated(r)) {
+      const id = r.type === "Fix" ? r.a : r.b;
+      const e = sketch.entities.find((x) => x.id === id);
       if (e && before.has(e.id)) restore(e, before.get(e.id));
     }
   const relations = [],
@@ -1056,6 +1068,8 @@ export function analyseSketch(sketch) {
       if (!free) defined.add(id);
     }
   }
+  for (const r of sketch.relations)
+    if (isGenerated(r) && !defined.has(r.a)) defined.delete(r.b);
   return { defined, freedom };
 }
 
