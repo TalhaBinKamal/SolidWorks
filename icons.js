@@ -625,6 +625,40 @@ const ICONS = {
     <circle cx="21" cy="21" r="6" fill="#ffebad" stroke="#855e14" stroke-width="1.4"/>
     <text x="21" y="24" text-anchor="middle" font-size="9" font-weight="bold" fill="#593c0e">B</text>
   `,
+  "Projected View": `
+    <rect x="3" y="10" width="11" height="11" fill="url(#sw-blue)" stroke="#1d4d8a"/>
+    <rect x="18" y="10" width="9" height="11" fill="#fff" stroke="#1d4d8a" stroke-dasharray="2 1"/>
+    <path d="M14 7H22M19 4.5 22.5 7 19 9.5" fill="none" stroke="#c92420" stroke-width="1.5"/>
+  `,
+  "Auxiliary View": `
+    <path d="M3 26V14L14 26Z" fill="url(#sw-blue)" stroke="#1d4d8a"/>
+    <path d="M15 4 26 15 21 20 10 9Z" fill="#fff" stroke="#1d4d8a" stroke-dasharray="2 1"/>
+    <path d="M9 19 13 15" stroke="#c92420" stroke-width="1.5"/>
+  `,
+  "Crop View": `
+    <path d="M8 3V22H27M3 8H22V27" fill="none" stroke="#2c5385" stroke-width="2"/>
+    <circle cx="15" cy="15" r="5" fill="#ffebad" stroke="#855e14"/>
+  `,
+  "Model Items": `
+    <path d="M5 11 15 6 25 11V21L15 26 5 21Z" fill="url(#sw-gold)" stroke="#8a6412"/>
+    <path d="M3 4H27M3 2V7M27 2V7" stroke="#184e94" stroke-width="1.4"/>
+  `,
+  "Auto Balloon": `
+    <rect x="10" y="10" width="10" height="10" fill="url(#sw-steel)" stroke="#5b7291"/>
+    <g fill="#fff7cc" stroke="#184e94" stroke-width="1.3"><circle cx="6" cy="6" r="4"/><circle cx="24" cy="6" r="4"/><circle cx="6" cy="24" r="4"/><circle cx="24" cy="24" r="4"/></g>
+  `,
+  "Surface Finish": `<path d="M5 15 11 25 23 4H28M7.5 15H17" fill="none" stroke="#184e94" stroke-width="2"/>`,
+  "Weld Symbol": `<path d="M2 26 9 15H28M14 15V23L22 15" fill="none" stroke="#184e94" stroke-width="2"/><path d="M1 28 7 25 3 21Z" fill="#184e94"/>`,
+  "Hole Callout": `
+    <circle cx="9" cy="20" r="6" fill="#fff" stroke="#5b7291" stroke-width="1.6"/>
+    <path d="M13 15 19 7H28" fill="none" stroke="#184e94" stroke-width="1.5"/><circle cx="23" cy="13" r="3" fill="none" stroke="#184e94"/><path d="M20 16 26 10" stroke="#184e94"/>
+  `,
+  "Datum Target": `<circle cx="18" cy="11" r="8" fill="#fff" stroke="#184e94" stroke-width="1.5"/><path d="M10 11H26M12 17 5 25M3 23 7 27M3 27 7 23" stroke="#184e94" stroke-width="1.5"/>`,
+  "Revision Symbol": `<path d="M15 4 27 25H3Z" fill="#fff7cc" stroke="#184e94" stroke-width="1.6"/><text x="15" y="22" text-anchor="middle" font-family="Tahoma, Arial" font-weight="bold" font-size="11" fill="#184e94">A</text>`,
+  "Revision Cloud": `<path d="M6 9A4 4 0 0 1 13 7 4 4 0 0 1 20 7 4 4 0 0 1 25 12 4 4 0 0 1 25 19 4 4 0 0 1 19 23 4 4 0 0 1 12 23 4 4 0 0 1 5 20 4 4 0 0 1 4 13 4 4 0 0 1 6 9Z" fill="#fff" stroke="#c92420" stroke-width="1.6"/>`,
+  "Hole Table": `<rect x="4" y="5" width="22" height="20" fill="#fff" stroke="#2c5385" stroke-width="1.3"/><path d="M4 11H26M4 18H26M12 5V25" stroke="#6f87a6"/><circle cx="19" cy="14.5" r="2.2" fill="none" stroke="#c92420" stroke-width="1.3"/>`,
+  "Revision Table": `<rect x="4" y="5" width="22" height="20" fill="#fff" stroke="#2c5385" stroke-width="1.3"/><path d="M4 11H26M4 18H26M12 5V25" stroke="#6f87a6"/><path d="M19 13 21.5 17H16.5Z" fill="#c92420"/>`,
+  "General Table": `<rect x="4" y="5" width="22" height="20" fill="#fff" stroke="#2c5385" stroke-width="1.3"/><path d="M4 11.5H26M4 18H26M11.5 5V25M18.5 5V25" stroke="#6f87a6"/>`,
   "BOM Table": `
     <rect x="4" y="5" width="22" height="20" fill="#ffffff" stroke="#2c5385" stroke-width="1.3"/>
     <rect x="4" y="5" width="22" height="5" fill="url(#sw-blue)"/>

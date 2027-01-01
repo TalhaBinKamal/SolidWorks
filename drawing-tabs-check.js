@@ -140,9 +140,13 @@ try {
   await tool("Delete");
   assert.ok(!(await entities()).some((e) => e.type === "BOM Table"));
   await tab("View Layout");
-  await draw("Section Line", [30, 210], [170, 210]);
-  await draw("Detail View", [250, 200], [265, 200]);
-  await p.keyboard.press("Escape");
+  // View tools need a model view.
+  for (const t of ["Section View", "Detail View"]) {
+    const n = (await entities()).length;
+    await tool(t, [30, 260], [60, 260]);
+    assert.equal((await entities()).length, n, t);
+    await p.keyboard.press("Escape");
+  }
   await tool("FileProperties");
   await click("#td-close");
   await tool("Standard 3 View");
@@ -150,12 +154,17 @@ try {
     (await entities()).filter((e) => e.type === "Model View");
   assert.deepEqual(
     (await views()).map((e) => e.label),
-    ["TOP VIEW", "FRONT VIEW", "RIGHT VIEW"],
+    ["FRONT VIEW", "TOP VIEW", "RIGHT VIEW"],
   );
   await tool("Model View");
+  await click("#prop-form .pm-ok");
+  const spot = await sheet.evaluate((s) => {
+    const v = new DOMPoint(300, 60).matrixTransform(s.getScreenCTM());
+    return [v.x, v.y];
+  });
+  await p.mouse.click(...spot);
   assert.equal((await views()).length, 4);
-  for (const v of await views())
-    assert.match(v.img, /^data:image\/png;base64,.{200}/);
+  for (const v of await views()) assert.ok(v.lines.length >= 4);
   await tool("Print");
   await p.waitForFunction(() => window.printed > 0);
   for (const t of ["View Layout", "Evaluate"]) {
@@ -168,11 +177,13 @@ try {
         tool("Export " + ext),
       ]);
       const bytes = await readFile(await d.path());
-      if (ext === "SVG") assert.match(bytes.toString(), /<svg[\s\S]*<image/);
+      if (ext === "SVG") assert.match(bytes.toString(), /<svg[\s\S]*<path d="M/);
       else assert.equal(bytes.toString("hex", 0, 8), "89504e470d0a1a0a");
     }
   }
-  assert.deepEqual([...pending], []);
+  // drawing-views-check.js uses these on real model views.
+  const elsewhere = ["Projected View", "Auxiliary View", "Crop View", "Model Items", "Auto Balloon", "Surface Finish", "Weld Symbol", "Hole Callout", "Geometric Tolerance", "Datum Target", "Revision Symbol", "Revision Cloud", "Hole Table", "Revision Table", "General Table"];
+  assert.deepEqual([...pending].filter((n) => !elsewhere.includes(n.split("/")[1])), []);
   await click('#modes [data-act="Model"]');
   await tab("Drawing");
   await tool("New 2D Drawing");

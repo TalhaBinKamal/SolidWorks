@@ -7,20 +7,37 @@ import {
   referenceSvg,
 } from "./dimensions";
 
+import { dependents, onCircle } from "./drawingViews";
+
 // Reuse sketch measurement rules in sheet coordinates (positive Y down).
 // Persist only IDs on source geometry so moving or resizing a view entity
 // updates its annotations, even after reopening a saved drawing.
 const flip = ([x, y]) => [x, -y];
 const screen = ([x, y]) => [x * 3.5, -y * 3.5];
-export function sheetSketch(items, assign = false) {
-  const entities = [];
+export function sheetSketch(items, assign = false, views = false) {
+  const entities = [],
+    scales = new Map();
   let next = Math.max(0, ...items.map((e) => e.sheetId || 0));
   for (const e of items) {
     if (e.type === "Dimension") continue;
     const key = e.sheetId || ++next;
     if (assign) e.sheetId = key;
     const id = "s" + key;
-    if (e.type === "Circle")
+    if (e.type === "Model View") {
+      if (!views || !e.lines) continue;
+      scales.set(key, e.scaleValue);
+      e.circles.forEach((c, i) => {
+        const g = { id: id + ".c" + i, cx: e.x + c.x, cy: -(e.y + c.y), r: c.r };
+        if (!c.arc) return entities.push({ ...g, kind: "circle" });
+        const at = (a) => [g.cx + c.r * Math.cos(a), g.cy + c.r * Math.sin(a)];
+        const [[x1, y1], [x2, y2], [x3, y3]] = [c.arc[0], c.arc[1], (c.arc[0] + c.arc[1]) / 2].map(at);
+        entities.push({ id: g.id, kind: "arc", x1, y1, x2, y2, x3, y3 });
+      });
+      [...e.lines, ...e.hidden].forEach((l, i) => {
+        if (e.circles.some((c) => onCircle(c, l))) return;
+        entities.push({ id: id + "." + i, kind: "line", x1: e.x + l[0], y1: -(e.y + l[1]), x2: e.x + l[2], y2: -(e.y + l[3]) });
+      });
+    } else if (e.type === "Circle")
       entities.push({ id, kind: "circle", cx: e.cx, cy: -e.cy, r: e.r });
     else if (["Rectangle", "Center Rectangle"].includes(e.type))
       entities.push({
@@ -62,19 +79,16 @@ export function sheetSketch(items, assign = false) {
         });
     }
   }
-  return { entities };
+  return { entities, scales };
 }
+// The view a reference belongs to, as its number on the sheet.
+export const referenceView = (sk, refs) => {
+  const key = +(refs.find((r) => r.id)?.id.slice(1).split(".")[0] || 0);
+  return sk.scales?.has(key) ? key : 0;
+};
 export function deleteSheetEntity(items, index) {
-  const [removed] = items.splice(index, 1);
-  if (!removed?.sheetId) return;
-  for (let i = items.length - 1; i >= 0; i--) {
-    if (
-      items[i].dimension?.refs.some(
-        (r) => r.id?.split(".")[0] === "s" + removed.sheetId,
-      )
-    )
-      items.splice(i, 1);
-  }
+  const gone = dependents(items, items[index]);
+  for (let i = items.length - 1; i >= 0; i--) if (gone.has(items[i])) items.splice(i, 1);
 }
 export function sheetReference(sk, p, tol) {
   const a = flip(p);
@@ -130,6 +144,12 @@ export function sheetDimensionSvg(sk, e, units, selected, preview = false) {
   if (d.free) sk = { entities: [d.free] };
   d.value = measureDimension(sk, d);
   if (!Number.isFinite(d.value)) return "";
+  const view = referenceView(sk, d.refs || []);
+  // Dimensions on a model view report the model, not the paper.
+  if (view) {
+    d.driven = false;
+    if (d.kind !== "angle") d.value /= sk.scales.get(view);
+  }
   const factor = { IPS: 1 / 25.4, MKS: 0.001, CGS: 0.1 }[units] || 1;
   const label = e.label
     ?.replaceAll("&", "&amp;")
@@ -178,6 +198,10 @@ export function sheetDimensionEdit(items, target, proposal) {
   sk.dimensions = [];
   sk.relations = [];
   const indices = [];
+  const onView = (e) => e.dimension.refs?.some((r) => {
+    const v = source.find((x) => x.sheetId === +r.id?.slice(1).split(".")[0]);
+    return v?.type === "Model View";
+  });
 
   // Chained sheet lines store their common vertex twice. Keep the succeeding
   // segment attached when a driving length moves that vertex.
@@ -216,7 +240,7 @@ export function sheetDimensionEdit(items, target, proposal) {
   if (!current?.dimension) return null;
   delete current.label;
   for (const [i, e] of source.entries()) {
-    if (!e.dimension || (e.dimension.free && i !== target)) continue;
+    if (!e.dimension || onView(e) || (e.dimension.free && i !== target)) continue;
     const d = { ...e.dimension, tx: e.ox, ty: -e.oy };
     if (d.free) {
       sk.entities.push({ ...d.free });
@@ -242,6 +266,7 @@ export function sheetDimensionEdit(items, target, proposal) {
     const solved = new Map(copy.entities.map((e) => [e.id, e]));
     const output = source.map((item) => {
       const e = { ...item };
+      if (e.type === "Model View") return e;
       const id = "s" + e.sheetId;
       const shape = solved.get(id) || solved.get(id + ".1");
       if (!shape) return e;

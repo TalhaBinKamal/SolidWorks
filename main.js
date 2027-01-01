@@ -36,7 +36,10 @@ import { legacyXT } from "./parasolid";
 import { openIges } from "./iges";
 import { sensorStatus, sensorDialog } from "./measureSensors";
 import { openMeasure } from "./measure";
-import { sheetDimensionEdit, sheetPick, sheetSketch, sheetPreview, deleteSheetEntity } from "./sheetDimensions";
+import { sheetDimensionEdit, sheetPick, sheetSketch, sheetPreview, deleteSheetEntity, referenceView } from "./sheetDimensions";
+import * as sheetViews from "./drawingCommands";
+import { attach as attachToView, byId, dragged, midOf, viewAt } from "./drawingViews";
+import { annotation, balloonShapes } from "./drawingSymbols";
 import { pickReference, proposeDimension, sameDimension, resolveReference, arcGeometry } from "./dimensions";
 import { overdefines } from "./sketchSolver";
 import {
@@ -1643,9 +1646,9 @@ const ribbons = {
 
 const drawingRibbons = {
   "View Layout":
-    "Standard 3 View,Model View,|,Section Line,Detail View,|,Sheet Format,FileProperties,|,Export PNG:Save,Export SVG:Export STL,Print",
+    "Standard 3 View,Model View,Projected View,Auxiliary View,|,Section View:Section Line,Detail View,Crop View,|,Sheet Format,FileProperties,|,Export PNG:Save,Export SVG:Export STL,Print",
   Annotation:
-    "Smart Dimension,Note,Balloon,|,Centerline,Center Mark,Datum Feature,|,Area Hatch,BOM Table,|,Select,Delete",
+    "Smart Dimension,Model Items,Note,Balloon,Auto Balloon,|,Surface Finish,Weld Symbol,Hole Callout,|,Geometric Tolerance,Datum Feature,Datum Target,|,Area Hatch,Revision Symbol,Revision Cloud,|,Center Mark,Centerline,|,BOM Table,Hole Table,Revision Table,General Table,|,Select,Delete",
   Sketch:
     "Line,Hidden Line,Centerline,|,Rectangle,Center Rectangle,Circle,3 Point Arc,Straight Slot,Polygon,|,Area Hatch,Trim Entities,|,Smart Dimension,Grid Snap,Select",
   Evaluate:
@@ -3399,7 +3402,7 @@ function openPropertyManager(title, groups, cb, opts = {}) {
             return `<div class="pm-row"><label>${escape(label)}</label><input name="${escape(k)}" type="color" value="${escape(spec.value || "#bfc7d0")}"/></div>`;
           }
           const isNum = typeof spec.value === "number";
-          return `<div class="pm-row"><label>${escape(label)}</label><input required name="${escape(k)}" type="${isNum ? "number" : "text"}" ${isNum ? `step="${spec.step || "any"}" min="${spec.min ?? -100000}" max="${spec.max ?? 100000}"` : ""} value="${escape(spec.value)}"/></div>`;
+          return `<div class="pm-row"><label>${escape(label)}</label><input ${spec.optional ? "" : "required"} name="${escape(k)}" type="${isNum ? "number" : "text"}" ${isNum ? `step="${spec.step || "any"}" min="${spec.min ?? -100000}" max="${spec.max ?? 100000}"` : ""} value="${escape(spec.value)}"/></div>`;
         })
         .join("");
       return `<div class="pm-group"><div class="pm-group-title"><span>${escape(g.title)}</span><span>«</span></div><div class="pm-group-content">${rows}</div></div>`;
@@ -6820,9 +6823,50 @@ const DRW_TOOLS = [
   "Balloon",
   "Center Mark",
   "Datum Feature",
-  "Section Line",
-  "Detail View",
+  ...sheetViews.sheetTools,
 ];
+let sheetPending = null,
+  sheetState = "";
+function sheetApp() {
+  const drw = ensureDrawing();
+  return {
+    doc, drw, pending: sheetPending, unit: activeUnit(), tol: drwCam.w * 0.007, notice,
+    format: SHEET_FORMATS[drw.format] || SHEET_FORMATS["A3 (ISO)"],
+    meshes: () => model.children.filter((o) => o.isMesh && o.visible),
+    commit(run) {
+      change(run);
+      renderSheet2d();
+    },
+    add: addDrawingEntity,
+    panel(title, groups, done, opts) {
+      // Drawing text may be left empty.
+      for (const g of groups) for (const f of Object.values(g.fields)) f.optional = typeof f.value === "string";
+      openPropertyManager(title, groups, done, opts);
+    },
+    start(tool, pending) {
+      sheetPending = pending;
+      drwTool = tool;
+      drwPts = [];
+      drwSel = -1;
+      ui();
+      notice(sheetViews.sheetPrompts[tool]);
+    },
+    finish() {
+      sheetPending = null;
+      drwTool = "";
+    },
+  };
+}
+// Bring the views up to date when the model changed since the last time.
+function refreshDrawing(force) {
+  const drw = ensureDrawing();
+  if (!drw.entities.some((e) => e.type === "Model View" || e.linked)) return;
+  const state = JSON.stringify([doc.items, drw.scale]);
+  if (state === sheetState && !force) return;
+  sheetState = state;
+  const problems = sheetViews.refreshSheet(sheetApp());
+  if (problems.length) notice(problems[0]);
+}
 
 function createNewDocument(docType, name, sheetFormat = "A3 (ISO)") {
   const fresh = blankDocument(docType, name || nextName(docType), sheetFormat);
@@ -6847,6 +6891,7 @@ function fitSheet2d() {
   }
   drwCam.x = (fmt.w - drwCam.w) / 2;
   drwCam.y = (fmt.h - drwCam.h) / 2;
+  refreshDrawing();
   renderSheet2d();
 }
 
@@ -6858,14 +6903,14 @@ function renderSheet2d() {
     ? ""
     : drwTool === "Smart Dimension"
       ? sheetPreview(
-          sheetSketch(ensureDrawing().entities),
+          sheetSketch(ensureDrawing().entities, false, true),
           sheetRefs,
           drwCur,
           doc.units,
           sheetShift,
           drwCam.w * 0.007,
         )
-      : previewMarkup(drwTool, drwPts, drwCur, u.factor, u.len);
+      : (drwTool && sheetViews.sheetPreviewView(sheetApp(), drwTool, drwPts, drwCur)) || previewMarkup(drwTool, drwPts, drwCur, u.factor, u.len);
   const visibleDoc = sheetPreviewItems
     ? { ...doc, drawing: { ...doc.drawing, entities: sheetPreviewItems } }
     : doc;
@@ -6904,6 +6949,18 @@ function sheetPointFromEvent(e) {
       break;
     }
   }
+  // A cutting line lines up with hole centers and the middle of the view.
+  if (!snapped && drwTool === "Section View" && drwPts.length < 2) {
+    for (const v of drw.entities) {
+      if (v.type !== "Model View" || !v.lines || x < v.x - 30 || x > v.x + v.w + 30 || y < v.y - 30 || y > v.y + v.h + 30) continue;
+      for (const [cx, cy] of [...v.circles.map((c) => [v.x + c.x, v.y + c.y]), midOf(v)]) {
+        if (Math.abs(x - cx) < tol * 0.7) [x, snapped] = [cx, true];
+        else if (Math.abs(y - cy) < tol * 0.7) [y, snapped] = [cy, true];
+        if (snapped) break;
+      }
+      if (snapped) break;
+    }
+  }
   // H/V inference from last point
   if (!snapped && drwPts.length) {
     const last = drwPts[drwPts.length - 1];
@@ -6922,6 +6979,11 @@ function sheetPointFromEvent(e) {
 
 function addDrawingEntity(ent) {
   const drw = ensureDrawing();
+  // Annotations belong to the view they point at.
+  if (!ent.on && (annotation[ent.type] || ["Note", "Balloon", "Datum Feature"].includes(ent.type)) && ent.type !== "Table") {
+    const at = viewAt(drw.entities, ent.p1 || (ent.lx != null ? [ent.lx, ent.ly] : ent.tx != null ? [ent.tx, ent.ty] : [ent.x, ent.y]), 2);
+    if (at >= 0) attachToView(ent, drw.entities[at], drw.entities);
+  }
   liveDimPill.hidden = true;
   entityPaneDismissed = false;
   change(() => {
@@ -7002,7 +7064,11 @@ function editDrawingEntity(idx) {
   const drw = ensureDrawing();
   const e = drw.entities[idx];
   if (!e) return;
-  if (e.dimension) return editSheetDimension(idx, ...lastMouse);
+  if (annotation[e.type]) return sheetViews.editAnnotation(sheetApp(), e);
+  if (e.type === "Model View" && e.view) return sheetViews.editView(sheetApp(), e);
+  if (e.type === "Model Dimension") return notice("This dimension comes from the model. Edit it in the model and the drawing follows.");
+  const onView = e.dimension && e.on;
+  if (e.dimension && !onView) return editSheetDimension(idx, ...lastMouse);
   const fields = { name: { value: e.name || e.type } };
   if (e.type === "Note") {
     fields.text = { label: "Note Text", value: e.text || "" };
@@ -7016,6 +7082,7 @@ function editDrawingEntity(idx) {
     fields.label = { label: "Dimension Text", value: e.label || "" };
   } else if (e.type === "Balloon") {
     fields.num = { label: "Item Number", value: String(e.num || 1) };
+    fields.shape = { label: "Style", options: balloonShapes, value: e.shape || 0 };
   } else if (e.type === "Datum Feature" || e.type === "Section Line") {
     fields.letter = { label: "Label Letter", value: e.letter || "A" };
   } else if (e.type === "Model View") {
@@ -7033,6 +7100,10 @@ function editDrawingEntity(idx) {
           e.fontSize = v.fontSize;
         } else if (e.type === "Circle" || e.type === "Detail View") {
           e.r = v.r;
+          if (e.on) {
+            dragged(drw.entities, idx);
+            refreshDrawing(true);
+          }
         } else if (e.type === "Rectangle" || e.type === "Center Rectangle") {
           const minX = Math.min(e.x1, e.x2),
             minY = Math.min(e.y1, e.y2);
@@ -7044,8 +7115,11 @@ function editDrawingEntity(idx) {
           e.label = v.label;
         } else if (e.type === "Balloon") {
           e.num = v.num;
+          e.shape = v.shape;
         } else if (e.type === "Datum Feature" || e.type === "Section Line") {
           e.letter = v.letter;
+          const view = e.type === "Section Line" && drw.entities.find((x) => x.source && x.source === e.sheetId);
+          if (view) Object.assign(view, { name: `Section View ${v.letter}-${v.letter}`, caption: `SECTION ${v.letter}-${v.letter}` });
         } else if (e.type === "Model View") {
           const ratio = e.h / Math.max(e.w, 1);
           e.label = v.label;
@@ -7057,75 +7131,6 @@ function editDrawingEntity(idx) {
     },
     { icon: e.type === "Dimension" ? "Smart Dimension" : e.type },
   );
-}
-
-function capture3DViewDataUrl(axis, isTop = false) {
-  const box = new T.Box3();
-  for (const o of model.children) {
-    if (o.isMesh && o.visible) box.expandByObject(o);
-  }
-  if (box.isEmpty()) return null;
-  const mid = box.getCenter(new T.Vector3());
-  const s = box.getSize(new T.Vector3());
-  const tmpScene = new T.Scene();
-  const whiteMat = new T.ShaderMaterial({
-    vertexShader: "void main(){gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}",
-    fragmentShader: "void main(){gl_FragColor=vec4(vec3(gl_FragCoord.z),1.);}",
-    side: T.DoubleSide,
-    polygonOffset: true,
-    polygonOffsetFactor: 1,
-    polygonOffsetUnits: 1,
-  });
-  const ink = new T.LineBasicMaterial({ color: 0x111111 });
-  const edgesList = [];
-  for (const o of model.children) {
-    if (o.isMesh && o.visible) {
-      const eg = modelEdges(o.geometry);
-      edgesList.push(eg);
-      tmpScene.add(new T.Mesh(o.geometry, whiteMat), new T.LineSegments(eg, ink));
-    }
-  }
-  const W = 640,
-    H = 440;
-  const z = Math.min(500 / Math.max(s.x, s.z, 1), 320 / Math.max(s.y, s.z, 1));
-  const cam = new T.OrthographicCamera(-W / 2 / z, W / 2 / z, H / 2 / z, -H / 2 / z, 0.1, s.length() * 6 + 20);
-  if (isTop) cam.up.set(0, 0, -1);
-  cam.position.copy(mid).addScaledVector(new T.Vector3(...axis).normalize(), s.length() * 2 + 2);
-  cam.lookAt(mid);
-
-  const oldSz = renderer.getSize(new T.Vector2());
-  const oldPr = renderer.getPixelRatio();
-  const c = document.createElement("canvas");
-  c.width = W;
-  c.height = H;
-  const ctx = c.getContext("2d");
-  try {
-    renderer.setPixelRatio(1);
-    renderer.setSize(W, H, false);
-    for (const edges of edgesList) updateSilhouette(edges, cam);
-    renderer.render(tmpScene, cam);
-    ctx.drawImage(renderer.domElement, 0, 0);
-    const img = ctx.getImageData(0, 0, W, H);
-    const px = img.data;
-    const d = px.slice();
-    for (let i = 0; i < px.length; i += 4) {
-      const v = d[i];
-      const isEdge =
-        v < 28 ||
-        Math.abs(v - d[i + 4]) > 6 ||
-        Math.abs(v - d[i + W * 4]) > 6;
-      px[i] = px[i + 1] = px[i + 2] = isEdge ? 18 : 255;
-      px[i + 3] = isEdge ? 255 : 0;
-    }
-    ctx.putImageData(img, 0, 0);
-  } finally {
-    renderer.setPixelRatio(oldPr);
-    renderer.setSize(oldSz.x, oldSz.y, false);
-    edgesList.forEach((e) => e.dispose());
-    ink.dispose();
-    whiteMat.dispose();
-  }
-  return c.toDataURL("image/png");
 }
 
 // Print the entire sheet without the zoom transform, grid or selection.
@@ -7157,32 +7162,14 @@ function insertModelViews2d(allThree = true) {
       "No 3D part in this document yet. Draw directly with Sketch/Annotation tools or open a 3D Part first.",
     );
   }
-  const views = allThree
-    ? [
-        ["TOP VIEW", [0, 1, 0], true, 32, 24, 130, 88],
-        ["FRONT VIEW", [0, 0, 1], false, 32, 136, 130, 88],
-        ["RIGHT VIEW", [1, 0, 0], false, 185, 136, 130, 88],
-      ]
-    : [["FRONT VIEW", [0, 0, 1], false, 50, 75, 150, 102]];
-  const drw = ensureDrawing();
-  change(() => {
-    for (const [label, axis, isTop, x, y, w, h] of views) {
-      const img = capture3DViewDataUrl(axis, isTop);
-      if (img) {
-        drw.entities.push({
-          type: "Model View",
-          name: label,
-          label,
-          img,
-          x,
-          y,
-          w,
-          h,
-        });
-      }
-    }
-  });
-  renderSheet2d();
+  runSheet(() => (allThree ? sheetViews.standardViews(sheetApp()) : sheetViews.modelView(sheetApp())));
+}
+function runSheet(run) {
+  try {
+    run();
+  } catch (error) {
+    notice(error.message);
+  }
 }
 
 // Pointer handlers for 2D Engineering Drawing SVG Canvas
@@ -7207,6 +7194,10 @@ sheet2d.addEventListener("pointerdown", (e) => {
   if (label && !sheetRefs.length && e.button === 0 && (!drwTool || drwTool === "Smart Dimension")) {
     e.preventDefault();
     const index = +label.closest("[data-ent]").dataset.ent;
+    if (ensureDrawing().entities[index].type === "Model Dimension") {
+      drwSel = index;
+      return ui();
+    }
     sheetLabelDrag = { index, x: e.clientX, y: e.clientY, pointer: e.pointerId };
     sheet2d.setPointerCapture(e.pointerId);
     return;
@@ -7239,12 +7230,30 @@ sheet2d.addEventListener("pointerdown", (e) => {
     return;
   }
 
+  // Tools that work on model views
+  let pending = null;
+  const before = drwTool;
+  try {
+    pending = sheetViews.sheetClick(sheetApp(), drwTool, drwPts, pt);
+  } catch (error) {
+    notice(error.message);
+    pending = [];
+  }
+  if (pending) {
+    drwPts = pending;
+    if (before !== drwTool) ui();
+    renderSheet2d();
+    return;
+  }
+
   // Single-click tools
   if (drwTool === "Trim Entities") {
     const hit = hitTestEntity(drw.entities || [], pt, Math.max(4, drwCam.w * 0.012));
     if (hit >= 0) {
+      const left = sheetViews.trimmed(drw.entities, hit, pt);
       change(() => {
-        deleteSheetEntity(drw.entities, hit);
+        if (left.length) drw.entities.splice(hit, 1, ...left);
+        else deleteSheetEntity(drw.entities, hit);
         drwSel = -1;
       });
       renderSheet2d();
@@ -7324,12 +7333,23 @@ sheet2d.addEventListener("pointerdown", (e) => {
   }
 
   if (drwTool === "Smart Dimension") {
-    const sk = sheetSketch(drw.entities);
+    const sk = sheetSketch(drw.entities, false, true);
     const result = sheetPick(sk, sheetRefs, pt, drwCam.w * 0.007, e.shiftKey);
     if (result.entity) {
       drwPts = [];
       sheetRefs = [];
       e.preventDefault();
+      const key = referenceView(sk, result.entity.dimension.refs);
+      if (key) {
+        // Reference dimensions on a model view need no value.
+        change(() => {
+          sheetSketch(drw.entities, true);
+          const ent = { ...result.entity, name: "RD" + (1 + drw.entities.filter((x) => x.dimension && x.on).length) };
+          drw.entities.push(attachToView(ent, byId(drw.entities, key), drw.entities));
+        });
+        notice("Pick another dimension.");
+        return renderSheet2d();
+      }
       return editSheetDimension(drw.entities.length, e.clientX, e.clientY, result.entity);
     } else {
       sheetRefs = result.refs;
@@ -7437,8 +7457,9 @@ sheet2d.addEventListener("pointerdown", (e) => {
         r: 8,
       });
     } else if (drwTool === "Balloon") {
-      const num = drw.nextBalloon || 1;
-      drw.nextBalloon = num + 1;
+      const item = sheetViews.itemAt(sheetApp(), a);
+      const num = item || drw.nextBalloon || 1;
+      if (!item) drw.nextBalloon = num + 1;
       addDrawingEntity({
         type: "Balloon",
         name: "Balloon " + num,
@@ -7447,28 +7468,6 @@ sheet2d.addEventListener("pointerdown", (e) => {
         ty: a[1],
         cx: b[0],
         cy: b[1],
-      });
-    } else if (drwTool === "Section Line") {
-      const letter = String.fromCharCode(65 + ((drw.nextSection || 0) % 26));
-      drw.nextSection = (drw.nextSection || 0) + 1;
-      addDrawingEntity({
-        type: "Section Line",
-        name: `Section ${letter}-${letter}`,
-        letter,
-        p1: a,
-        p2: b,
-      });
-    } else if (drwTool === "Detail View") {
-      const r = Math.max(8, Math.hypot(b[0] - a[0], b[1] - a[1]));
-      const letter = String.fromCharCode(66 + ((drw.nextSection || 0) % 25));
-      drw.nextSection = (drw.nextSection || 0) + 1;
-      addDrawingEntity({
-        type: "Detail View",
-        name: `Detail ${letter}`,
-        letter,
-        cx: a[0],
-        cy: a[1],
-        r,
       });
     }
   }
@@ -7491,6 +7490,7 @@ sheet2d.addEventListener("pointermove", (e) => {
       ox: original.ox + (e.clientX - x) * m.a,
       oy: original.oy + (e.clientY - y) * m.d,
     };
+    if (original.on) attachToView(items[index], byId(items, original.on), items);
     sheetPreviewItems = items;
     renderSheet2d();
     return;
@@ -7541,6 +7541,7 @@ sheet2d.addEventListener("pointermove", (e) => {
     } else if (ent.points) {
       ent.points = o.points.map((p) => [p[0] + dx, p[1] + dy]);
     }
+    dragged(ensureDrawing().entities, drwDragging.idx);
     renderSheet2d();
     return;
   }
@@ -7566,6 +7567,7 @@ window.addEventListener("pointerup", (e) => {
     const moved = sheetPreviewItems;
     sheetLabelDrag = sheetPreviewItems = null;
     if (moved) change(() => { ensureDrawing().entities = moved; });
+    else if (ensureDrawing().entities[index]?.on) { drwSel = index; ui(); renderSheet2d(); }
     else editSheetDimension(index, e.clientX, e.clientY);
     return;
   }
@@ -7576,7 +7578,9 @@ window.addEventListener("pointerup", (e) => {
     else act("Select");
   }
   if (drwDragging) {
+    const moved = ensureDrawing().entities[drwDragging.idx];
     drwDragging = null;
+    if (["Section Line", "Detail View"].includes(moved?.type) && moved.on) refreshDrawing(true), renderSheet2d();
     autosave();
   }
 });
@@ -9037,34 +9041,30 @@ function act(n) {
       ui();
       if (drwTool) {
         notice(
-          `2D Tool Active: ${drwTool} · Click on the sheet to draw, type numbers mid-draw, or enter values on left`,
+          sheetViews.sheetPrompts[drwTool] || `2D Tool Active: ${drwTool} · Click on the sheet to draw, type numbers mid-draw, or enter values on left`,
         );
       }
       return;
     }
     if (n === "BOM Table") {
       const drw = ensureDrawing();
-      const fmt = SHEET_FORMATS[drw.format] || SHEET_FORMATS["A3 (ISO)"];
-      const components = doc.items.filter(it => !line(it) && !isSurface(it));
-      if (!components.length)
+      const rows = sheetViews.bomRows(doc);
+      if (!rows.length)
         return notice("A bill of materials requires a model. Switch to 2D Drawing from a part or assembly.");
-      const rows = components.map((it, i) => [
-        String(i + 1),
-        it.customProps?.PartNo || (components.length === 1 ? doc.customProps?.PartNo : "") || "",
-        it.name,
-        "1",
-      ]);
       addDrawingEntity({
         type: "BOM Table",
         name: "BOM Table",
-        x: fmt.w - 126,
-        y: 16,
+        ...sheetViews.tableAt(sheetApp(), 112),
         rows,
+        linked: true,
       });
       return;
     }
     if (n === "Standard 3 View") return insertModelViews2d(true);
     if (n === "Model View") return insertModelViews2d(false);
+    if (n === "Model Items") return runSheet(() => sheetViews.modelItems(sheetApp()));
+    if (n === "Auto Balloon") return runSheet(() => sheetViews.autoBalloon(sheetApp(), ensureDrawing().entities[drwSel]));
+    if (["Hole Table", "Revision Table", "General Table"].includes(n)) return runSheet(() => sheetViews.sheetTable(sheetApp(), n, ensureDrawing().entities[drwSel]));
     if (n === "Sheet Format") {
       const drw = ensureDrawing();
       const cp = doc.customProps || {};

@@ -272,12 +272,21 @@ try {
     "Convert to Sheet Metal",
     "Unfold",
     "Fold",
+    "Flatten",
+    "Offset Surface",
+    "Ruled Surface",
+    "Filled Surface",
+    "End Cap",
+    "Gusset",
+    "Show Tolerance Status",
     "Export Flat DXF",
     "Knit Surface",
     "Clear Analysis",
     "Shut-off Surfaces",
     "Hide/Show",
   ]);
+  const bad = rows.filter((r) => /^(Select |Create |Draw |Add |No )/.test(r.state) && !prompts.has(r.name)).map((r) => r.t + " / " + r.name + ": " + r.state);
+  assert.deepEqual(bad, []);
   for (const { t, name, state } of rows) {
     const label = t + " / " + name;
     if (["Export STL", "Export Selected STL"].includes(name))
