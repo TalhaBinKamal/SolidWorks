@@ -2635,3 +2635,9 @@ input:disabled + .pm-formula {
 .motion-list{display:flex;flex-wrap:wrap;gap:6px}
 #motion-pane button{padding:3px 8px;border:1px solid #a9b4c2;background:#fff;border-radius:2px;cursor:pointer}
 .pm-row[hidden]{display:none}
+
+.cfg-row{display:flex;gap:4px}.cfg-row [data-cfg]{flex:1}
+.cfg-row button,.dx-feature button{cursor:pointer}
+.dx-feature{border-left:4px solid #e7c21c;padding:3px 7px;margin:4px 0;font-size:12px}
+.dx-feature.full{border-color:#2fa84f}.dx-feature.over{border-color:#d93025}
+.dx-feature button{border:0;background:none;color:#8a2020}

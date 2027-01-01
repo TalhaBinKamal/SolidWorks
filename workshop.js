@@ -39,8 +39,9 @@ export const specialtyTabs = {
   Weldments:
     "Structural Member,Trim/Extend,Extruded Boss/Base,|,End Cap,Gusset,|,Extruded Cut,Hole Wizard,Chamfer,Reference Plane,|,Frame,Cut List,|,Edit Feature",
 };
+export const inspections = ["Thickness Analysis", "Symmetry Check"];
 export const specialtyCommands = new Set(
-  [...formCommands, ...Object.values(specialtyTabs)]
+  [...formCommands, ...inspections, ...Object.values(specialtyTabs)]
     .join(",")
     .split(",")
     .filter((n) => !["|", "Edit Feature", "Reference Plane", "Extruded Cut", "Extruded Boss/Base", "Hole Wizard", "Chamfer", "Fillet", "Draft", "Split"].includes(n)),
@@ -1059,13 +1060,20 @@ function moldPanel(cmd, { item, edit, items }) {
     "Select a solid part to use as the mold pattern.",
   );
   const undercut = cmd === "Undercut Analysis";
-  const inspect = cmd === "Draft Analysis" || cmd === "Parting Lines" || undercut;
+  const inspect = cmd === "Draft Analysis" || cmd === "Parting Lines" || undercut || inspections.includes(cmd);
   const draft = cmd === "Draft Analysis" || undercut,
     split = cmd === "Tooling Split",
     parting = cmd === "Parting Surfaces";
   const previous = source.analysis || {};
   const groups = [];
-  if (cmd !== "Scale" && cmd !== "Cavity")
+  if (cmd === "Thickness Analysis")
+    groups.push(group("Analysis Parameters", { limit: len("Target thickness", previous.limit ?? 2) }));
+  else if (cmd === "Symmetry Check")
+    groups.push(group("Analysis Parameters", {
+      axis: select("Normal of the plane", axis, previous.axis ?? 0),
+      about: select("Plane through", ["Middle of the body", "Origin"], previous.about ?? 0),
+    }));
+  else if (cmd !== "Scale" && cmd !== "Cavity")
     groups.push(
       group("Direction of pull", {
         axis: select("Axis", axis, base.axis ?? previous.axis ?? 1),
@@ -1126,6 +1134,8 @@ function moldPanel(cmd, { item, edit, items }) {
   const info = {
     "Draft Analysis":
       "Green is positive draft, red is negative and yellow needs draft. Percentages are by surface area.",
+    "Thickness Analysis": "Red areas are thinner than the target. Thickness is measured straight into the part from each face.",
+    "Symmetry Check": "Red areas have no mirror image across the plane.",
     "Undercut Analysis":
       "Red faces are blocked by the part itself when the mold opens along the pull direction.",
     "Parting Lines":
@@ -1185,7 +1195,7 @@ export function featurePanel(cmd, ctx) {
     (specialtyTabs.Surfaces.split(",").includes(cmd) && specialtyCommands.has(cmd))
   )
     return surfacePanel(cmd, ctx);
-  if (specialtyTabs["Mold Tools"].split(",").includes(cmd))
+  if (inspections.includes(cmd) || (specialtyTabs["Mold Tools"].split(",").includes(cmd) && !specialtyTabs.Surfaces.split(",").includes(cmd)))
     return moldPanel(cmd, ctx);
   return structurePanel(cmd, ctx);
 }

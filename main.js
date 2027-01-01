@@ -8,6 +8,9 @@ import { propertyInputs } from "./propertyInputs";
 import { featureId, independentCopy, linkInstance, inputSketches } from "./featureLinks";
 import { attach, attachPlane, propagate, numberOperations, extrudeEnds, planeFrom, planeKinds, planeFrame } from "./featureRefs";
 import { settleMates, placedByHand } from "./mates";
+import { dimxpertCommand, drawScheme, schemeRows, removeDim } from "./dimxpert";
+import { configList, activeConfiguration, switchConfiguration, addConfiguration, renameConfiguration, deleteConfiguration } from "./configurations";
+import { clearance } from "./molds";
 import * as assembly from "./assembly";
 import { motionStudy } from "./motionStudy";
 import { editHistory, dependents } from "./featureHistory";
@@ -282,8 +285,6 @@ let measuring = null;
 let sensorValues = [];
 let sectionState = doc.sectionView || newSection(), sectionEditor = null;
 let expandedNodes = new Set(["root", "sheet1", "sensors"]);
-let configs = ["Default"];
-let activeConfig = "Default";
 
 // Standalone 2D Engineering Drawing (.SLDDRW) interactive state
 let drwTool = "";
@@ -346,7 +347,8 @@ const previewGroup = new T.Group();
 const explodeLines = new T.Group();
 const evalGroup = new T.Group();
 const comMarkerGroup = new T.Group();
-scene.add(model, helpers, previewGroup, explodeLines, evalGroup, comMarkerGroup);
+const dimxpertGroup = new T.Group();
+scene.add(model, helpers, previewGroup, explodeLines, evalGroup, comMarkerGroup, dimxpertGroup);
 
 let evalMode = "";
 let showComMarker = false;
@@ -1209,6 +1211,7 @@ function rebuild() {
   if (!box.isEmpty()) shadowFloor.position.y = box.min.y - 0.35;
 
   rebuildHelpers();
+  schemeShown = null;
   updateComMarker();
   totalRebuildMs = performance.now() - tRebuildStart;
   if (sectionEditor) sectionEditor.refresh();
@@ -1296,8 +1299,6 @@ function rememberWorkspace() {
     view,
     viewHistory,
     drwCam,
-    configs,
-    activeConfig,
     zebraMode,
     camera: {
       pos: camera.position.clone(),
@@ -1330,8 +1331,6 @@ function useWorkspace(t) {
   zebraMode = !!t?.zebraMode;
   rollbackIdx = t?.rollbackIdx ?? null;
   expandedNodes = t?.expandedNodes || new Set(["root", "sheet1", "sensors"]);
-  configs = t?.configs || ["Default"];
-  activeConfig = t?.activeConfig || "Default";
   view = t?.view || "Isometric";
   viewHistory = t?.viewHistory || [];
   drwCam = t?.drwCam || { x: -20, y: -15, w: 460, h: 327 };
@@ -1635,7 +1634,7 @@ const ribbons = {
   Evaluate:
     partTabs.Evaluate.flat().join(","),
   ...specialtyTabs,
-  DimXpert: "Smart Dimension,Measure,Mass Properties,|,Make Drawing",
+  DimXpert: "Auto Dimension Scheme,|,Location Dimension,Size Dimension,Datum,Geometric Tolerance,|,Show Tolerance Status,Delete All Tolerances,|,Smart Dimension,Measure,Make Drawing",
   Assembly:
     "Insert Part,Mate,Linear Pattern,|,Move Component,Duplicate,Hide/Show,|,Extruded Cut,Reference Plane,Bill of Materials,|,Exploded View,Interference Detection,New Motion Study,Delete",
   Drawing: "New 2D Drawing:DrawingDoc,Make Drawing,|,Section View,Measure,Mass Properties,FileProperties",
@@ -2087,6 +2086,7 @@ function ui() {
   if (propOpen) renderFlyoutTree();
 
   tree();
+  showScheme();
 }
 
 function featureIconName(f) {
@@ -2186,7 +2186,7 @@ function tree() {
   const surfaces = doc.items.filter((f, i) => i < limit && isSurface(f));
   const rootOpen = expandedNodes.has("root");
   let html = makeRow(
-    `${doc.name} (${activeConfig})`,
+    `${doc.name} (${activeConfiguration(doc)})`,
     doc.docType === "Assembly" ? "AssemblyDoc" : "PartDoc",
     "Rename",
     { cls: "root", twisty: rootOpen ? "▾" : "▸", twistyId: "root" },
@@ -2458,49 +2458,71 @@ function renderFlyoutTree() {
   };
 }
 
+let schemeShown = null;
+function showScheme() {
+  const on = !isDrawingDoc() && !inSketchMode && !exploded && (tab === "DimXpert" || mgrTab === "DimXpertManager");
+  if (schemeShown === on) return;
+  schemeShown = on;
+  drawScheme(assemblyApp(), dimxpertGroup, on);
+  render();
+}
+const configId = (f) => featureId(doc, f);
+function configAction(run) {
+  if (propOpen || inSketchMode) return notice("Finish or cancel the current command first.");
+  let problem;
+  change(() => {
+    try { run(); } catch (error) { problem = error.message; }
+  });
+  if (problem) { act("Undo"); notice(problem); }
+}
 function renderAltManager() {
   if (mgrTab === "ConfigurationManager") {
     managerAlt.innerHTML = `
       <div class="mgr-section">
         <h4>${escape(doc.name)} Configurations</h4>
         <div class="mgr-section-body">
-          ${configs
-            .map(
-              (c) =>
-                `<button type="button" class="td-list-btn ${c === activeConfig ? "active" : ""}" data-cfg="${escape(c)}">${ico("ConfigurationManager")} ${escape(c)} ${c === activeConfig ? "(Active)" : ""}</button>`,
-            )
+          ${configList(doc)
+            .map(({ name, description }) => {
+              const on = name === activeConfiguration(doc);
+              return `<div class="cfg-row"><button type="button" class="td-list-btn ${on ? "active" : ""}" data-cfg="${escape(name)}" title="${escape(description || "Show this configuration")}">${ico("ConfigurationManager")} ${escape(name)} ${on ? "(Active)" : ""}</button>` +
+                `<button type="button" data-cfg-name="${escape(name)}" title="Rename">✎</button>${on ? "" : `<button type="button" data-cfg-del="${escape(name)}" title="Delete">✕</button>`}</div>`;
+            })
             .join("")}
           <button type="button" class="td-list-btn" id="add-cfg">+ Add Configuration...</button>
+          <p class="pm-info">Dimensions and suppression are kept for each configuration. Bodies added later start suppressed in the others.</p>
         </div>
       </div>`;
     managerAlt.querySelectorAll("[data-cfg]").forEach((b) => {
-      b.onclick = () => {
-        activeConfig = b.dataset.cfg;
-        ui();
-      };
+      b.onclick = () => b.dataset.cfg !== activeConfiguration(doc) && configAction(() => switchConfiguration(doc, b.dataset.cfg, configId));
     });
-    $("#add-cfg").onclick = () => {
-      const name = "Config" + (configs.length + 1);
-      configs.push(name);
-      activeConfig = name;
-      ui();
-    };
+    managerAlt.querySelectorAll("[data-cfg-del]").forEach((b) => {
+      b.onclick = () => configAction(() => deleteConfiguration(doc, b.dataset.cfgDel));
+    });
+    const ask = (title, value, done) => openPropertyManager(title, [{ title: "Configuration Properties", fields: {
+      name: { label: "Configuration name", value }, ...(title === "Add Configuration" ? { description: { label: "Description", value: "-" } } : {}),
+    } }], (v) => { mgrTab = "ConfigurationManager"; configAction(() => done(v)); ui(); }, { icon: "ConfigurationManager" });
+    managerAlt.querySelectorAll("[data-cfg-name]").forEach((b) => {
+      b.onclick = () => ask("Rename Configuration", b.dataset.cfgName, (v) => renameConfiguration(doc, b.dataset.cfgName, v.name.trim()));
+    });
+    $("#add-cfg").onclick = () => ask("Add Configuration", "Config" + (configList(doc).length + 1),
+      (v) => addConfiguration(doc, v.name.trim(), v.description.replace(/^-$/, "").trim(), configId));
   } else if (mgrTab === "DimXpertManager") {
-    const box = new T.Box3().setFromObject(model);
-    const sz = box.isEmpty() ? new T.Vector3() : box.getSize(new T.Vector3());
-    const u = activeUnit().len;
+    const rows = schemeRows(assemblyApp());
+    const text = { full: "Fully constrained", under: "Needs a size or location", over: "Over constrained" };
     managerAlt.innerHTML = `
       <div class="mgr-section">
-        <h4>DimXpert Geometric Tolerances</h4>
+        <h4>${escape(doc.name)} Scheme</h4>
         <div class="mgr-section-body">
-          <div>Overall X: <b>${fmtLen(sz.x)} ${u}</b> ±0.10</div>
-          <div>Overall Y: <b>${fmtLen(sz.y)} ${u}</b> ±0.10</div>
-          <div>Overall Z: <b>${fmtLen(sz.z)} ${u}</b> ±0.10</div>
-          <div>Features: <b>${doc.items.length}</b></div>
-          <button type="button" class="td-list-btn" data-act="Mass Properties">${ico("Mass Properties")} Evaluate Mass Properties</button>
-          <button type="button" class="td-list-btn" data-act="Make Drawing">${ico("Make Drawing")} Generate Drawing Sheet</button>
+          ${rows.map((f) => `<div class="dx-feature ${f.status}" title="${text[f.status]}"><b>${f.lost ? "⚠ " : ""}${escape(f.name)}</b>${f.dims
+            .map((d) => `<div>${escape(d.text)} <button type="button" data-dx="${d.id}" title="Delete">✕</button></div>`).join("")}</div>`).join("")
+            || '<p class="pm-info">No DimXpert dimensions yet. Auto Dimension Scheme adds them to every hole and flat face.</p>'}
+          <button type="button" class="td-list-btn" data-act="Auto Dimension Scheme">${ico("Auto Dimension Scheme")} Auto Dimension Scheme</button>
+          <button type="button" class="td-list-btn" data-act="Show Tolerance Status">${ico("Show Tolerance Status")} Show Tolerance Status</button>
         </div>
       </div>`;
+    managerAlt.querySelectorAll("[data-dx]").forEach((b) => {
+      b.onclick = () => removeDim(assemblyApp(), +b.dataset.dx);
+    });
   } else if (mgrTab === "DisplayManager") {
     managerAlt.innerHTML = `
       <div class="mgr-section">
@@ -9597,7 +9619,8 @@ function act(n) {
         );
       }
       clearEvalOverlay();
-      const hits = evaluateInterference(solidMeshes, doc.items);
+      const found = evaluateInterference(solidMeshes, doc.items, { contact: true });
+      const hits = found.filter((h) => h.geometry), touching = found.filter((h) => !h.geometry);
       const checkedPairs = (solidMeshes.length * (solidMeshes.length - 1)) / 2;
       if (hits.length) {
         const redMat = new T.MeshPhongMaterial({
@@ -9634,7 +9657,7 @@ function act(n) {
          <table class="mp-table">
            <tr><th>#</th><th>Interfering Bodies</th><th>Overlap Volume</th></tr>
            ${rows}
-         </table>`,
+         </table>${touching.length ? `<details><summary>Coincident faces (${touching.length}). These touch without overlapping.</summary>${touching.map((h) => `<div>${escape(h.nameA)} and ${escape(h.nameB)}</div>`).join("")}</details>` : ""}`,
         null,
         { okText: "Close", cancelText: "" },
       );
@@ -9718,6 +9741,21 @@ function act(n) {
       if (propOpen) return notice("Accept or cancel the current command first.");
       if (exploded) return notice("Collapse the exploded view first.");
       return tryAssembly(assembly.openMate);
+    case "Auto Dimension Scheme":
+    case "Location Dimension":
+    case "Size Dimension":
+    case "Datum":
+    case "Geometric Tolerance":
+    case "Show Tolerance Status":
+    case "Delete All Tolerances":
+      if (isDrawingDoc()) break;
+      if (propOpen) return notice("Accept or cancel the current command first.");
+      if (exploded) return notice("Collapse the exploded view first.");
+      return tryAssembly(dimxpertCommand, n);
+    case "Sensor":
+      return act("Measure");
+    case "Clearance Verification":
+      return showClearance();
     case "Bill of Materials":
       return showBom();
     case "New Motion Study":
@@ -10594,6 +10632,29 @@ function tryAssembly(command, ...args) {
   } catch (error) {
     notice(error.message);
   }
+}
+// Smallest gaps between components, or between the bodies of a part.
+function showClearance() {
+  const groups = assembly.components(doc).map((c) => ({
+    name: c.name, meshes: model.children.filter((o) => o.isMesh && !o.geometry.userData.surface && c.items.includes(doc.items[o.userData.id])),
+  })).filter((c) => c.meshes.length);
+  if (groups.length < 2) return notice("Show at least two solid bodies.");
+  const rows = [];
+  for (let i = 0; i < groups.length; i++)
+    for (let j = i + 1; j < groups.length && rows.length < 200; j++)
+      rows.push([groups[i].name, groups[j].name, Math.min(...groups[i].meshes.flatMap((a) => groups[j].meshes.map((b) => clearance(a.geometry, b.geometry))))]);
+  rows.sort((a, b) => a[2] - b[2]);
+  const u = activeUnit();
+  openModal("Clearance Verification",
+    `<label>Minimum acceptable clearance (${u.len}) <input id="clear-min" type="number" min="0" step="any" value="${+(1 * u.factor).toPrecision(4)}"/></label><table class="mp-table" id="clear-table"></table>`,
+    null, { okText: "Close", cancelText: "", wide: true });
+  const show = () => {
+    const limit = +$("#clear-min").value / u.factor;
+    $("#clear-table").innerHTML = "<tr><th>Component</th><th>Component</th><th>Clearance</th><th>Result</th></tr>" + rows.map(([a, b, d]) =>
+      `<tr><td>${escape(a)}</td><td>${escape(b)}</td><td>${fmtLen(d)} ${u.len}</td><td>${d < 1e-3 ? "Touching or overlapping" : d < limit ? "⚠ Below minimum" : "✓ OK"}</td></tr>`).join("");
+  };
+  $("#clear-min").oninput = show;
+  show();
 }
 function showBom() {
   const rows = assembly.billOfMaterials(doc);

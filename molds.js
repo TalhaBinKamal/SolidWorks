@@ -129,6 +129,8 @@ export function inspection(g, f) {
     lines.renderOrder = 5;
     return { overlay: lines, summary: loops.length + " closed contour(s)" };
   }
+  if (f.command === "Thickness Analysis") return thickness(g, f);
+  if (f.command === "Symmetry Check") return symmetry(g, f);
   const pts = triangles(g),
     colors = [],
     totals = [0, 0, 0];
@@ -179,4 +181,78 @@ export function inspection(g, f) {
       )
       .join(" · "),
   };
+}
+
+function painted(pts, colors, summary) {
+  const geom = meshOf(pts);
+  geom.setAttribute("color", new T.Float32BufferAttribute(colors, 3));
+  return {
+    summary,
+    overlay: new T.Mesh(geom, new T.MeshBasicMaterial({
+      vertexColors: true, side: T.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+    })),
+  };
+}
+// Wall thickness under each triangle, measured straight into the part.
+// Large faces are split first so that the map shows where a wall gets thin.
+function thickness(g, f) {
+  const bvh = new MeshBVH(g.clone());
+  const size = new T.Box3().setFromBufferAttribute(g.attributes.position).getSize(new V()).length();
+  let pts = triangles(g);
+  for (let pass = 0; pass < 6 && pts.length < 60000; pass++) {
+    const next = [];
+    for (let i = 0; i < pts.length; i += 3) {
+      const t = pts.slice(i, i + 3);
+      const side = [0, 1, 2].map((k) => t[k].distanceTo(t[(k + 1) % 3]));
+      const k = side.indexOf(Math.max(...side));
+      if (side[k] < size / 12) next.push(...t);
+      else {
+        const a = t[k], b = t[(k + 1) % 3], c = t[(k + 2) % 3], m = a.clone().lerp(b, 0.5);
+        next.push(a, m, c, m.clone(), b, c);
+      }
+    }
+    if (next.length === pts.length) break;
+    pts = next;
+  }
+  const colors = [], n = new V(), ray = new T.Ray();
+  const red = new T.Color(0xea5348), green = new T.Color(0x29ac55);
+  let thin = 0, area = 0, least = Infinity;
+  for (let i = 0; i < pts.length; i += 3) {
+    const tri = new T.Triangle(pts[i], pts[i + 1], pts[i + 2]);
+    const a = tri.getArea();
+    tri.getNormal(n);
+    ray.set(tri.getMidpoint(new V()).addScaledVector(n, -1e-3), n.clone().negate());
+    const d = bvh.raycastFirst(ray, T.DoubleSide)?.distance ?? Infinity;
+    if (a > 1e-9) least = Math.min(least, d);
+    area += a;
+    if (d + 1e-3 < f.limit) thin += a;
+    for (let j = 0; j < 3; j++) colors.push(...(d + 1e-3 < f.limit ? red : green).toArray());
+  }
+  return painted(pts, colors, ((thin * 100) / area).toFixed(1) + "% of the area is thinner than the target · Minimum " + (least + 1e-3).toFixed(2) + " mm");
+}
+function symmetry(g, f) {
+  const pts = triangles(g), k = f.axis;
+  const mid = f.about === 1 ? 0 : new T.Box3().setFromBufferAttribute(g.attributes.position).getCenter(new V()).getComponent(k);
+  const bvh = new MeshBVH(g.clone());
+  const colors = [], green = new T.Color(0x29ac55), red = new T.Color(0xea5348), hit = {};
+  let bad = 0, area = 0;
+  for (let i = 0; i < pts.length; i += 3) {
+    const tri = new T.Triangle(pts[i], pts[i + 1], pts[i + 2]);
+    const test = [...pts.slice(i, i + 3), tri.getMidpoint(new V())].every((p) => {
+      const q = p.clone().setComponent(k, 2 * mid - p.getComponent(k));
+      return bvh.closestPointToPoint(q, hit).distance < 0.02;
+    });
+    const a = tri.getArea();
+    area += a;
+    if (!test) bad += a;
+    for (let j = 0; j < 3; j++) colors.push(...(test ? green : red).toArray());
+  }
+  return painted(pts, colors, bad ? "Not symmetric · " + ((bad * 100) / area).toFixed(1) + "% of the area differs" : "Symmetric about this plane");
+}
+// Smallest distance between two meshes, exact for triangles that do not cross.
+export function clearance(a, b) {
+  const bvh = new MeshBVH(a.index ? a.toNonIndexed() : a.clone());
+  const other = b.index ? b.toNonIndexed() : b.clone();
+  other.boundsTree = new MeshBVH(other);
+  return bvh.closestPointToGeometry(other, new T.Matrix4())?.distance ?? Infinity;
 }

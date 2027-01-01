@@ -41,6 +41,8 @@ export function references(doc) {
   }
   for (const p of doc.planes || []) walk(p, null, Infinity);
   for (const d of doc.datums || []) walk(d, null, Infinity);
+  for (const owner of doc.dimxpert?.features || [])
+    if (owner.ref.rid) out.push({ owner, key: "ref", ref: owner.ref, home: null, before: Infinity });
   for (const owner of doc.mates || [])
     for (const [key, ref] of owner.refs.entries())
       if (ref.rid) out.push({ owner, key, ref, home: null, before: Infinity });
