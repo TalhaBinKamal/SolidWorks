@@ -6,8 +6,9 @@ import { profileFrame } from "./extrusion";
 import { isSurface } from "./workshop";
 import {
   mateTypes, mateWants, mateProblem, mateDefaults, mateSystem, solveMates, activeMates,
-  entityOf, rigidKey, freedom, dragMates, turnMates, commitMotion,
+  entityOf, rigidKey, freedom, slotModes, pathModes, dragMates, turnMates, commitMotion,
 } from "./mates";
+import { slotOf, camOf, pathOfEdge, pathOfSketch } from "./mateShapes";
 
 // Assembly commands: mates, fixed components, dragging, exploded views and
 // the bill of materials. `app` gives access to the open document and viewport.
@@ -94,20 +95,41 @@ const text = {
   Screw: "Pick the two axes. Each turn moves the component by the pitch.",
   "Linear Coupler": "Pick a direction on each component. They travel at a ratio.",
   Hinge: "Pick two axes, then the two faces that meet.",
+  Path: "Pick a vertex of the component, then the sketch or edge it follows.",
+  Cam: "Pick the smooth wall of the cam, then a face, cylinder or vertex of the follower.",
+  Slot: "Pick the wall of a straight slot, then the pin.",
+  "Universal Joint": "Pick the two shafts. One turns the other at any angle.",
 };
 const words = {
   any: "a face, edge or vertex",
   plane: "a flat face",
   axis: "a cylinder, circular edge or straight edge",
   direction: "a flat face or straight edge",
+  point: "a vertex or the center of a circular edge",
+  path: "a sketch or an edge",
+  cam: "the smooth wall of a cam",
+  slot: "the wall of a straight slot",
 };
 
 // What the pick stands for, in the frame of the unmoved component.
 function entityFromPick({ hit, support, edge, vertex, patch, item }, want) {
+  const sketched = item && isSketch(item);
+  if (want === "path" && sketched) return { ...pathOfSketch(item), item };
+  if (sketched) return null;
   const back = hit?.object?.matrixWorld.clone().invert() ?? new M();
   const at = (m, kind, r) => ({ matrix: m.toArray(), kind, ...(r ? { r } : {}), item });
   const flat = () => support && { ...at(back.multiply(new M().fromArray(support.matrix)), "plane"), planeName: support.planeName };
   const cylinder = patch?.curved && cylinderAxis(patch);
+  const g = hit?.object?.geometry;
+  if (want === "slot" || want === "cam") {
+    const found = g && (want === "slot" ? slotOf : camOf)(g, hit.faceIndex);
+    return found && { ...found, item };
+  }
+  if (want === "path") return edge && { ...pathOfEdge(g, edge), item };
+  if (want === "point") {
+    const p = vertex || edge?.ring?.center;
+    return p && at(new M().makeTranslation(p.x, p.y, p.z), "point");
+  }
   if (want === "plane") return flat();
   if (vertex && want === "any") return at(new M().makeTranslation(vertex.x, vertex.y, vertex.z), "point");
   if (edge?.ring && want !== "direction") return at(axisFrame(edge.ring.normal, edge.ring.center), "axis", edge.ring.radius);
@@ -164,7 +186,7 @@ export function openMate(app, id) {
       m.material.dispose();
     }
   };
-  const names = mateTypes.map((t, i) => (i === 8 ? "Advanced: " : i === 11 ? "Mechanical: " : "") + t);
+  const names = mateTypes.map((t, i) => (i === 8 ? "Advanced: " : i === 12 ? "Mechanical: " : "") + t);
   const number = (label, value, min = 0) => ({ label, value, min, max: 1e6 });
   const field = (k) => app.form.elements.namedItem(k);
   const refsNow = () =>
@@ -202,6 +224,28 @@ export function openMate(app, id) {
     if (m.limit) need(m.max > m.min, "The maximum must be larger than the minimum.");
     if (type === "Concentric" && v.lock) m.lock = true;
     if (type === "Gear" || type === "Linear Coupler") Object.assign(m, { ratioA: v.ratioA, ratioB: v.ratioB, reverse: v.reverse });
+    if (type === "Slot" || type === "Path") {
+      const mode = type === "Slot" ? v.slotMode : v.pathMode, percent = mode === (type === "Slot" ? 3 : 2);
+      Object.assign(m, { mode, value: percent ? v.percent : v.along / unit.factor });
+    }
+    if (type === "Path") {
+      for (const k of ["follow", "up", "upTo"]) delete m[k];
+      const f = doc.items.find((i) => i.cadId === refs[0].body);
+      const axes = [0, 1, 2].map((k) => new V().setFromMatrixColumn(profileFrame({ ...f, support: null, plane: "Front", planeOffset: 0 }), k));
+      const back = new M().fromArray(refs[0].matrix).invert(), own = (d) => d.clone().transformDirection(back).toArray();
+      if (v.follow) {
+        m.follow = own(axes[v.follow - 1]);
+        if (v.up) {
+          // The component axis that lies level stays level.
+          const upTo = new V().setComponent(v.up - 1, 1);
+          const level = axes.filter((_, k) => k !== v.follow - 1).sort((a, b) => Math.abs(a.dot(upTo)) - Math.abs(b.dot(upTo)))[0];
+          Object.assign(m, { up: own(level), upTo: upTo.toArray(), upAxis: v.up });
+        }
+      }
+      m.followAxis = v.follow;
+      m.align = align === -1 ? -1 : 1;
+    }
+    if (type === "Universal Joint" && !v.joint) delete m.joint;
     if (type === "Rack Pinion" || type === "Screw") Object.assign(m, { travel: v.travel / unit.factor, reverse: v.reverse });
     return m;
   }
@@ -227,6 +271,13 @@ export function openMate(app, id) {
           ratioB: number("Ratio 2", old?.ratioB ?? 1, 0.0001),
           travel: number("Travel per turn (" + unit.len + ")", show(old?.travel ?? 1), 0.0001),
           reverse: { label: "Reverse", type: "checkbox", value: !!old?.reverse },
+          slotMode: { label: "Constraint", options: slotModes, value: old?.type === "Slot" ? old.mode || 0 : 0 },
+          pathMode: { label: "Path constraint", options: pathModes, value: old?.type === "Path" ? old.mode || 0 : 0 },
+          along: number("Distance along (" + unit.len + ")", show(old?.mode ? old.value ?? 0 : 0)),
+          percent: { ...number("Percent along (%)", old?.mode === (old?.type === "Slot" ? 3 : 2) ? old.value : 50), max: 100 },
+          follow: { label: "Pitch/Yaw control", options: ["Free", "Follow path, X", "Follow path, Y", "Follow path, Z"], value: old?.followAxis || 0 },
+          up: { label: "Roll control", options: ["Free", "Up vector X", "Up vector Y", "Up vector Z"], value: old?.upAxis || 0 },
+          joint: { label: "Define joint point", type: "checkbox", value: !!old?.joint },
         },
       },
       { title: "Mate Selections", fields: {} },
@@ -270,7 +321,7 @@ export function openMate(app, id) {
         align = [undefined, 1, -1][v.align];
         const t = mateTypes[v.type];
         const on = {
-          align: ["Coincident", "Parallel", "Concentric", "Distance", "Angle", "Hinge", "Tangent", "Perpendicular", "Screw"].includes(t),
+          align: ["Coincident", "Parallel", "Concentric", "Distance", "Angle", "Hinge", "Tangent", "Perpendicular", "Screw", "Slot"].includes(t) || (t === "Path" && v.follow > 0),
           lock: t === "Concentric",
           distance: t === "Distance" && !v.limit,
           flip: t === "Distance",
@@ -282,6 +333,11 @@ export function openMate(app, id) {
           ratioB: t === "Gear" || t === "Linear Coupler",
           travel: t === "Rack Pinion" || t === "Screw",
           reverse: ["Gear", "Linear Coupler", "Rack Pinion", "Screw"].includes(t),
+          slotMode: t === "Slot", pathMode: t === "Path",
+          along: (t === "Slot" && v.slotMode === 2) || (t === "Path" && v.pathMode === 1),
+          percent: (t === "Slot" && v.slotMode === 3) || (t === "Path" && v.pathMode === 2),
+          follow: t === "Path", up: t === "Path" && v.follow > 0,
+          joint: t === "Universal Joint",
         };
         for (const [k, visible] of Object.entries(on)) {
           field(k).closest(".pm-row").hidden = !visible;
@@ -299,7 +355,7 @@ export function openMate(app, id) {
             const row = document.createElement("button");
             row.type = "button";
             const f = r.item || doc.items.find((x) => x.cadId === r.body);
-            row.textContent = { plane: "Face", axis: r.r ? "Cylinder" : "Edge", point: "Vertex" }[r.kind] +
+            row.textContent = { plane: "Face", axis: r.r ? "Cylinder" : "Edge", point: "Vertex", path: "Path", cam: "Cam", slot: "Slot" }[r.kind] +
               " · " + (f ? componentName(f) : r.planeName || "Assembly plane");
             row.title = "Remove this selection";
             row.onclick = () => {

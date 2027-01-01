@@ -66,7 +66,8 @@ export function spaceCurves(space) {
   const out = [];
   for (const c of space.curves) {
     if (c.construction) continue;
-    if (c.kind === "line") {
+    if (c.kind === "derived") out.push(c);
+    else if (c.kind === "line") {
       const ends = c.n.map((i, k) => {
         const p = vec(space, i), f = corner(space, i);
         return f ? p.addScaledVector(vec(space, c.n[1 - k]).sub(p).normalize(), f.back) : p;
