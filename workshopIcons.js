@@ -31,6 +31,11 @@ const icons = {
   "Miter Flange":
     plate +
     '<path d="M14 11V3l14 5v8Z" fill="url(#sw-gold)"/><path d="M2 17V9l12-6v8Z" fill="#ffe798"/><path d="M14 11V3" stroke="#cf301a" stroke-width="1.6"/>' + arrow,
+  "Cross-Break": flat + '<path d="M5 17 25 12M11 9 19 21" stroke="#cf301a" stroke-width="1.5"/>',
+  "Closed Corner": plate + '<path d="M14 11V3l14 5v8Z" fill="url(#sw-gold)"/><path d="M14 11V3L2 9v8Z" fill="#ffe798"/><path d="M14 2v10" stroke="#2066bc" stroke-width="2"/>',
+  Rip: block + '<path d="M15 12v15" stroke="#fff" stroke-width="3"/><path d="M13.5 12v15m3-15v15" stroke="#cf301a" stroke-width="1"/>',
+  Vent: flat + '<ellipse cx="15" cy="15" rx="8" ry="5" fill="#33485f"/><path d="M7 15h16M15 10v10" stroke="#f3c545" stroke-width="1.6"/>',
+  "Forming Tool": flat + '<path d="M9 15q6 8 12 0-6-4-12 0Z" fill="#8b6215"/><path d="M12 2h6v6h3l-6 6-6-6h3Z" fill="#7d8b9a" stroke="#3b4754"/>',
   Jog:
     '<path d="M2 21 10 17V9l12-6 6 3-11 6v8L8 25Z" fill="url(#sw-gold-top)"/><path d="M10 17V9l7 3v8Z" fill="url(#sw-gold)"/><path d="M23 12v11m-3-8 3-3 3 3m-6 5 3 3 3-3" stroke="#2066bc" stroke-width="1.6" fill="none"/>',
   "Sketched Bend":

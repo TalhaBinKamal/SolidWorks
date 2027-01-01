@@ -258,6 +258,7 @@ try {
       assert.deepEqual(shown.filter((r) => r.t === t).map((r) => r.name), names, t + " " + parent);
   }
   const prompts = new Set([
+    "Closed Corner",
     "Helix and Spiral",
     "Projected Curve",
     "Indent",

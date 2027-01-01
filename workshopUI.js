@@ -1,6 +1,7 @@
 import * as T from "three";
 import { featurePanel, featureSummary, isSurface } from "./workshop";
-import { sheetLayout, sheetFrame, flatDXF, nearestEdge } from "./sheetMetal";
+import { sheetLayout, sheetFrame, flatDXF, nearestEdge, crossBreakLines } from "./sheetMetal";
+import { flatPattern, formOutlines, sheetSpace } from "./sheetUnroll";
 import { profileFrame } from "./extrusion";
 import { cutList, roundSection } from "./members";
 import { inspection } from "./molds";
@@ -33,6 +34,21 @@ export function decorations(obj, f) {
       );
       lines.computeLineDistances();
       obj.add(lines);
+    }
+  }
+  if (f.type === "SheetMetal") {
+    const points = crossBreakLines(f);
+    if (f.flat && !f.sections && f.ops?.some((op) => op.item.type === "FormingFeature"))
+      for (const loop of formOutlines(f))
+        loop.forEach((p, i) => {
+          for (const q of [p, loop[(i + 1) % loop.length]]) points.push(q.clone().setZ(f.thickness / 2 + 0.005));
+        });
+    if (points.length) {
+      const space = sheetSpace(f);
+      obj.add(new T.LineSegments(
+        new T.BufferGeometry().setFromPoints(points.map((p) => p.applyMatrix4(space))),
+        new T.LineBasicMaterial({ color: 0x8a5a14 }),
+      ));
     }
   }
   const threads = threadLines(f, profileFrame);
@@ -107,16 +123,15 @@ export function openWorkshop(cmd, ctx) {
   if (["Flatten", "Export Flat DXF"].includes(cmd)) {
     if (item?.type !== "SheetMetal")
       throw Error("Select the sheet metal body first.");
-    if (item.ops?.length || item.shell || item.flip != null)
-      throw Error(
-        "Flattening requires a sheet without later solid operations.",
-      );
+    if (item.shell || item.flip != null)
+      throw Error("Flattening requires a sheet without a later shell or mirror.");
     if (cmd === "Export Flat DXF")
       return ctx.download(
-        new Blob([flatDXF(item)], { type: "application/dxf" }),
+        new Blob([flatDXF(item, flatPattern(item, geometry))], { type: "application/dxf" }),
         "dxf",
       );
     const flat = !item.flat;
+    if (flat) geometry({ ...item, flat });
     ctx.change(() => {
       item.flat = flat;
       [...item.bends, ...(item.folds || [])].forEach((b) => {

@@ -30,6 +30,8 @@ import { edits, editPanel, replaceEdges, toggleConstruction } from "./sketchEdit
 import { weldCommand, drawWelds, weldName } from "./welds";
 import { sketch3dCommand } from "./sketch3d";
 import { foldName } from "./sheetCommands";
+import { sheetFeatureCommands, sheetFeaturePanel, featureBody, cornerName } from "./sheetFeaturePanels";
+import { markSheets } from "./sheetUnroll";
 import { specialtyTabs, specialtyCommands, isSurface } from "./workshop";
 import { straightEdges } from "./sheetMetal";
 import { openWorkshop, decorations } from "./workshopUI";
@@ -1675,9 +1677,11 @@ function autosave() {
 function change(fn, zoom = false) {
   const priorDoc = doc;
   numberOperations(doc);
+  markSheets(doc);
   const prev = snapshotDoc(doc);
   try {
     fn();
+    markSheets(doc);
     if (doc === priorDoc) propagate(doc, prev, doc.mates?.length ? (d) => settleMates(d, { pinned: placedByHand(prev, d) }) : undefined);
     const known = errorCount();
     rebuild();
@@ -2463,6 +2467,11 @@ function tree() {
               "fold:" + i + ":" + k,
               { indent: 2 },
             );
+          });
+          for (const k of Object.keys(f.corners || {}))
+            html += makeRow("Closed Corner (" + cornerName(f, +k) + ")", "Closed Corner", "corner:" + i + ":" + k, { indent: 2 });
+          f.breaks?.forEach((_, k) => {
+            html += makeRow("Cross Break" + (k + 1), "Cross-Break", "break:" + i + ":" + k, { indent: 2 });
           });
           html += makeRow(
             "Flat-Pattern" + (f.flat ? "" : " (Suppressed)"),
@@ -8946,6 +8955,7 @@ function workshopContext(command, f, index, edit) {
             } else if (edit || result.replace) {
               doc.items[index] = result.items[0];
               sel = index;
+              for (const used of result.absorb || []) used.hidden = true;
               if (result.items[0].ops?.length) expandedNodes.add("feat-" + index);
               if (f.type === "SheetMetal") expandedNodes.add("feat-" + sel);
             } else {
@@ -8983,19 +8993,29 @@ function workshopContext(command, f, index, edit) {
 }
 // Patterns and shells, both new and already in the tree of a body.
 function openFeaturePanel(command, opIndex = -1) {
+  const limit = rollbackIdx ?? doc.items.length;
+  const editing = opIndex >= 0, selected = item(), thin = sheetFeatureCommands.includes(command);
+  if (thin && !editing)
+    try {
+      sel = doc.items.indexOf(featureBody(command, selected, doc.items.slice(0, limit)));
+    } catch (error) {
+      return notice(error.message);
+    }
   const index = sel, f = item();
   numberOperations(doc);
-  const limit = rollbackIdx ?? doc.items.length;
-  const editing = opIndex >= 0;
   const before = editing
     ? evaluate({ ...f, ops: f.ops.slice(0, opIndex),
         edgeBlends: (f.edgeBlends || []).filter((e) => e.after <= opIndex) }).geometry
     : null;
   const prefix = { "Linear Pattern": "LPattern", "Circular Pattern": "CirPattern", "Curve Driven Pattern": "CrvPattern",
-    "Sketch Driven Pattern": "Sketch-Pattern", "Fill Pattern": "Fill Pattern", Mirror: "Mirror", Shell: "Shell" }[command];
+    "Sketch Driven Pattern": "Sketch-Pattern", "Fill Pattern": "Fill Pattern", Mirror: "Mirror", Shell: "Shell",
+    Rip: "Rip", Vent: "Vent", "Forming Tool": "Forming Tool" }[command];
   const name = nextFeatureName(prefix);
   try {
-    const panel = command === "Shell"
+    const panel = thin
+      ? sheetFeaturePanel(command, f, { opIndex, name, items: doc.items.slice(0, limit), selected, face: selectedFace,
+          thickness: f.type === "SheetMetal" ? f.thickness : f.shell || f.ops?.find((op) => op.item.type === "ShellFeature")?.item.thickness || 0 })
+      : command === "Shell"
       ? shellCommand(f, selectedFace, { opIndex, name, unit: activeUnit() })
       : patternCommand(command, f, { size: size(f), box: bounds(f), datums: doc.datums, opIndex, name,
           sketches: doc.items.slice(0, limit).filter((s) => line(s) && !s.hidden) });
@@ -9230,11 +9250,21 @@ function act(n) {
     weldEdit = +n.split(":")[1];
     n = "Weld Bead";
   }
-  if (/^(flange|flat|fold):/.test(n) && !propOpen && !inSketchMode) {
+  if (/^(flange|flat|fold|corner|break):/.test(n) && !propOpen && !inSketchMode) {
     const [kind, i, k] = n.split(":");
     sel = +i;
     clearFace();
     if (kind === "flat") return act("Flatten");
+    if (kind === "corner") return act("Closed Corner");
+    if (kind === "break") {
+      act("Cross-Break");
+      const which = propForm.elements.which;
+      if (which) {
+        which.value = +k + 1;
+        which.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      return;
+    }
     if (kind === "fold") {
       const { folds } = item(), jog = folds[+k].kind;
       act(jog === "jog" ? "Jog" : "Sketched Bend");
@@ -9676,6 +9706,11 @@ function act(n) {
     return;
   }
   const modifier = n === "Shell";
+  if (sheetFeatureCommands.includes(n)) {
+    if (propOpen) return notice("Accept or cancel the current command first.");
+    if (exploded) return notice("Collapse the exploded view first.");
+    return openFeaturePanel(n);
+  }
   const primitiveEdit=n==="Edit Feature"&&["Block","Cylinder","Sphere"].includes(f?.type);
   if ((pattern || modifier) && (!f || line(f)))
     return notice("Select a solid body first.");

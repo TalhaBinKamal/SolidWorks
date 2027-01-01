@@ -1,4 +1,5 @@
 import * as T from "three";
+import { sheetDrives, rederive } from "./sheetLinks";
 
 // Assign document-local identifiers only to new dependencies. Names, item
 // indices and visibility can all change independently of feature history.
@@ -144,7 +145,8 @@ export function updateFeatures(doc, before, synced = new Set()) {
         if (!id) return;
         const source =
           parents.get(id) ||
-          (key === "until" && doc.items.find((f) => f.cadId === id));
+          // A bend line is drawn after the sheet that it bends.
+          (["until", "sketch"].includes(key) && doc.items.find((f) => f.cadId === id));
         if (!source) {
           delete object[key].cadId;
           return;
@@ -162,6 +164,11 @@ export function updateFeatures(doc, before, synced = new Set()) {
           if (f[key]?.cadId !== body.cadId) sync(f, key);
         for (const list of [f.sections, f.guides, f.others])
           list?.forEach((_, i) => sync(list, i));
+      }
+      if (body.type === "SheetMetal") {
+        const held = sheetDrives(body).map((d) => [d, d.sketch]);
+        for (const [d] of held) sync(d, "sketch");
+        if (held.some(([d, was]) => d.sketch !== was)) rederive(body);
       }
     }
     if (body.cadId) parents.set(body.cadId, body);

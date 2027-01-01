@@ -4,6 +4,7 @@ import { profileFrame } from "./extrusion";
 import { applyTools, boundsOf, shellSolid } from "./solidOps";
 import { pathPoints } from "./solidFeatures";
 import { extractSketchShapes } from "./sketcher";
+import { applySheetFeature } from "./sheetFeatures";
 
 // Features that act on the body as it stands at their place in its history.
 // They are stored in `ops` beside bosses and cuts, in `op.item`.
@@ -13,7 +14,7 @@ const need = (ok, message) => {
   if (!ok) throw Error(message);
 };
 export const isBodyFeature = (f) =>
-  f?.type === "PatternFeature" || f?.type === "ShellFeature";
+  ["PatternFeature", "ShellFeature", "RipFeature", "VentFeature", "FormingFeature"].includes(f?.type);
 
 const pose = (f) =>
   new M()
@@ -200,6 +201,7 @@ export function transformed(g, m) {
 export function applyBodyFeature(g, f, earlier, seedTool) {
   const frame = pose(f),
     back = frame.clone().invert();
+  if (f.type !== "ShellFeature" && f.type !== "PatternFeature") return applySheetFeature(g, f);
   if (f.type === "ShellFeature") {
     // Picked normals turn with the body.
     const turn = (ref) => ({

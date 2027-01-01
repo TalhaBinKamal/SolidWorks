@@ -14,6 +14,8 @@ import {
   blank,
 } from "./sheetMetal";
 import { miterPanel, foldPanel, loftedBendPanel, foldName } from "./sheetCommands";
+import { cornerPanel, crossBreakPanel } from "./sheetFeaturePanels";
+import { convertBlock, rectBlank, rederive } from "./sheetLinks";
 import {
   boxFrame,
   endpoints,
@@ -30,7 +32,7 @@ import {
 const V = T.Vector3;
 export const specialtyTabs = {
   "Sheet Metal":
-    "Base Flange/Tab,Convert to Sheet Metal,Lofted Bend,|,Edge Flange,Miter Flange,Hem,Jog,Sketched Bend,|,Extruded Cut,Hole Wizard,|,Unfold,Fold,Flatten,|,Export Flat DXF,|,Edit Feature",
+    "Base Flange/Tab,Convert to Sheet Metal,Lofted Bend,|,Edge Flange,Miter Flange,Hem,Jog,Sketched Bend,Cross-Break,|,Closed Corner,Forming Tool,|,Extruded Cut,Hole Wizard,Vent,|,Unfold,Fold,Flatten,|,Rip,Export Flat DXF,|,Edit Feature",
   Surfaces:
     "Extruded Surface,Revolved Surface,Swept Surface,Lofted Surface,Boundary Surface,Filled Surface,|,Planar Surface,Offset Surface,Ruled Surface,|,Delete Face,Extend Surface,Trim Surface,Knit Surface,|,Thicken,Thickened Cut,Cut With Surface,|,Reference Plane,Edit Feature",
   "Mold Tools":
@@ -45,7 +47,7 @@ export const specialtyCommands = new Set(
   [...formCommands, ...inspections, ...Object.values(specialtyTabs)]
     .join(",")
     .split(",")
-    .filter((n) => !["|", "Edit Feature", "Weld Bead", "Reference Plane", "Extruded Cut", "Extruded Boss/Base", "Hole Wizard", "Chamfer", "Fillet"].includes(n)),
+    .filter((n) => !["|", "Rip", "Vent", "Forming Tool", "Edit Feature", "Weld Bead", "Reference Plane", "Extruded Cut", "Extruded Boss/Base", "Hole Wizard", "Chamfer", "Fillet"].includes(n)),
 );
 export const isSurface = (f) =>
   f?.type === "Surface" || f?.command === "Parting Surfaces";
@@ -86,17 +88,18 @@ function sheetPanel(cmd, ctx) {
   if (cmd === "Miter Flange") return miterPanel(ctx);
   if (cmd === "Jog" || cmd === "Sketched Bend") return foldPanel(cmd, ctx);
   if (cmd === "Lofted Bend") return loftedBendPanel(ctx);
+  if (cmd === "Closed Corner") return cornerPanel(ctx);
+  if (cmd === "Cross-Break") return crossBreakPanel(ctx);
   const existing = item?.type === "SheetMetal";
   if (
     existing &&
-    (item.ops?.length || item.shell || item.flip != null) &&
+    (item.shell || item.flip != null) &&
     cmd !== "Base Flange/Tab"
   )
-    throw Error(
-      "Form bends before applying additional cuts, mirrors or other solid operations.",
-    );
+    throw Error("Form bends before applying a shell or mirror.");
   if (cmd === "Unfold" || cmd === "Fold") {
     requirePart(existing, "Select the sheet metal body first.");
+    requirePart(!item.ops?.length && !item.edgeBlends?.length, "This sheet has later cuts. Use Flatten to unfold every bend with them.");
     const unfold = cmd === "Unfold";
     const choices = item.bends
       .map((b, i) => (b && !!(item.flat || b.unfolded) !== unfold ? i : -1))
@@ -284,6 +287,7 @@ function sheetPanel(cmd, ctx) {
     depth = base.depth ?? 70,
     profile = base.profile,
     frame = base.frame,
+    driven = base.drive,
     thickness = base.thickness ?? 1.5;
   if (convert) {
     requirePart(
@@ -316,42 +320,23 @@ function sheetPanel(cmd, ctx) {
         group("Bend Edges", Object.fromEntries([0, 1, 2, 3].map((i) => ["edge" + i, flag("Edge " + (i + 1), true)]))),
       ],
       plan: (v) => {
-        const k = v.fixedFace >> 1, sign = v.fixedFace % 2 ? -1 : 1;
-        const z = new V().setComponent(k, -sign), x = new V().setComponent((k + 1) % 3, 1);
-        const y = z.clone().cross(x);
-        const origin = new V().setComponent(k, (sign * dims[k]) / 2);
-        const along = (d) => dims[[0, 1, 2].find((i) => Math.abs(d.getComponent(i)) > 0.5)];
+        const how = { fixedFace: v.fixedFace, edges: [0, 1, 2, 3].map((i) => !!v["edge" + i]) };
+        const drive = { kind: "convert", sketch: structuredClone(item), ...how };
         return {
           items: [{
-            type: "SheetMetal", command: "Base Flange/Tab",
-            width: along(x), depth: along(y),
-            frame: profileFrame(item).multiply(new T.Matrix4().makeBasis(x, y, z).setPosition(origin)).toArray(),
-            side: 1, flat: false, thickness: v.thickness, radius: v.radius, kFactor: v.kFactor,
-            bends: [0, 1, 2, 3].map((i) => v["edge" + i]
-              ? { length: dims[k], angle: 90, reverse: false, measure: "outer", position: "inside" } : null),
+            type: "SheetMetal", command: "Base Flange/Tab", ...convertBlock(item, how),
+            side: 1, flat: false, thickness: v.thickness, radius: v.radius, kFactor: v.kFactor, drive,
           }],
           hide: [item],
+          links: [{ target: drive, key: "sketch", sketch: item }],
         };
       },
     };
   } else if (sk) {
-    const [r] = sk.entities.filter((e) => e.kind !== "centerline");
-    if (
-      sk.entities.filter((e) => e.kind !== "centerline").length === 1 &&
-      r.kind === "rect" &&
-      !r.fillets?.some(Boolean)
-    ) {
-      width = Math.abs(r.x2 - r.x1);
-      depth = Math.abs(r.y2 - r.y1);
-      frame = profileFrame(sk)
-        .multiply(
-          new T.Matrix4().makeTranslation(
-            (r.x1 + r.x2) / 2,
-            (r.y1 + r.y2) / 2,
-            0,
-          ),
-        )
-        .toArray();
+    const made = rectBlank(sk);
+    if (made) {
+      ({ width, depth, frame } = made);
+      driven = { kind: "rect", sketch: structuredClone(sk) };
     } else profile = sk;
   }
   // An open chain of lines makes a bent profile with a depth, as on the desktop.
@@ -371,10 +356,12 @@ function sheetPanel(cmd, ctx) {
       visible: allowanceFields,
       plan: (v) => {
         const made = openProfile(sk, v.flip ? -v.depth : v.depth, v.side);
+        const drive = { kind: "open", sketch: structuredClone(sk), flip: !!v.flip, side: !!v.side };
         return {
           items: [{ type: "SheetMetal", command: "Base Flange/Tab", ...made, depth: v.depth, side: 1, flat: false,
-            thickness: v.thickness, radius: v.radius, ...allowanceValues(v) }],
+            thickness: v.thickness, radius: v.radius, ...allowanceValues(v), drive }],
           hide: [sk],
+          links: [{ target: drive, key: "sketch", sketch: sk }],
         };
       },
     };
@@ -396,10 +383,11 @@ function sheetPanel(cmd, ctx) {
                     ),
                   }
                 : {}),
-              width: len("Width", width),
-              depth: len("Depth", depth),
+              // A sketch or block sets these sizes.
+              ...(driven ? {} : { width: len("Width", width) }),
+              ...(driven && driven.kind !== "open" ? {} : { depth: len("Depth", depth) }),
             }),
-          ]
+          ].filter((g) => Object.keys(g.fields).length)
         : []),
       group("Sheet Metal Parameters", {
         thickness: len("Thickness", thickness),
@@ -410,9 +398,13 @@ function sheetPanel(cmd, ctx) {
     ],
     visible: allowanceFields,
     plan: ({ allowanceType, allowanceValue, kFactor, side, ...v }) => ({
+      links: sk && driven ? [{ target: driven, key: "sketch", sketch: sk }] : [],
       items: [
-        {
+        resized({
           ...base,
+          width,
+          depth,
+          ...(driven ? { drive: driven } : {}),
           type: "SheetMetal",
           command: "Base Flange/Tab",
           profile,
@@ -422,12 +414,14 @@ function sheetPanel(cmd, ctx) {
           ...v,
           side: [1, -1, 0][side],
           ...allowanceValues({ allowanceType, allowanceValue, kFactor }),
-        },
+        }),
       ],
       hide: sk ? [item] : [],
     }),
   };
 }
+// The depth of a bent profile is measured from its sketch plane.
+const resized = (f) => (f.drive?.kind === "open" ? rederive(f) : f);
 const bendAllowance = (base) =>
   group("Bend Allowance", {
     allowanceType: select("Type", ["K-Factor", "Bend Allowance", "Bend Deduction"], base.allowanceType ?? 0),
@@ -1203,6 +1197,8 @@ export function featurePanel(cmd, ctx) {
       "Jog",
       "Sketched Bend",
       "Lofted Bend",
+      "Closed Corner",
+      "Cross-Break",
     ].includes(cmd)
   )
     return sheetPanel(cmd, ctx);
