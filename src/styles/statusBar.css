@@ -1,0 +1,175 @@
+/* Document tabs, motion study strip and status bar */
+
+/* Bottom Document / Motion Study Strip */
+#bottom-strip {
+  height: 22px;
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  background: linear-gradient(180deg, #cfd7e3 0%, #dfe5ef 100%);
+  border-top: 1px solid #9da8b8;
+  padding: 0 6px 0 3px;
+  flex-shrink: 0;
+}
+
+#modes,
+#motion-tabs {
+  display: flex;
+  align-items: flex-start;
+  gap: 1px;
+}
+
+#modes button,
+#motion-tabs button {
+  height: 20px;
+  padding: 0 10px;
+  font-size: 11px;
+  color: #293647;
+  background: linear-gradient(180deg, #cfd7e3, #e6ebf2);
+  border: 1px solid #9eaab9;
+  border-top: 0;
+  border-radius: 0 0 3px 3px;
+}
+
+#modes button.active,
+#motion-tabs button.active {
+  background: #ffffff;
+  color: #111923;
+  font-weight: bold;
+  margin-top: -1px;
+  padding-top: 1px;
+}
+
+/* Status Bar (Very Bottom) */
+footer#statusbar {
+  height: 22px;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  padding: 0 4px 0 8px;
+  background: linear-gradient(180deg, #f3f6fa 0%, #d8e0eb 100%);
+  border-top: 1px solid #aeb8c7;
+  font-size: 11px;
+  color: #1e2733;
+  flex-shrink: 0;
+}
+
+#hint {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-right: 10px;
+}
+
+#import-info:not([hidden]),
+#coords,
+#status,
+#disk-btn,
+#unit-btn,
+#tags-btn {
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 9px;
+  border-left: 1px solid #b5c0cf;
+  white-space: nowrap;
+}
+
+#coords {
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 10.5px;
+  color: #2e3e52;
+}
+
+#status {
+  color: #183a66;
+  font-weight: 500;
+}
+
+#import-info,
+#disk-btn,
+#unit-btn {
+  border-radius: 0;
+  border-top: 0;
+  border-bottom: 0;
+  border-right: 0;
+  font-weight: bold;
+  color: #19355c;
+}
+
+#disk-btn {
+  font-weight: 600;
+  color: #1d5734;
+}
+
+#import-info:hover,
+#disk-btn:hover,
+#unit-btn:hover,
+#tags-btn:hover {
+  background: #ffe8a3;
+}
+
+/* Sketch Fully Defined / Under Defined Status Badge */
+#status.fully-defined {
+  color: #116b25;
+  font-weight: bold;
+}
+
+#status.under-defined {
+  color: #165bc2;
+  font-weight: bold;
+}
+
+#status.over-defined {
+  color: #c4261c;
+  font-weight: bold;
+}
+
+/* Open designs and local recent files */
+#document-bar, #document-tabs, .design-tab {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+#document-bar {
+  flex: none;
+  height: 28px;
+  border-top: 1px solid #a5b3c7;
+  background: linear-gradient(#e9edf4, #c6cfdd);
+  padding: 0 6px;
+}
+#document-tabs {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.design-tab {
+  flex: none;
+  max-width: 210px;
+  border-right: 1px solid #a5b3c7;
+}
+.design-tab.current {
+  background: white;
+  box-shadow: inset 0 -3px #367cc3;
+  font-weight: bold;
+  color: #143b66;
+}
+.design-tab [role=tab] { min-width: 0; padding: 0 8px; }
+.design-tab span, .recent-list span { overflow: hidden; text-overflow: ellipsis; }
+#document-bar .sw-ico, .recent-list .sw-ico { width: 15px; height: 15px; flex: none; }
+#new-design, [data-close-design] { font-size: 17px; min-width: 25px; }
+#document-bar button:hover, .recent-list button:hover { background: #ffebad; }
+#document-bar [data-close-design]:hover { background: #b63427; color: white; }
+@media (pointer:coarse) {
+  #document-bar { height: 36px; }
+  #new-design, [data-close-design] { min-width: 34px; }
+  .recent-list button { min-height: 36px; }
+}
+
+#motion-pane{border-top:1px solid #a9b4c2;background:#f3f6fa;padding:6px 10px;font-size:12px;color:#1d252e}
+.motion-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:5px}
+.motion-row [name=time]{flex:1;min-width:140px}
+.motion-row [type=number]{width:70px}
+.motion-row [hidden]{display:none}
+.motion-list{display:flex;flex-wrap:wrap;gap:6px}
+#motion-pane button{padding:3px 8px;border:1px solid #a9b4c2;background:#fff;border-radius:2px;cursor:pointer}

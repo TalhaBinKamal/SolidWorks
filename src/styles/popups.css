@@ -1,0 +1,85 @@
+/* Menus, context toolbar and shortcut bar */
+
+/* Popover Menus, Context Toolbar, & S-Key Shortcut Bar */
+#menu,
+#ctx-menu {
+  position: fixed;
+  z-index: 40;
+  min-width: 175px;
+  background: #f8fafd;
+  border: 1px solid #8a9bb3;
+  box-shadow: 2px 4px 12px rgba(20, 35, 55, 0.25);
+  padding: 3px;
+}
+
+#menu {
+  width: max-content;
+  max-width: calc(100vw - 12px);
+  max-height: calc(100vh - 12px);
+  overflow: auto;
+}
+
+#menu button,
+#ctx-menu button {
+  display: flex;
+  width: 100%;
+  justify-content: flex-start;
+  padding: 4px 14px 4px 6px;
+  font-size: 11.5px;
+  gap: 8px;
+  border-radius: 1px;
+}
+
+#menu button:hover,
+#ctx-menu button:hover {
+  background: linear-gradient(180deg, #fff3c7, #ffd678);
+  border-color: #d69c36;
+}
+
+#menu hr,
+#ctx-menu hr {
+  border: 0;
+  border-top: 1px solid #d0d9e6;
+  margin: 3px 2px;
+}
+
+.ctx-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  margin-bottom: 3px;
+  background: linear-gradient(180deg, #ffffff, #e2eaf5);
+  border-bottom: 1px solid #b7c6da;
+}
+
+.ctx-toolbar button {
+  width: 24px !important;
+  height: 24px;
+  padding: 2px !important;
+  justify-content: center !important;
+}
+
+#s-bar {
+  position: fixed;
+  z-index: 42;
+  background: linear-gradient(180deg, #f9fbfe 0%, #dfe7f2 100%);
+  border: 1px solid #7f96b5;
+  border-radius: 3px;
+  box-shadow: 0 4px 16px rgba(18, 34, 56, 0.3);
+  padding: 4px;
+  display: grid;
+  grid-template-columns: repeat(4, 28px);
+  gap: 2px;
+}
+
+#s-bar button {
+  width: 28px;
+  height: 28px;
+  padding: 3px;
+}
+
+#s-bar button .sw-ico {
+  width: 20px;
+  height: 20px;
+}

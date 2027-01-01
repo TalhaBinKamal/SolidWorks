@@ -1,0 +1,421 @@
+/* Dialogs, startup window, recent files and the drop target */
+
+/* Modals (New SOLIDWORKS Document, Edit Material, Mass Properties, Options) */
+dialog#modal {
+  padding: 0;
+  border: 1px solid #7388a3;
+  border-radius: 3px;
+  background: #f0f3f8;
+  box-shadow: 0 12px 38px rgba(16, 30, 52, 0.36);
+  width: 460px;
+  max-width: 94vw;
+}
+
+dialog#modal::backdrop {
+  background: rgba(20, 36, 58, 0.22);
+}
+
+.dlg-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  background: linear-gradient(180deg, #ffffff 0%, #cedcee 100%);
+  border-bottom: 1px solid #96adc9;
+  font-weight: bold;
+  font-size: 12px;
+  color: #163257;
+}
+
+.dlg-body {
+  padding: 12px;
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.dlg-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #e4eaf3;
+  border-top: 1px solid #bbc8d9;
+}
+
+.dlg-foot button {
+  min-width: 74px;
+  height: 25px;
+  background: linear-gradient(180deg, #ffffff, #dce4f0);
+  border: 1px solid #8a9db5;
+}
+
+.dlg-foot button.primary {
+  background: linear-gradient(180deg, #eaf3ff, #bcd6f5);
+  border-color: #3f76b8;
+  font-weight: bold;
+  color: #143661;
+}
+
+.dlg-foot button:hover {
+  background: linear-gradient(180deg, #fff4c8, #f8ca5e);
+  border-color: #cc9430;
+}
+
+/* New SOLIDWORKS Document 3-Card Picker */
+.new-doc-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.new-doc-card {
+  flex-direction: column;
+  padding: 12px 8px;
+  height: 112px;
+  background: #ffffff;
+  border: 2px solid #bac8da;
+  border-radius: 3px;
+  gap: 6px;
+}
+
+.new-doc-card .sw-ico {
+  width: 44px;
+  height: 44px;
+}
+
+.new-doc-card.selected {
+  border-color: #2b73c9;
+  background: linear-gradient(180deg, #f3f9ff, #dcebfd);
+  box-shadow: 0 0 0 1px #8dbbf0 inset;
+}
+
+.new-doc-card span {
+  font-weight: bold;
+  font-size: 12px;
+  color: #183357;
+}
+
+.new-doc-card small {
+  font-size: 10px;
+  color: #5b6e85;
+}
+
+/* SolidWorks 2014 Startup "New SOLIDWORKS Document" 3-Option Window */
+#startup-picker {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 28;
+  width: 510px;
+  max-width: calc(100% - 48px);
+  background: #f0f3f8;
+  border: 1px solid #6b819e;
+  border-radius: 3px;
+  box-shadow: 0 14px 40px rgba(14, 28, 48, 0.42);
+  overflow: hidden;
+  max-height: calc(100% - 12px);
+  overflow: auto;
+}
+
+.sp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  background: linear-gradient(180deg, #ffffff 0%, #c8d8ec 100%);
+  border-bottom: 1px solid #8ea5c4;
+  font-weight: bold;
+  font-size: 12px;
+  color: #163257;
+}
+
+.sp-body {
+  padding: 14px 16px 12px;
+}
+
+.sp-sub {
+  font-size: 11px;
+  color: #3a4e68;
+  margin-bottom: 10px;
+}
+
+.sp-cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.sp-card {
+  flex-direction: column;
+  height: 118px;
+  padding: 12px 8px;
+  background: linear-gradient(180deg, #ffffff 0%, #f3f6fb 100%);
+  border: 2px solid #b5c4d8;
+  border-radius: 3px;
+  gap: 6px;
+}
+
+.sp-card .sw-ico {
+  width: 48px;
+  height: 48px;
+}
+
+.sp-card span {
+  font-weight: bold;
+  font-size: 12.5px;
+  color: #153154;
+}
+
+.sp-card:hover {
+  border-color: #7ea8dc;
+  background: linear-gradient(180deg, #ffffff 0%, #e7f1fd 100%);
+}
+
+.sp-card.selected {
+  border-color: #246bc2;
+  background: linear-gradient(180deg, #f3f9ff 0%, #d4e8fd 100%);
+  box-shadow: inset 0 0 0 1px #85b8f2;
+}
+
+.sp-desc {
+  padding: 7px 9px;
+  min-height: 32px;
+  background: #ffffff;
+  border: 1px solid #c3d0e0;
+  border-radius: 2px;
+  font-size: 11px;
+  color: #243850;
+  margin-bottom: 10px;
+}
+
+.sp-opts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.sp-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 14px;
+  background: #e3eaf4;
+  border-top: 1px solid #b9c7da;
+}
+
+.sp-foot-right {
+  display: flex;
+  gap: 7px;
+}
+
+.sp-foot button {
+  height: 25px;
+  padding: 0 12px;
+  background: linear-gradient(180deg, #ffffff, #dce4f0);
+  border: 1px solid #8a9db5;
+}
+
+.sp-foot button.primary {
+  background: linear-gradient(180deg, #eaf3ff, #b8d3f4);
+  border-color: #366eb5;
+  font-weight: bold;
+  color: #13345e;
+}
+
+.sp-foot button:hover {
+  background: linear-gradient(180deg, #fff4c8, #f8ca5e);
+  border-color: #cc9430;
+}
+
+/* ============================================================================
+   SOLIDWORKS 2014 SAVE AS DIALOG & DRAG-AND-DROP OVERLAY
+   ============================================================================ */
+dialog#modal.wide-modal {
+  width: 560px;
+}
+
+.saveas-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.saveas-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px;
+  background: #e7eef7;
+  border: 1px solid #bdcce0;
+  border-radius: 2px;
+}
+
+.saveas-chip {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 10.5px;
+  font-weight: bold;
+  color: #214066;
+  background: linear-gradient(180deg, #ffffff, #dce6f3);
+  border: 1px solid #96acc7;
+  border-radius: 2px;
+}
+
+.saveas-chip:hover {
+  background: linear-gradient(180deg, #fff5cc, #f8cc62);
+  border-color: #c8942d;
+}
+
+.saveas-chip.active {
+  background: linear-gradient(180deg, #3c7fd1, #1f5ba5);
+  color: #ffffff;
+  border-color: #184987;
+}
+
+.saveas-grid {
+  display: grid;
+  grid-template-columns: 98px 1fr;
+  gap: 8px 10px;
+  align-items: center;
+}
+
+.saveas-grid label {
+  font-weight: bold;
+  font-size: 11.5px;
+  color: #1b3659;
+  text-align: right;
+}
+
+.saveas-grid input[type="text"],
+.saveas-grid select {
+  width: 100%;
+  height: 26px;
+  padding: 2px 6px;
+  border: 1px solid #8fa5c0;
+  border-radius: 2px;
+  background: #ffffff;
+  font-size: 11.5px;
+  color: #162a45;
+}
+
+.saveas-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  background: #ffffff;
+  border: 1px solid #c3d1e3;
+  border-radius: 2px;
+  font-size: 11px;
+}
+
+.saveas-preview code {
+  font-family: Consolas, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: bold;
+  color: #134a8e;
+}
+
+.saveas-desc {
+  font-size: 11px;
+  line-height: 1.45;
+  color: #384e6a;
+  background: #f6f9fd;
+  border-left: 3px solid #3574c4;
+  padding: 6px 8px;
+}
+
+.saveas-opts {
+  background: #ffffff;
+  border: 1px solid #bdcce0;
+  border-radius: 2px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.saveas-opts-title {
+  font-size: 11px;
+  font-weight: bold;
+  color: #1d3c66;
+  border-bottom: 1px solid #dce5f0;
+  padding-bottom: 4px;
+}
+
+.saveas-opt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+  color: #243954;
+}
+
+.saveas-opt-row select {
+  min-width: 195px;
+  height: 24px;
+  padding: 1px 5px;
+  border: 1px solid #8fa5c0;
+  border-radius: 2px;
+  background: #fff;
+  font-size: 11px;
+}
+
+#drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  background: rgba(24, 62, 112, 0.36);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+#drop-overlay[hidden] {
+  display: none;
+}
+
+#drop-overlay .drop-box {
+  background: linear-gradient(180deg, #ffffff, #e5effb);
+  border: 2px dashed #2368be;
+  border-radius: 6px;
+  padding: 24px 32px;
+  max-width: 540px;
+  text-align: center;
+  box-shadow: 0 14px 40px rgba(10, 26, 52, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#drop-overlay .drop-box strong {
+  font-size: 15px;
+  color: #143a6d;
+}
+
+#drop-overlay .drop-box span {
+  font-size: 11px;
+  line-height: 1.5;
+  color: #3a5270;
+}
+.recent-panel { margin: 6px 0; color: #1c3d63; }
+#startup-picker .recent-panel { margin: 0 16px 12px; }
+.recent-list {
+  max-height: 110px;
+  overflow: auto;
+  margin-top: 4px;
+  border: 1px solid #bdc9d9;
+  background: white;
+}
+.recent-list .recent-row { display: flex; align-items: stretch; }
+.recent-list button[data-delete-recent] { width: auto; flex: none; color: #a32c20; }
+.recent-list button[data-delete-recent]:disabled { color: #536579; }
+.recent-list button { min-width: 0; width: 100%; justify-content: flex-start; padding: 5px 8px; }
+.recent-list small { margin-left: auto; color: #4b617e; }
+.recent-list p { margin: 7px; color: #4b617e; }

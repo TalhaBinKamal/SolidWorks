@@ -1,0 +1,346 @@
+/* FeatureManager tree, manager tabs, rollback bar and pane splitter */
+
+/* Left Pane: FeatureManager / PropertyManager / Other Managers */
+aside#left-pane {
+  width: 256px;
+  min-width: 196px;
+  max-width: 440px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-right: 1px solid #9ba7b8;
+}
+
+#left-pane.collapsed {
+  display: none;
+}
+
+#managers-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 27px;
+  padding: 0 3px;
+  background: linear-gradient(180deg, #f3f6fa 0%, #d4dce8 100%);
+  border-bottom: 1px solid #9ba7b8;
+  flex-shrink: 0;
+}
+
+#managers {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
+#managers button {
+  width: 30px;
+  height: 23px;
+  padding: 2px;
+  border-radius: 2px 2px 0 0;
+}
+
+#managers button .sw-ico {
+  width: 17px;
+  height: 17px;
+}
+
+#managers button.active {
+  background: #ffffff;
+  border: 1px solid #9ba7b8;
+  border-bottom-color: #ffffff;
+  margin-bottom: -2px;
+  padding-bottom: 3px;
+}
+
+#dp-toggle {
+  width: 22px;
+  height: 20px;
+  font-size: 12px;
+  font-weight: bold;
+  color: #365278;
+  padding: 0;
+}
+
+#dp-toggle.active {
+  background: linear-gradient(180deg, #ffe9a8, #f7c759);
+  border-color: #c9922c;
+}
+
+#tree-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+}
+
+#tree-split-handle {
+  height: 5px;
+  background: linear-gradient(180deg, #dde4ee, #c6d0de);
+  border-bottom: 1px solid #a6b2c2;
+  cursor: ns-resize;
+}
+
+#filter {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 5px 3px;
+  padding: 1px 5px;
+  height: 22px;
+  background: #ffffff;
+  border: 1px solid #9aa7b8;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+#filter .funnel {
+  color: #2f65a6;
+  font-size: 11px;
+}
+
+#filter input {
+  border: 0;
+  outline: none;
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+}
+
+#filter-clear {
+  padding: 0 3px;
+  font-size: 12px;
+  color: #6c7a8d;
+}
+
+#tree-columns {
+  display: grid;
+  grid-template-columns: 1fr 22px 22px 22px 22px;
+  align-items: center;
+  padding: 2px 6px;
+  font-size: 10.5px;
+  color: #46576e;
+  background: linear-gradient(180deg, #f3f6fa, #dfe6f0);
+  border-top: 1px solid #c3cddb;
+  border-bottom: 1px solid #b5c0cf;
+  text-align: center;
+}
+
+#tree-columns .col-name {
+  text-align: left;
+  font-weight: bold;
+}
+
+#tree {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 2px 2px 4px;
+}
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  height: 21px;
+  padding-right: 4px;
+  border: 1px solid transparent;
+  border-radius: 1px;
+}
+
+.tree-row:hover {
+  background: #edf4fc;
+  border-color: #c7dcf5;
+}
+
+.tree-row.active {
+  background: linear-gradient(180deg, #dcebfb 0%, #c1ddf8 100%);
+  border-color: #7eb0e6;
+}
+
+.tree-row.suppressed {
+  opacity: 0.48;
+  font-style: italic;
+}
+
+.tree-row .tree-btn {
+  flex: 1;
+  min-width: 0;
+  height: 19px;
+  justify-content: flex-start;
+  padding: 0 3px;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tree-row .tree-btn:hover {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.tree-row.root .tree-btn {
+  font-weight: bold;
+  color: #142233;
+}
+
+.tree-row.indent-1 .tree-btn {
+  padding-left: 12px;
+}
+
+.tree-row.indent-2 .tree-btn {
+  padding-left: 28px;
+}
+
+.tree-row .twisty {
+  width: 12px;
+  height: 14px;
+  padding: 0;
+  font-size: 9px;
+  color: #54667d;
+  flex-shrink: 0;
+}
+
+.tree-row .sw-ico {
+  width: 15px;
+  height: 15px;
+}
+
+.tree-dp {
+  display: grid;
+  grid-template-columns: 22px 22px 22px 22px;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.tree-dp button {
+  width: 20px;
+  height: 18px;
+  padding: 0;
+  font-size: 11px;
+  color: #36547a;
+}
+
+.tree-dp .swatch {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border: 1px solid #495a70;
+  border-radius: 1px;
+}
+
+/* Blue Rollback Bar (Iconic SW 2014 Feature) */
+#rollback-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px 5px;
+  border-top: 1px solid #e4e9f0;
+  background: #f8fafc;
+}
+
+#rollback-bar .rb-line {
+  flex: 1;
+  height: 5px;
+  border: 1px solid #2b5c99;
+  border-radius: 1px;
+  background: linear-gradient(180deg, #b8dafc 0%, #3d7dc9 55%, #1f5599 100%);
+  cursor: ns-resize;
+}
+
+#rollback-bar .rb-controls {
+  display: inline-flex;
+  gap: 2px;
+}
+
+#rollback-bar button {
+  width: 18px;
+  height: 16px;
+  padding: 0;
+  font-size: 8px;
+  color: #24528c;
+  background: linear-gradient(180deg, #f8fafd, #dce5f2);
+  border: 1px solid #9eb0c7;
+}
+
+/* Splitter with Mid-Edge Collapse Arrow */
+#pane-splitter {
+  width: 6px;
+  background: linear-gradient(90deg, #dfe5ee, #c6d0de, #dfe5ee);
+  border-right: 1px solid #9ba7b8;
+  cursor: ew-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 6;
+}
+
+#pane-collapse {
+  width: 10px;
+  height: 44px;
+  padding: 0;
+  font-size: 8px;
+  color: #2d4c75;
+  background: linear-gradient(90deg, #f4f7fb, #cdd8e8);
+  border: 1px solid #8a9bb3;
+  border-radius: 0 3px 3px 0;
+  margin-left: 3px;
+}
+
+#pane-collapse:hover {
+  background: linear-gradient(90deg, #fff3c4, #f8ca5e);
+  border-color: #c9922c;
+}
+
+/* Alternative Manager Tabs (Configuration / Display / DimXpert) */
+#manager-alt {
+  flex: 1;
+  overflow-y: auto;
+  padding: 7px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.mgr-section {
+  border: 1px solid #c3d0e0;
+  border-radius: 2px;
+  background: #f8fafd;
+}
+
+.mgr-section h4 {
+  margin: 0;
+  padding: 4px 7px;
+  font-size: 11px;
+  background: linear-gradient(180deg, #ebf1f8, #d4e0ee);
+  border-bottom: 1px solid #c3d0e0;
+  color: #1d3c66;
+}
+
+.mgr-section-body {
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.tree-row.indent-3 {
+  padding-left: 44px;
+}
+
+.tree-row.feature-error .tree-btn {
+  color: #b3261e;
+}
+
+.cfg-row{display:flex;gap:4px}.cfg-row [data-cfg]{flex:1}
+.cfg-row button,.dx-feature button{cursor:pointer}
+.dx-feature{border-left:4px solid #e7c21c;padding:3px 7px;margin:4px 0;font-size:12px}
+.dx-feature.full{border-color:#2fa84f}.dx-feature.over{border-color:#d93025}
+.dx-feature button{border:0;background:none;color:#8a2020}

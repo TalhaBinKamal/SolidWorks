@@ -204,6 +204,25 @@ In 3D, drag with the middle button to rotate, Ctrl + middle button to pan, Shift
 
 The app stores editable projects as .scadweb JSON. The document type labels describe the workspace. Native part and assembly files have limited display import support. Face sketches record the selected plane and projected edges at creation. They follow that face when its body changes. If the face disappears, the tree shows a warning. Use **Edit Sketch Plane** from the right-click menu to pick another. Curved surfaces require a separate sketch plane. Check geometry before fabrication.
 
+## Code layout
+
+| Folder | Contents |
+|---|---|
+| `src/main.js` | Entry point. Loads the styles, wires each part of the window and opens it. |
+| `src/app/` | The running window: open documents, commands, file opening, shortcuts. `state.js` holds what the modules share. |
+| `src/app/shell/`, `panels/`, `viewport/`, `sketch/`, `drawing/` | Ribbon, tree and menus; PropertyManagers; the 3D view; the sketch editor; the drawing sheet. |
+| `src/features/` | Solid features, their history, links, patterns, configurations and materials. |
+| `src/sketch/` | Sketch entities, relations, dimensions and the solver. |
+| `src/geometry/` | Faces, edges, sections and solid operations shared by all features. |
+| `src/sheetMetal/`, `surfaces/`, `molds/`, `weldments/`, `assembly/`, `drawing/` | One folder for each of those CommandManager tabs. |
+| `src/evaluate/`, `src/measure/` | Evaluate tab, DimXpert and TolAnalyst; the Measure tool and sensors. |
+| `src/files/` | Readers and writers of CAD files, and local storage. |
+| `src/ui/`, `src/styles/` | Icons, ribbon contents and number fields; one stylesheet for each part of the window. |
+| `tests/` | Checks, in folders named after the code they cover. |
+| `public/` | Files copied to the site unchanged, including licenses. |
+
+Code for a tool goes in the folder of its tab. Change a tool where it is written instead of adding a file that overrides it.
+
 ## Automated checks
 
 The command audit covers 12 model tabs (274 buttons and menu entries, including repeated commands) and four drawing tabs. Run `npm test -- ribbon-check.js drawing-tabs-check.js` for these two suites.
@@ -216,7 +235,7 @@ The command audit covers 12 model tabs (274 buttons and menu entries, including 
 
 - Run `npm ci` and `npm test` locally. The runner serves the build on loopback, runs every suite even after failures, and exits nonzero if any suite fails. Set `CHROMIUM` to a browser executable or install one with `npx playwright install chromium`.
 - Run a subset with `npm test -- sketch-matrix-check.js spline-offset-check.js`. To reuse a server, set `URL` to its address.
-- New root files named `*-check.js` are discovered automatically. Use generated test parts or redistributable fixtures. Keep private drawings out of the repository.
+- A new file named `*-check.js` in any folder under `tests/` is discovered automatically. Use generated test parts or redistributable fixtures. Keep private drawings out of the repository.
 - Tests cover numerical geometry, imported models, browser interactions, touch emulation and saved projects. Chromium touch emulation does not verify Safari on physical iPads. The sketch matrix checks creation and compatible edits across tools. It does not establish full Windows SOLIDWORKS compatibility.
 
 
@@ -230,7 +249,7 @@ The app reads supported modern and legacy OLE files on the device in a cancellab
 
 Display caches can be stale or incomplete. Measurements on triangles are approximate. Desktop mates, feature history, exact solid geometry, native drawings and writing native Windows files are unsupported. If the saved data is missing, rebuild with all parts resolved in SOLIDWORKS and save a STEP export. File selection and extracted CAD data are limited to 512 MiB each, with up to 5,000 displayed meshes or three million triangles. Available device memory can impose smaller limits.
 
-The reader uses the per-stream decoder from [@wintaru/part-viewer](https://www.npmjs.com/package/@wintaru/part-viewer), pako, cfb, saxes, xmlchars and fflate. See [licenses](public/licenses/). Run `node assembly-check.js` against the app for the generated modern, OLE and ZIP fixtures.
+The reader uses the per-stream decoder from [@wintaru/part-viewer](https://www.npmjs.com/package/@wintaru/part-viewer), pako, cfb, saxes, xmlchars and fflate. See [licenses](public/licenses/). Run `npm test -- assembly-check.js` for the generated modern, OLE and ZIP fixtures.
 
 ## Opening IGES on iPad
 
