@@ -3,16 +3,44 @@ import { featureId } from "./featureLinks";
 
 // A 3D sketch keeps shared points in space and the curves between them:
 // space = { nodes: [[x, y, z]], curves: [{ kind, n: [node...], along, length }],
-// corners: { node: radius } }. It stays a "Sketch" item without 2D entities, so
+// corners: { node: radius }, dims: [{ type, a, b, value }] }.
+// Arcs list [start, point on arc, end] and circles [center, rim, point across]. It stays a "Sketch" item without 2D entities, so
 // sweeps, members and curve patterns can use it as a path.
 const V = T.Vector3;
 const need = (ok, text) => {
   if (!ok) throw Error(text);
 };
-export const emptySpace = () => ({ nodes: [], curves: [], corners: {} });
+export const emptySpace = () => ({ nodes: [], curves: [], corners: {}, dims: [] });
 const vec = (space, i) => new V(...space.nodes[i]);
 const linesAt = (space, i) => space.curves.filter((c) => c.kind === "line" && c.n.includes(i));
 
+// Points along an arc through three points, or a full circle around a center.
+function roundPoints(space, c) {
+  const [a, b, d] = c.n.map((i) => vec(space, i));
+  let center, axis, turn;
+  if (c.kind === "circle") {
+    center = a;
+    axis = b.clone().sub(a).cross(d.clone().sub(a)).normalize();
+    turn = 2 * Math.PI;
+  } else {
+    const u = b.clone().sub(a), v = d.clone().sub(a), w = u.clone().cross(v), l = w.lengthSq();
+    if (l < 1e-9) throw Error("Pick three points that are not in a line for an arc.");
+    center = w.clone().cross(u).multiplyScalar(v.lengthSq()).add(v.clone().cross(w).multiplyScalar(u.lengthSq())).divideScalar(2 * l).add(a);
+    axis = w.normalize();
+    const p = a.clone().sub(center), q = d.clone().sub(center);
+    turn = Math.atan2(p.clone().cross(q).dot(axis), p.dot(q));
+    if (turn <= 0) turn += 2 * Math.PI;
+  }
+  const from = (c.kind === "circle" ? b : a).clone().sub(center), steps = Math.max(6, Math.ceil(T.MathUtils.radToDeg(turn) / 6));
+  need(from.length() > 1e-4 && axis.lengthSq() > 0.5, "Give the curve a size.");
+  return Array.from({ length: steps + 1 }, (_, k) => from.clone().applyAxisAngle(axis, (turn * k) / steps).add(center));
+}
+const radiusOf = (space, c) => {
+  const p = roundPoints(space, c), n = Math.floor(p.length / 3);
+  if (c.kind === "circle") return vec(space, c.n[0]).distanceTo(vec(space, c.n[1]));
+  const a = p[0].distanceTo(p[n]), b = p[n].distanceTo(p[2 * n]), e = p[0].distanceTo(p[2 * n]), s = (a + b + e) / 2;
+  return (a * b * e) / (4 * Math.sqrt(s * (s - a) * (s - b) * (s - e)));
+};
 // Where a filleted corner touches its two lines.
 function corner(space, i) {
   const r = space.corners?.[i], pair = linesAt(space, i);
@@ -25,6 +53,7 @@ function corner(space, i) {
 }
 export function checkSpace(space) {
   for (const c of space.curves) {
+    if (c.kind === "arc" || c.kind === "circle") roundPoints(space, c);
     if (c.kind !== "line") continue;
     const d = vec(space, c.n[0]).distanceTo(vec(space, c.n[1]));
     need(d > 1e-4, "A line has no length.");
@@ -43,7 +72,8 @@ export function spaceCurves(space) {
         return f ? p.addScaledVector(vec(space, c.n[1 - k]).sub(p).normalize(), f.back) : p;
       });
       out.push({ kind: "line", points: ends });
-    } else if (c.kind === "spline" && c.n.length > 1)
+    } else if (c.kind === "arc" || c.kind === "circle") out.push({ kind: c.kind, points: roundPoints(space, c) });
+    else if (c.kind === "spline" && c.n.length > 1)
       out.push({ kind: "spline", points: new T.CatmullRomCurve3(c.n.map((i) => vec(space, i)), false, "centripetal").getPoints(16 * (c.n.length - 1)) });
   }
   for (const i of Object.keys(space.corners || {})) {
@@ -89,11 +119,66 @@ export function spacePath(space) {
 }
 export const spaceSegments = (space) => spaceCurves(space).filter((c) => c.kind === "line").map((c) => c.points);
 
+// What a dimension between two picks measures. A pick is a list of nodes: two
+// for a line, one for a point and none for the origin.
+const spot = (pos, pick, k = 0) => (pick.length ? pos[pick[Math.min(k, pick.length - 1)]] : new V());
+export function dimensionKind(pos, a, b) {
+  if (a.length < 2 || b.length < 2) return "distance";
+  const [u, v] = [a, b].map((r) => pos[r[1]].clone().sub(pos[r[0]]).normalize());
+  return u.cross(v).length() < 1e-4 ? "distance" : "angle";
+}
+const offLine = (pos, line, p) => {
+  const o = pos[line[0]], u = pos[line[1]].clone().sub(o).normalize();
+  return p.clone().sub(o).cross(u).length();
+};
+export function measureSpace(pos, { type, a, b }) {
+  if (type === "angle") {
+    // Lines that meet are measured from their common point.
+    const shared = a.find((i) => b.includes(i));
+    const way = (r) => { const from = shared ?? r[0]; return pos[r.find((i) => i !== from)].clone().sub(pos[from]); };
+    return T.MathUtils.radToDeg(way(a).angleTo(way(b)));
+  }
+  if (a.length > 1) return offLine(pos, a, spot(pos, b));
+  return b.length > 1 ? offLine(pos, b, spot(pos, a)) : spot(pos, a).distanceTo(spot(pos, b));
+}
+// Move the free points of a rule along its slope until the rule holds.
+function pull(pos, ids, held, f) {
+  const c = f(pos), h = 1e-5, grad = [];
+  let sum = 0;
+  for (const i of ids)
+    if (!held.has(i))
+      for (const k of [0, 1, 2]) {
+        const x = pos[i].getComponent(k);
+        pos[i].setComponent(k, x + h);
+        const g = (f(pos) - c) / h;
+        pos[i].setComponent(k, x);
+        grad.push([i, k, g]);
+        sum += g * g;
+      }
+  if (sum > 1e-12) for (const [i, k, g] of grad) pos[i].setComponent(k, pos[i].getComponent(k) - (c * g) / sum);
+  return Math.abs(c);
+}
+
 // Hold the relations and lengths of the lines. `pins` are points that the
 // edit placed; the first point drawn stays put as well when it can.
 export function solveSpace(space, pins = []) {
   const P = space.nodes.map((p) => new V(...p));
   const rules = space.curves.filter((c) => c.kind === "line" && (c.along != null || c.length));
+  const more = [];
+  for (const d of space.dims || []) {
+    const ids = [...new Set([...d.a, ...d.b])], scale = d.type === "angle" ? 0.2 : 1;
+    more.push([ids, (pos) => (measureSpace(pos, d) - d.value) * scale]);
+    if (d.type === "distance" && d.a.length > 1 && d.b.length > 1)
+      more.push([ids, (pos) => measureSpace(pos, { ...d, b: [d.b[1]] }) - d.value]);
+  }
+  for (const c of space.curves) {
+    const at = (pos) => pos.map((p) => p.toArray());
+    if (c.kind === "arc" && c.radius) more.push([c.n, (pos) => radiusOf({ nodes: at(pos) }, c) - c.radius]);
+    if (c.kind === "circle") {
+      const [o, p, q] = c.n, r = (i) => (pos) => pos[o].distanceTo(pos[i]);
+      more.push([c.n, (pos) => r(p)(pos) - (c.radius || r(q)(pos))], [c.n, (pos) => r(q)(pos) - (c.radius || r(p)(pos))]);
+    }
+  }
   const run = (held) => {
     const pos = P.map((p) => p.clone());
     const share = (i, j) => (held.has(i) ? (held.has(j) ? [0, 0] : [0, 1]) : held.has(j) ? [1, 0] : [0.5, 0.5]);
@@ -112,9 +197,10 @@ export function solveSpace(space, pins = []) {
         pos[i].addScaledVector(off, -a);
         pos[j].addScaledVector(off, b);
       }
+      for (const [ids, f] of more) error = Math.max(error, pull(pos, ids, held, f));
       if (error < 1e-9) break;
     }
-    return error < 1e-6 ? pos : null;
+    return error < (more.length ? 1e-5 : 1e-6) ? pos : null;
   };
   const first = space.curves[0]?.n[0] ?? 0;
   const pos = run(new Set([...pins, first])) || run(new Set(pins));
@@ -124,7 +210,9 @@ export function solveSpace(space, pins = []) {
 // Drop points that nothing uses any more.
 export function tidySpace(space) {
   const used = [...new Set(space.curves.flatMap((c) => c.n))].sort((a, b) => a - b), at = new Map(used.map((i, k) => [i, k]));
+  const dims = (space.dims || []).filter((d) => [...d.a, ...d.b].every((i) => at.has(i)) && [d.a, d.b].every((r) => r.length < 2 || space.curves.some((c) => c.kind === "line" && r.every((i) => c.n.includes(i)))));
   return {
+    dims: dims.map((d) => ({ ...d, a: d.a.map((i) => at.get(i)), b: d.b.map((i) => at.get(i)) })),
     nodes: used.map((i) => space.nodes[i]),
     curves: space.curves.map((c) => ({ ...c, n: c.n.map((i) => at.get(i)) })),
     corners: Object.fromEntries(Object.entries(space.corners || {}).filter(([i]) => at.has(+i)).map(([i, r]) => [at.get(+i), r])),
@@ -133,6 +221,8 @@ export function tidySpace(space) {
 
 const planes = [["XY", 2], ["YZ", 0], ["ZX", 1]];
 const axes = ["X", "Y", "Z"];
+const modes = ["Line", "3 Point Arc", "Circle", "Spline", "Point"];
+const kindName = (c) => c.kind === "line" ? (c.construction ? "Centerline" : "Line") : { arc: "Arc", circle: "Circle", spline: "Spline" }[c.kind] || "Point";
 export function sketch3dCommand(app, item, name) {
   const { doc, camera, form } = app, { factor, len } = app.unit();
   let space = structuredClone(item?.space || emptySpace());
@@ -178,7 +268,17 @@ export function sketch3dCommand(app, item, name) {
       chain = [];
     } else if (last == null) chain = [i];
     else {
-      if (mode === "Line") next.curves.push({ kind: "line", n: [last, i], ...(along != null ? { along } : {}) });
+      if (mode === "Circle") {
+        // The third node keeps the circle in the plane it was drawn on.
+        const o = vec(next, last), r = vec(next, i).sub(o), n = new V().setComponent(planes[plane][1], 1);
+        const across = n.cross(r);
+        need(across.length() > 1e-6, "Move the rim point within the sketch plane.");
+        next.nodes.push(o.add(across.setLength(r.length())).toArray());
+        next.curves.push({ kind: "circle", n: [last, i, next.nodes.length - 1] });
+      } else if (mode === "3 Point Arc") {
+        if (chain.length < 2) { chain.push(i); space = next; return; }
+        next.curves.push({ kind: "arc", n: [chain[0], i, chain[1]] });
+      } else if (mode === "Line") next.curves.push({ kind: "line", n: [last, i], ...(along != null ? { along } : {}) });
       else {
         const open = next.curves.at(-1);
         if (chain.length > 1 && open?.kind === "spline" && open.n.at(-1) === last) open.n.push(i);
@@ -187,7 +287,7 @@ export function sketch3dCommand(app, item, name) {
       chosen = next.curves.length - 1;
       chain.push(i);
       // Meeting an earlier point ends the chain, as on the desktop.
-      if (old) chain = [];
+      if (old || mode === "Circle" || mode === "3 Point Arc") chain = [];
     }
     space = next;
     });
@@ -198,8 +298,8 @@ export function sketch3dCommand(app, item, name) {
     refresh();
   };
   const label = (c, i) => {
-    const d = c.kind === "line" ? " · " + Number(shown(vec(space, c.n[0]).distanceTo(vec(space, c.n[1]))).toFixed(2)) + " " + len : "";
-    return (c.kind === "line" ? (c.construction ? "Centerline" : "Line") : c.kind === "spline" ? "Spline" : "Point") + (i + 1) + d + (c.along != null ? " · along " + axes[c.along] : "") + (c.length ? " · dimensioned" : "");
+    const d = c.kind === "arc" || c.kind === "circle" ? " · R " + Number(shown(radiusOf(space, c)).toFixed(2)) + " " + len : c.kind === "line" ? " · " + Number(shown(vec(space, c.n[0]).distanceTo(vec(space, c.n[1]))).toFixed(2)) + " " + len : "";
+    return kindName(c) + (i + 1) + d + (c.along != null ? " · along " + axes[c.along] : "") + (c.length ? " · dimensioned" : "");
   };
   function draw() {
     for (const o of holder.children.splice(0)) {
@@ -218,7 +318,12 @@ export function sketch3dCommand(app, item, name) {
     add(space.nodes.map((p) => new V(...p)), 0x123f8c, T.Points);
     if (hoverAt) {
       add([hoverAt.p], hoverAt.snap ? 0xff8a1e : 0x2fa84f, T.Points);
-      if (chain.length && mode !== "Point") add([vec(space, chain.at(-1)), hoverAt.p], hoverAt.along != null ? 0xe0a800 : 0x8fa4bd);
+      const arc = mode === "3 Point Arc" && chain.length > 1;
+      if (arc) try {
+        const p = roundPoints({ nodes: [space.nodes[chain[0]], hoverAt.p.toArray(), space.nodes[chain[1]]] }, { kind: "arc", n: [0, 1, 2] });
+        add(p.slice(1).flatMap((q, i) => [p[i], q]), 0x8fa4bd);
+      } catch { /* The three points are still in a line. */ }
+      if (chain.length && mode !== "Point" && !arc) add([vec(space, chain.at(-1)), hoverAt.p], hoverAt.along != null ? 0xe0a800 : 0x8fa4bd);
     }
     app.render();
   }
@@ -232,7 +337,13 @@ export function sketch3dCommand(app, item, name) {
     for (const k of ["length", "fixLength", "relation", "construction"]) on(k, line);
     for (const k of ["sx", "sy", "sz"]) on(k, !!c);
     for (const k of ["ex", "ey", "ez"]) on(k, !!c && c.n.length > 1);
-    on("radius", line || space.curves.length > 1);
+    on("radius", line);
+    const round = c?.kind === "arc" || c?.kind === "circle";
+    for (const k of ["size", "fixSize"]) on(k, round);
+    if (round) {
+      set("size", radiusOf(space, c));
+      input("fixSize").checked = !!c.radius;
+    }
     if (c) {
       vec(space, c.n[0]).toArray().forEach((x, k) => set("s" + "xyz"[k], x));
       vec(space, c.n.at(-1)).toArray().forEach((x, k) => set("e" + "xyz"[k], x));
@@ -253,10 +364,11 @@ export function sketch3dCommand(app, item, name) {
       return b;
     }));
     list.hidden = !space.curves.length;
-    input("tool").value = ["Line", "Spline", "Point"].indexOf(mode);
+    input("tool").value = modes.indexOf(mode);
+    fillPicks();
     input("plane").value = plane;
     form.querySelector(".pm-ok").disabled = !space.curves.length;
-    tell(chain.length ? "Click the next point, or press Esc to end the chain. Tab changes the plane." : "Sketching on " + planes[plane][0] + ". Click a start point. Tab changes the plane.");
+    tell(chain.length && mode === "Circle" ? "Click a point on the circle." : chain.length && mode === "3 Point Arc" ? (chain.length > 1 ? "Click a point on the arc." : "Click the end of the arc.") : chain.length ? "Click the next point, or press Esc to end the chain. Tab changes the plane." : "Sketching on " + planes[plane][0] + ". Click a start point. Tab changes the plane.");
     draw();
   }
   const edit = (fn) => attempt(() => {
@@ -266,7 +378,7 @@ export function sketch3dCommand(app, item, name) {
   const mm = (k) => +input(k).value / factor;
   app.openPropertyManager(item ? "Edit 3D Sketch" : "3D Sketch", [
     { title: "Sketch Tools", fields: {
-      tool: { label: "Tool", options: ["Line", "Spline", "Point"], value: 0 },
+      tool: { label: "Tool", options: modes, value: 0 },
       plane: { label: "Sketch plane (Tab)", options: planes.map((p) => p[0]), value: 0 },
     } },
     { title: "Next Point", fields: { nx: num("X"), ny: num("Y"), nz: num("Z") } },
@@ -278,6 +390,13 @@ export function sketch3dCommand(app, item, name) {
       sx: num("Start X"), sy: num("Start Y"), sz: num("Start Z"),
       ex: num("End X"), ey: num("End Y"), ez: num("End Z"),
       radius: num("End fillet", 0, 0),
+      size: num("Radius", 1, 0.001),
+      fixSize: { label: "Dimension the radius", type: "checkbox", value: false },
+    } },
+    { title: "Dimension Between", fields: {
+      first: { label: "First entity", options: ["Origin"], value: 0 },
+      second: { label: "Second entity", options: ["Origin"], value: 0 },
+      between: { label: "Value", value: 0, min: 0, max: 1e5 },
     } },
   ], () => {
     const made = tidySpace(space);
@@ -335,6 +454,56 @@ export function sketch3dCommand(app, item, name) {
       chosen = -1;
     });
   }]]);
+  // Lines and points that a dimension can measure between.
+  let picks = [];
+  const fillPicks = () => {
+    picks = [["Origin", []]];
+    space.curves.forEach((c, i) => {
+      const name = kindName(c) + (i + 1);
+      if (c.kind === "line") picks.push([name, c.n]);
+      if (c.kind === "point") picks.push([name, c.n]);
+      else if (c.kind === "circle") picks.push([name + " center", [c.n[0]]]);
+      else picks.push([name + " start", [c.n[0]]], [name + " end", [c.n.at(-1)]]);
+    });
+    for (const k of ["first", "second"]) {
+      const field = input(k), was = field.selectedOptions[0]?.textContent;
+      field.replaceChildren(...picks.map(([name], i) => new Option(name, i, false, name === was)));
+    }
+    measurePick();
+    dimList.replaceChildren(...(space.dims || []).map((d, i) => {
+      const b = document.createElement("button"), named = (r) => picks.find(([, n]) => n.join() === r.join())?.[0] || "Point";
+      b.type = "button";
+      b.textContent = named(d.a) + " to " + named(d.b) + " · " + (d.type === "angle" ? Number(d.value.toFixed(2)) + "°" : Number(shown(d.value).toFixed(3)) + " " + len) + " ×";
+      b.title = "Delete this dimension";
+      b.onclick = () => attempt(() => { space = { ...structuredClone(space), dims: space.dims.filter((_, k) => k !== i) }; });
+      return b;
+    }));
+    dimList.hidden = !space.dims?.length;
+  };
+  const picked = () => ["first", "second"].map((k) => picks[+input(k).value]?.[1] || []);
+  const measurePick = () => {
+    const [a, b] = picked(), pos = space.nodes.map((p) => new V(...p));
+    const same = a.join() === b.join(), type = same ? "distance" : dimensionKind(pos, a, b), value = same ? 0 : measureSpace(pos, { type, a, b });
+    input("between").value = type === "angle" ? Number(value.toFixed(6)) : shown(value);
+    const text = input("between").closest(".pm-row").querySelector("label, span");
+    if (text?.firstChild) text.firstChild.textContent = type === "angle" ? "Angle (°)" : "Distance (" + len + ")";
+    return { a, b, type, same };
+  };
+  const dimList = document.createElement("div");
+  dimList.className = "blend-list entity-list";
+  dimList.setAttribute("aria-label", "Dimensions");
+  buttons(groups[3], [["Add dimension", () => {
+    const value = +input("between").value, { a, b, type, same } = measurePick();
+    if (same) return tell("Choose two different entities.", true);
+    attempt(() => {
+      need(type === "angle" ? value > 0 && value < 180 : value > 0, "Enter a value above zero" + (type === "angle" ? " and below 180." : "."));
+      const next = structuredClone(space), key = (d) => [d.a.join(), d.b.join()].sort().join("/");
+      const d = { type, a, b, value: type === "angle" ? value : value / factor };
+      next.dims = [...(next.dims || []).filter((x) => key(x) !== key(d)), d];
+      space = solveSpace(next);
+    });
+  }]]);
+  groups[3].append(dimList);
   const list = document.createElement("div");
   list.className = "blend-list entity-list";
   list.setAttribute("aria-label", "Sketch entities");
@@ -342,9 +511,10 @@ export function sketch3dCommand(app, item, name) {
 
   form.oninput = (e) => e.stopPropagation();
   form.onchange = ({ target: { name: k } }) => {
-    if (k === "tool") { mode = ["Line", "Spline", "Point"][+input("tool").value]; return endChain(); }
+    if (k === "tool") { mode = modes[+input("tool").value]; return endChain(); }
     if (k === "plane") { plane = +input("plane").value; return refresh(); }
-    if (/^n[xyz]$/.test(k)) return;
+    if (/^n[xyz]$/.test(k) || k === "between") return;
+    if (k === "first" || k === "second") return void measurePick();
     if (!space.curves[chosen]) return;
     if (/^[se][xyz]$/.test(k))
       return edit((next, c) => {
@@ -367,6 +537,24 @@ export function sketch3dCommand(app, item, name) {
         for (const i of far) next.nodes[i] = vec(next, i).add(shift).toArray();
         delete c.length;
         if (keep) c.length = value;
+      });
+    if (k === "size" || k === "fixSize")
+      return edit((next, c) => {
+        const r = k === "size" ? mm("size") : radiusOf(next, c);
+        need(r > 0, "Enter a radius above zero.");
+        if (c.kind === "circle")
+          for (const i of c.n.slice(1)) { const o = vec(next, c.n[0]); next.nodes[i] = vec(next, i).sub(o).setLength(r).add(o).toArray(); }
+        else if (k === "size") {
+          // Keep both ends and move the middle point onto the new radius.
+          const [a, m, b] = c.n.map((i) => vec(next, i)), mid = a.clone().add(b).multiplyScalar(0.5), half = a.distanceTo(b) / 2;
+          need(r >= half - 1e-9, "The radius is too small to reach both ends.");
+          const up = m.sub(mid), u = b.clone().sub(a).normalize();
+          up.addScaledVector(u, -up.dot(u)).normalize();
+          next.nodes[c.n[1]] = mid.addScaledVector(up, r - Math.sqrt(Math.max(0, r * r - half * half))).toArray();
+        }
+        delete c.radius;
+        if (input("fixSize").checked) c.radius = r;
+        return c.n;
       });
     if (k === "relation")
       return edit((next, c) => {

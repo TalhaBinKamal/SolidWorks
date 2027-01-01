@@ -25,14 +25,14 @@ const accept = async (value) => {
   await p.keyboard.press("Enter");
   await p.waitForSelector("#md-input", { state: "hidden" });
 };
-const drag = async (locator, dx, dy) => {
+const drag = async (locator, dx, dy, button = "left") => {
   const box = await p.locator(locator).boundingBox();
   const x = box.x + box.width / 2,
     y = box.y + box.height / 2;
   await p.mouse.move(x, y);
-  await p.mouse.down();
+  await p.mouse.down({ button });
   await p.mouse.move(x + dx, y + dy, { steps: 3 });
-  await p.mouse.up();
+  await p.mouse.up({ button });
 };
 try {
   await load();
@@ -40,12 +40,15 @@ try {
   const before = await saved();
   const axis = () => p.locator("#axis").innerHTML();
   const initialAxis = await axis();
+  // The left button draws a selection box, as on the desktop.
   await drag("#gl", 85, -55);
+  assert.equal(await axis(), initialAxis);
+  await drag("#gl", 85, -55, "middle");
   assert.notEqual(await axis(), initialAxis);
   assert.match(await p.innerText("#viewname"), /Custom/);
   assert.deepEqual(await saved(), before);
   await p.click('[data-act="Previous View"]');
-  console.log("Left-drag rotates the 3D view without changing the part.");
+  console.log("Left-drag selects and middle-drag rotates the 3D view without changing the part.");
 
   await section();
   await drag('#section-gizmo [data-key="offset"] path', -32, 14);

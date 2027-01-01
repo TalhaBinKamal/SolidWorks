@@ -1,5 +1,6 @@
 import * as T from "three";
 import { arcGeometry } from "./dimensions";
+import { constructForm, formCurve, lawEntity, formPart, sweepFrom, toBezier } from "./curveForms";
 
 const tau = 2 * Math.PI,
   eps = 1e-6;
@@ -25,6 +26,11 @@ export function arc(a, r, start, delta) {
   return { ...segment(polar(a, r, start), end, "arc"), x3: mid[0], y3: mid[1] };
 }
 function splineCurve(e) {
+  if (e.form) {
+    const { at } = formCurve(e);
+    const getPoint = (t) => new T.Vector3(...at(t), 0);
+    return { getPoint, getPoints: (n) => seq(n, getPoint) };
+  }
   return new T.CatmullRomCurve3(
     e.controls.map(([x, y]) => new T.Vector3(x, y, 0)),
     !!e.closed,
@@ -48,7 +54,7 @@ function ellipseCurve(e) {
 export function offsetSpline(e, d) {
   const ellipse = e.kind === "ellipse";
   const closed = ellipse || !!e.closed;
-  const spans = ellipse ? 4 : e.controls.length - (closed ? 0 : 1);
+  const spans = ellipse ? 4 : e.form ? formCurve(e).spans : e.controls.length - (closed ? 0 : 1);
   if (spans < (closed ? 3 : 1) || !Number.isFinite(d) || !d)
     throw Error("Choose a valid curve and a nonzero distance.");
   const curve = ellipse ? ellipseCurve(e) : splineCurve(e);
@@ -148,6 +154,7 @@ export function trace(e) {
       .getPoints(96)
       .map((p) => p.toArray());
   if (e.kind === "spline") {
+    if (e.form) return seq(Math.max(24, (e.form === "law" && e.law.type !== "ellipse" ? 12 : 32) * formCurve(e).spans), formCurve(e).at);
     return splineCurve(e)
       .getPoints(Math.max(16, (e.fitted ? 4 : 16) * e.controls.length))
       .map((p) => [p.x, p.y]);
@@ -201,6 +208,10 @@ export const sketchTools = {
   "Centerpoint Arc": ["Center", "Start", "End direction"],
   "Tangent Arc": ["Line or arc endpoint", "End"],
   Ellipse: ["Center", "First radius", "Second radius"],
+  "Partial Ellipse": ["Center", "First radius", "Second radius and start", "End direction"],
+  Parabola: ["Focus", "Apex", "Start", "End"],
+  "Jog Line": ["Point on a line", "Opposite corner of the jog"],
+  Conic: ["Start", "End", "Top vertex", "Bulge (rho)"],
   Spline: [
     "Fit points · Enter or double-click to finish · Click the start to close",
   ],
@@ -219,6 +230,7 @@ export function construct(tool, p, sk, closed = false, sides = 6) {
   if (!b || distance(a, b) < eps) fail("Pick distinct points.");
   if (tool === "Spline") return { kind: "spline", controls: p, closed };
   if (tool === "Midpoint Line") return segment(add(a, sub(a, b)), b);
+  if (constructForm[tool]) return constructForm[tool](p);
   const u = unit(a, b),
     v = normal(u),
     r = distance(a, b);
@@ -296,7 +308,7 @@ export function construct(tool, p, sk, closed = false, sides = 6) {
       tool === "Parallelogram" ? "parallelogram" : "rectangle",
     );
   }
-  const delta = wrap(angle(a, c) - angle(a, b) + Math.PI) - Math.PI;
+  const delta = tool.startsWith("Centerpoint") ? sweepFrom(b, angle(a, b), angle(a, c)) : 0;
   const g = tool.startsWith("Centerpoint")
     ? { a, r, start: angle(a, b), delta }
     : arcGeometry({ ...segment(a, b), x3: c[0], y3: c[1] });
@@ -363,6 +375,11 @@ function curvePiece(at, t, u) {
   }
   return { kind: "spline", closed: false, fitted: true, controls };
 }
+// A trimmed ellipse stays an ellipse, with a start and an end.
+function ellipsePart(e, t, u) {
+  const [c, a, b] = e.controls, p = sub(a, c), q = sub(b, c), rx = Math.hypot(...p), ry = Math.hypot(...q);
+  return lawEntity({ type: "ellipse", rx, ry, start: tau * t, delta: tau * (u - t) }, ([x, y]) => add(add(c, p, x / rx), q, y / ry));
+}
 const isCurve = (e) => e.kind === "ellipse" || e.kind === "spline";
 function smoothEdge(e) {
   const curve = e.kind === "ellipse" ? ellipseCurve(e) : splineCurve(e);
@@ -402,9 +419,35 @@ function smoothEdge(e) {
     samples,
     at,
     param,
-    part: (t, u) => curvePiece(at, t, u),
+    part: (t, u) => {
+      if (e.kind === "ellipse") return ellipsePart(e, t, u);
+      if (e.form) return formPart(e, t, u);
+      if (e.fitted || closed) return curvePiece(at, t, u);
+      return formPart({ form: "bezier", controls: toBezier(at, e.controls.length - 1) }, t, u);
+    },
     // Continue straight along the end direction to the nearest boundary.
     extend(atStart, boundaries) {
+      if (e.form && e.form !== "bezier") {
+        // A curve with a rule carries on along itself.
+        const { at: on, spans } = formCurve(e), top = e.law?.type === "ellipse" ? tau / Math.abs(e.law.delta) - 1 : e.form === "conic" ? 0.45 : 2;
+        const n = Math.max(200, Math.ceil(spans * top) * 8), walk = (k) => on(atStart ? -k * top : 1 + k * top);
+        const tail = { smooth: true, samples: seq(n, walk), at: walk };
+        let low = Infinity;
+        for (const m of boundaries)
+          for (const q of intersections(tail, m)) {
+            const u = m.param(q);
+            if (u < -eps || u > 1 + eps) continue;
+            const i = tail.samples.reduce((a, s, k) => (distance(s, q) < distance(tail.samples[a], q) ? k : a), 0);
+            let lo = Math.max(0, i - 1) / n, hi = Math.min(n, i + 1) / n;
+            for (let k = 0; k < 80; k++) {
+              const x = lo + (hi - lo) / 3, y = hi - (hi - lo) / 3;
+              if (distance(q, walk(x)) < distance(q, walk(y))) hi = y; else lo = x;
+            }
+            if (lo * top > 1e-6) low = Math.min(low, lo * top);
+          }
+        if (low === Infinity) throw Error("No intersecting boundary in that direction.");
+        return atStart ? formPart(e, -low, 1) : formPart(e, 0, 1 + low);
+      }
       const end = atStart ? 0 : 1,
         p = at(end),
         inner = at(atStart ? 1e-5 : 1 - 1e-5);
@@ -423,6 +466,12 @@ function smoothEdge(e) {
         }
       if (reach === Infinity)
         throw Error("No intersecting boundary in that direction.");
+      if (!e.fitted) {
+        // Keep the points and add one where the curve meets the boundary.
+        const list = e.form ? e.controls : toBezier(at, e.controls.length - 1);
+        const tip = add(p, v, reach), rest = [1, 2].map((k) => add(p, v, (reach * k) / 3));
+        return { kind: "spline", form: "bezier", closed: false, controls: atStart ? [tip, rest[1], rest[0], ...list] : [...list, ...rest, tip] };
+      }
       const along = (t) =>
         t < 0 ? add(at(0), v, -t) : t > 1 ? add(at(1), v, t - 1) : at(t);
       return atStart

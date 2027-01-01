@@ -122,7 +122,7 @@ export function entityEditor(sk, id, unit) {
       copy.entities[sk.entities.indexOf(source)] = e;
       // A moved corner turns a regular shape into a free polygon.
       if (
-        e.form &&
+        e.form && e.points &&
         e.points.some((p, i) => distance(p, source.points[i]) > 1e-9)
       )
         delete e.form;

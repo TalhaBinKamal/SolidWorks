@@ -87,10 +87,12 @@ export const flyouts = {
   ],
   Circle: ["Circle", "Perimeter Circle"],
   "3 Point Arc": ["Centerpoint Arc", "Tangent Arc", "3 Point Arc"],
+  Spline: ["Spline", "Equation Driven Curve"],
+  Ellipse: ["Ellipse", "Partial Ellipse", "Parabola", "Conic"],
   Polygon: ["Regular Polygon", "Polygon"],
   "Sketch Fillet": ["Sketch Fillet", "Sketch Chamfer"],
   "Convert Entities": ["Convert Entities", "Convert Selected Edges"],
-  "Trim Entities": ["Trim Entities", "Extend Entities", "Split Entities"],
+  "Trim Entities": ["Trim Entities", "Extend Entities", "Split Entities", "Jog Line"],
   "Linear Sketch Pattern": ["Linear Sketch Pattern", "Circular Sketch Pattern"],
   "Move Entities": [
     "Move Entities",

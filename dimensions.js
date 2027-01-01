@@ -118,7 +118,7 @@ export function pickReference(sk, p, tol, support = []) {
     }
   }
   const ends = (e) =>
-    e.fitted ? (e.closed ? [] : [0, e.controls.length - 1]) : null;
+    e.form === "bezier" && !sk.handles ? e.controls.map((_, i) => i).filter((i) => i % 3 === 0) : e.fitted ? (e.closed ? [] : [0, e.controls.length - 1]) : null;
   consider({ type: "origin", a: [0, 0] });
   for (const e of sk.entities) {
     const id = e.id;

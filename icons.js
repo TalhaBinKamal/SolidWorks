@@ -403,6 +403,7 @@ const ICONS = {
     <circle cx="13" cy="13" r="5" fill="#d8ecff" stroke="#1d5ca8" stroke-width="1.5"/>
     <line x1="17" y1="17" x2="25" y2="25" stroke="#42546b" stroke-width="2.8" stroke-linecap="round"/>
   `,
+  "Rotate View": `<path d="M25 11A11 11 0 1 0 26 20" fill="none" stroke="#1d62b8" stroke-width="2.6"/><path d="M27 4V13H18Z" fill="#1d62b8"/>`,
   "Zoom to Area": `
     <rect x="4" y="4" width="14" height="12" fill="#ffebad" fill-opacity=".5" stroke="#b87e1b" stroke-width="1.4" stroke-dasharray="2.5 1.5"/>
     <circle cx="16" cy="16" r="5.5" fill="#d8ecff" stroke="#1d5ca8" stroke-width="1.5"/>

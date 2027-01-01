@@ -212,12 +212,12 @@ try {
   await at(9, 14.4);
   s = await sk();
   assert.ok(
-    s.entities.some((e) => e.fitted && Math.abs(e.controls.at(-1)[0] - 40) < 1e-6),
+    s.entities.some((e) => e.form === "bezier" && Math.abs(e.controls.at(-1)[0] - 40) < 1e-6),
     "The spline reaches the line",
   );
   assert.equal(s.relations.filter((r) => r.type === "Offset").length, 1);
   assert.equal(
-    s.entities.filter((e) => e.fitted && e.controls.at(-1)[0] > 35).length,
+    s.entities.filter((e) => (e.fitted || e.form) && e.controls.at(-1)[0] > 35).length,
     2,
     "The offset follows the extended spline",
   );

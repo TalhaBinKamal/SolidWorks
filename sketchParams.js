@@ -1,6 +1,27 @@
 import { arcGeometry } from "./dimensions";
 import { arc } from "./sketchCurves";
 import { nextEntId } from "./sketcher";
+import { lawPose, setLaw } from "./curveForms";
+
+const formTitles = { parabola: "Parabola", conic: "Conic", bezier: "Spline" };
+const formName = (e) => e.law ? (e.law.type === "ellipse" ? "Partial Ellipse" : "Equation Driven Curve") : formTitles[e.form];
+const turn360 = (a) => ((a % 360) + 360) % 360;
+// The ellipse of an arc in sketch coordinates. Scaling the curve scales its radii.
+function ellipseArc(e) {
+  const pose = lawPose(e), c = pose([0, 0]), u = pose([1, 0]), k = hypot(u[0] - c[0], u[1] - c[1]);
+  return { c, k, rx: e.law.rx * k, ry: e.law.ry * k, ang: turn360(Math.atan2(u[1] - c[1], u[0] - c[0]) * DEG) };
+}
+// Copies keep the same rule as the curve they came from.
+function reshape(sk, ent, fn, seen = new Set()) {
+  if (seen.has(ent.id)) return;
+  seen.add(ent.id);
+  fn(ent);
+  for (const r of sk?.relations || [])
+    if (["Symmetric", "Pattern"].includes(r.type) && r.a === ent.id) {
+      const copy = sk.entities.find((e) => e.id === r.b);
+      if (copy?.form === ent.form) reshape(sk, copy, fn, seen);
+    }
+}
 
 const DEG = 180 / Math.PI;
 const RAD = Math.PI / 180;
@@ -148,6 +169,25 @@ export function getEntityParams(ent) {
       ],
     };
   }
+  if (ent.form === "conic")
+    return { title: "Conic", icon: "Conic", kind: ent.kind, fields: [{ key: "rho", label: "Rho", value: ent.rho, unit: "num", min: 0.05, max: 0.95, primary: true }] };
+  if (ent.law?.type === "ellipse") {
+    const { c, rx, ry, ang } = ellipseArc(ent);
+    return {
+      title: "Partial Ellipse",
+      icon: "Partial Ellipse",
+      kind: ent.kind,
+      fields: [
+        { key: "rx", label: "First Radius", value: rx, unit: "len", min: 0.05, primary: true },
+        { key: "ry", label: "Second Radius", value: ry, unit: "len", min: 0.05, primary: true },
+        { key: "start", label: "Start Angle", value: turn360(ent.law.start * DEG), unit: "deg" },
+        { key: "sweep", label: "Sweep", value: Math.abs(ent.law.delta) * DEG, unit: "deg" },
+        { key: "cx", label: "Center X", value: c[0], unit: "len" },
+        { key: "cy", label: "Center Y", value: c[1], unit: "len" },
+        { key: "ang", label: "Angle", value: ang, unit: "deg" },
+      ],
+    };
+  }
   if (ent.kind === "ellipse" && ent.controls?.length >= 3) {
     const [c, p1, p2] = ent.controls;
     const rx = hypot(p1[0] - c[0], p1[1] - c[1]);
@@ -247,6 +287,26 @@ function syncExistingOriginDim(sk, ent, kind, coord) {
 
 export function applyEntityParam(sk, ent, key, val, { addDim = false } = {}) {
   if (!ent || !Number.isFinite(val)) return false;
+
+  if (key === "rho" && ent.form === "conic") {
+    reshape(sk, ent, (e) => { e.rho = Math.min(0.95, Math.max(0.05, val)); });
+    return true;
+  }
+  if (ent.law?.type === "ellipse") {
+    const { c, k, ang } = ellipseArc(ent);
+    if (key === "cx" || key === "cy") {
+      const d = key === "cx" ? [val - c[0], 0] : [0, val - c[1]];
+      ent.controls = ent.controls.map((p) => [p[0] + d[0], p[1] + d[1]]);
+    } else if (key === "ang") {
+      const t = (val - ang) * RAD, cos = Math.cos(t), sin = Math.sin(t);
+      ent.controls = ent.controls.map(([x, y]) => [c[0] + cos * (x - c[0]) - sin * (y - c[1]), c[1] + sin * (x - c[0]) + cos * (y - c[1])]);
+    } else {
+      const law = ent.law, sweep = Math.min(359.9, Math.max(0.1, Math.abs(val)));
+      const patch = key === "start" ? { start: val * RAD } : key === "sweep" ? { delta: sweep * RAD * (Math.sign(law.delta) || 1) } : { [key]: Math.max(0.05, val) / k };
+      reshape(sk, ent, (e) => setLaw(e, patch));
+    }
+    return true;
+  }
 
   if (ent.kind === "circle") {
     if (key === "r" || key === "d") {

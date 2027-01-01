@@ -8,6 +8,7 @@ import {
   arc,
 } from "./sketchCurves";
 import { arcGeometry } from "./dimensions";
+import { formPoints, jogLine } from "./curveForms";
 import { arcPath, dimensionSvg, referenceSvg, driveDimension, measureDimension, resolveReference } from "./dimensions";
 import {
   analyseSketch,
@@ -716,10 +717,11 @@ export function mirrorSketchEntities(sketch, targetIds, axis = null) {
       id: nextEntId(sketch),
     };
     sketch.entities.push(copy);
-    if (linked && (s.kind === copy.kind) && !s.fitted &&
-      !sketch.relations.some((r) => isGenerated(r) && r.b === s.id))
+    const redrawn = (s.fitted && !s.law) || sketch.relations.some((r) => isGenerated(r) && r.b === s.id);
+    if (linked && s.kind === copy.kind)
       sketch.relations.push({
         type: "Symmetric",
+        ...(redrawn && { generated: true }),
         a: s.id,
         b: copy.id,
         ends: true,
@@ -1099,8 +1101,17 @@ export function hitTestSketchEntity(sketch, pt, tol = 2.5) {
   return null;
 }
 
+// The straight line under a picked point.
+export function jogTarget(sketch, p, tol = 1e-3) {
+  const line = sketch?.entities.find((e) => (e.kind === "line" || e.kind === "centerline") && distSeg(p, [e.x1, e.y1], [e.x2, e.y2]) <= tol);
+  if (!line) throw Error("Start the jog on a line.");
+  return line;
+}
+
 // Internal samples of a fitted offset are not user-placed snap targets.
 function visibleControls(e) {
+  const list = e.kind === "spline" && formPoints(e);
+  if (list) return list.map((i) => e.controls[i]);
   if (!e.fitted) return e.controls;
   return e.closed ? [] : [e.controls[0], e.controls.at(-1)];
 }
@@ -1249,7 +1260,13 @@ export function renderSketchSvg({
       return `<path d="M${x - 4} ${y - 4}l8 8m0 -8l-8 8" stroke="${color}" stroke-width="${sw}"/>`;
     }
     if (e.controls) {
-      const markers = visibleControls(e)
+      // A selected curve shows the handles that steer it.
+      const handles = isSel && e.form === "bezier" ? e.controls.flatMap((q, i) => {
+        if (i % 3 === 0) return [];
+        const [x, y] = pt(q), [u, v] = pt(e.controls[i % 3 === 1 ? i - 1 : i + 1]);
+        return [`<path d="M${u} ${v}L${x} ${y}" stroke="#8a97a8" stroke-width="1"/><rect x="${x - 3}" y="${y - 3}" width="6" height="6" fill="#fff" stroke="${color}"/>`];
+      }).join("") : isSel && ["conic", "parabola"].includes(e.form) ? `<polyline points="${e.controls.map(pt).join(" ")}" fill="none" stroke="#8a97a8" stroke-dasharray="4 3"/>` : "";
+      const markers = handles + visibleControls(e)
         .map((q) => {
           const [x, y] = pt(q);
           return `<circle cx="${x}" cy="${y}" r="2.5" fill="${color}"/>`;
@@ -1417,12 +1434,15 @@ export function renderSketchSvg({
       const pts = [...points, cursor];
       let entity;
       try {
-        entity = construct(tool, pts, sketch);
+        if (tool === "Jog Line") {
+          const line = jogTarget(sketch, pts[0]);
+          str += jogLine(line, pts[0], pts[1]).map(renderEntity).join("");
+        } else entity = construct(tool, pts, sketch);
       } catch {
         /* Incomplete preview */
       }
       if (entity) str += renderEntity(entity);
-      else
+      else if (tool !== "Jog Line")
         str += `<polyline points="${pts.map(pt).join(" ")}" fill="none" stroke="#1460bb" stroke-width="1.5"/>`;
       dimLabel = sketchTools[tool][points.length] || sketchTools[tool][0];
       if (entity?.kind === "slot")
