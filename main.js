@@ -6,10 +6,11 @@ import { solidPicker } from "./blendPicker";
 import { openBlendPanel, selectionBox } from "./blendPanel";
 import { sketchPicker } from "./sketchCorners";
 import { propertyInputs } from "./propertyInputs";
-import { featureId, independentCopy, linkInstance, inputSketches } from "./featureLinks";
+import { featureId, independentCopy, linkInstance, inputSketches, place } from "./featureLinks";
 import { attach, attachPlane, propagate, numberOperations, extrudeEnds, planeFrom, planeKinds, planeFrame } from "./featureRefs";
 import { settleMates, placedByHand } from "./mates";
 import { dimxpertCommand, drawScheme, schemeRows, removeDim } from "./dimxpert";
+import { sheetsOf, sheetName, sheetDocs, openSheet, addSheet, deleteSheet, renameSheet, moveSheet, copySheet } from "./drawingSheets";
 import { configList, activeConfiguration, switchConfiguration, addConfiguration, renameConfiguration, deleteConfiguration } from "./configurations";
 import { clearance } from "./molds";
 import * as assembly from "./assembly";
@@ -1737,7 +1738,7 @@ const ribbons = {
 
 const drawingRibbons = {
   "View Layout":
-    "Standard 3 View,Model View,Projected View,Auxiliary View,|,Section View:Section Line,Broken-out Section,Break,Detail View,Crop View,|,Sheet Format,FileProperties,|,Export PNG:Save,Export SVG:Export STL,Print",
+    "Standard 3 View,Model View,Projected View,Auxiliary View,|,Section View:Section Line,Aligned Section,Broken-out Section,Break,Detail View,Crop View,Alternate Position View,|,Sheet Format,Add Sheet,FileProperties,|,Export PNG:Save,Export SVG:Export STL,Print",
   Annotation:
     "Smart Dimension,Model Items,Note,Balloon,Auto Balloon,|,Surface Finish,Weld Symbol,Hole Callout,|,Geometric Tolerance,Datum Feature,Datum Target,|,Area Hatch,Revision Symbol,Revision Cloud,|,Center Mark,Centerline,|,BOM Table,Hole Table,Revision Table,General Table,|,Select,Delete",
   Sketch:
@@ -2120,7 +2121,8 @@ function ui() {
 
   // Bottom-right sheet / motion study tabs
   $("#motion-tabs").innerHTML = inDrw
-    ? `<button type="button" class="mtab active" data-act="Sheet Format">Sheet1 (${escape(ensureDrawing().format)})</button>`
+    ? sheetsOf(ensureDrawing()).map((s, i) => `<button type="button" class="mtab ${i === (ensureDrawing().active || 0) ? "active" : ""}" data-act="sheet:${i}" title="Double-click to rename. Right-click for more.">${escape(sheetName(ensureDrawing(), i))}</button>`).join("")
+      + '<button type="button" class="mtab" data-act="Add Sheet" title="Add Sheet">+</button>'
     : `<button type="button" class="mtab active" data-mtab="Model">Model</button>
        <button type="button" class="mtab" data-mtab="3D Views">3D Views</button>
        <button type="button" class="mtab" data-mtab="Motion Study 1">Motion Study 1</button>`;
@@ -2138,7 +2140,7 @@ function ui() {
     else statusEl.classList.add("under-defined");
   } else {
     statusEl.textContent = inDrw
-      ? `Editing Sheet1  |  Scale ${ensureDrawing().scale}`
+      ? `Editing ${sheetName(ensureDrawing(), ensureDrawing().active || 0)}  |  Scale ${ensureDrawing().scale}`
       : tab === "Assembly" || doc.docType === "Assembly"
         ? "Editing Assembly"
         : "Editing Part";
@@ -2224,7 +2226,10 @@ function tree() {
     });
     if (rootOpen) {
       html += row2d("Annotations", "Folder", "Annotation", { indent: 1 });
-      html += row2d(`Sheet1 (${drw.format})`, "Sheet Format", "Sheet Format", {
+      const at = drw.active || 0, all = sheetsOf(drw);
+      const others = (from, to) => all.slice(from, to).map((s, k) => row2d(`${sheetName(drw, from + k)} (${s.format})`, "Sheet Format", "sheet:" + (from + k), { indent: 1 })).join("");
+      html += others(0, at);
+      html += row2d(`${sheetName(drw, at)} (${drw.format})`, "Sheet Format", "Sheet Format", {
         indent: 1,
         twisty: sheetOpen ? "▾" : "▸",
         twistyId: "sheet1",
@@ -2242,6 +2247,7 @@ function tree() {
           });
         });
       }
+      html += others(at + 1);
     }
     $("#tree").innerHTML = html;
     return;
@@ -7117,12 +7123,77 @@ const DRW_TOOLS = [
 ];
 let sheetPending = null,
   sheetState = "";
-function sheetApp() {
+// The bodies of another configuration, built beside the open one.
+function configMeshes(name) {
+  const copy = structuredClone(doc);
+  if (name !== activeConfiguration(copy)) {
+    if (!configList(copy).some((c) => c.name === name)) throw Error(`The configuration ${name} of an alternate position no longer exists.`);
+    switchConfiguration(copy, name, (f) => featureId(copy, f));
+  }
+  return copy.items.flatMap((f, i) => {
+    if (f.hidden || line(f) || isSurface(f)) return [];
+    const mesh = new T.Mesh(evaluate(f).geometry);
+    mesh.userData.id = i;
+    return [mesh];
+  });
+}
+// Save a moved component as a new configuration and return to the open one.
+function newPosition(name, parts, move, turn) {
+  const indices = parts.map((f) => doc.items.indexOf(f)), home = activeConfiguration(doc);
+  const copy = structuredClone(doc), id = (f) => featureId(copy, f);
+  addConfiguration(copy, name, "", id);
+  const before = JSON.stringify(copy);
+  const box = new T.Box3();
+  for (const o of model.children) if (indices.includes(o.userData.id)) box.union(new T.Box3().setFromObject(o));
+  const c = box.getCenter(new T.Vector3()), rad = turn.map(T.MathUtils.degToRad);
+  const delta = new T.Matrix4().makeTranslation(...c.clone().add(new T.Vector3(...move)))
+    .multiply(new T.Matrix4().makeRotationFromEuler(new T.Euler(...rad, "ZYX"))).multiply(new T.Matrix4().makeTranslation(...c.negate()));
+  for (const i of indices) place(copy.items[i], delta);
+  settleMates(copy, { pinned: placedByHand(before, copy) });
+  if (copy.mates?.some((m) => m.error)) throw Error("The mates do not allow this position. Try another component or move.");
+  switchConfiguration(copy, home, id);
+  change(() => {
+    doc.configurations = copy.configurations;
+    doc.lastFeatureId = copy.lastFeatureId;
+    copy.items.forEach((f, i) => { if (f.cadId) doc.items[i].cadId = f.cadId; });
+  });
+}
+function showSheet(i) {
+  openSheet(ensureDrawing(), i);
+  drwSel = -1;
+  drwTool = "";
+  drwPts = [];
+  sheetState = "";
+  autosave();
+  ui();
+  fitSheet2d();
+}
+function sheetAction(action, i) {
+  if (propOpen) return notice("Finish or cancel the current command first.");
   const drw = ensureDrawing();
+  if (!action) return i === (drw.active || 0) ? undefined : showSheet(i);
+  if (action === "rename")
+    return openPropertyManager("Rename Sheet", [{ title: "Sheet", fields: { name: { label: "Name", value: sheetName(drw, i) } } }],
+      (v) => runSheet(() => { renameSheet(structuredClone(ensureDrawing()), i, v.name); change(() => renameSheet(ensureDrawing(), i, v.name)); }), { icon: "Sheet Format" });
+  runSheet(() => {
+    const run = { add: (d) => addSheet(d, createDefaultDrawing(d.format)), copy: (d) => copySheet(d, i), delete: (d) => deleteSheet(d, i), left: (d) => moveSheet(d, i, -1), right: (d) => moveSheet(d, i, 1) }[action];
+    run(structuredClone(drw));
+    change(() => run(ensureDrawing()));
+    showSheet(ensureDrawing().active || 0);
+  });
+}
+// Sheets that are not open may be out of date.
+function refreshAllSheets() {
+  refreshDrawing();
+  const drw = ensureDrawing();
+  sheetsOf(drw).forEach((s, i) => { if (i !== (drw.active || 0)) sheetViews.refreshSheet(sheetApp(s)); });
+}
+function sheetApp(drw = ensureDrawing()) {
   return {
     doc, drw, pending: sheetPending, unit: activeUnit(), tol: drwCam.w * 0.007, notice,
     format: SHEET_FORMATS[drw.format] || SHEET_FORMATS["A3 (ISO)"],
     meshes: () => model.children.filter((o) => o.isMesh && o.visible),
+    configMeshes, newPosition,
     commit(run) {
       change(run);
       renderSheet2d();
@@ -7151,7 +7222,7 @@ function sheetApp() {
 function refreshDrawing(force) {
   const drw = ensureDrawing();
   if (!drw.entities.some((e) => e.type === "Model View" || e.linked)) return;
-  const state = JSON.stringify([doc.items, drw.scale]);
+  const state = JSON.stringify([doc.items, drw.scale, doc.configurations]);
   if (state === sheetState && !force) return;
   sheetState = state;
   const problems = sheetViews.refreshSheet(sheetApp());
@@ -7425,24 +7496,28 @@ function editDrawingEntity(idx) {
 
 // Print the entire sheet without the zoom transform, grid or selection.
 async function printSheet() {
-  const svg = buildStandaloneSvg(doc);
-  const fmt = SHEET_FORMATS[ensureDrawing().format];
-  const image = new Image();
-  const url = URL.createObjectURL(new Blob([svg], {type:"image/svg+xml"}));
-  image.id = "print-sheet";
-  image.src = url;
+  refreshAllSheets();
+  const pages = sheetDocs(doc).map((sheet, i) => {
+    const fmt = SHEET_FORMATS[sheet.drawing.format] || SHEET_FORMATS["A3 (ISO)"], image = new Image();
+    image.src = URL.createObjectURL(new Blob([buildStandaloneSvg(sheet)], {type:"image/svg+xml"}));
+    image.id = "print-sheet" + (i || "");
+    image.className = "print-sheet";
+    return { image, rule: `@page sheet${i} { size: ${fmt.w}mm ${fmt.h}mm; margin: 0; } #${image.id} { page: sheet${i}; }` };
+  });
   const style = document.createElement("style");
-  style.textContent = `@page { size: ${fmt.w}mm ${fmt.h}mm; margin: 0; }`;
+  style.textContent = pages.map((p) => p.rule).join("\n");
   try {
-    await image.decode();
-    document.body.append(image, style);
+    await Promise.all(pages.map((p) => p.image.decode()));
+    document.body.append(...pages.map((p) => p.image), style);
     window.print();
   } catch {
     notice("Could not print the sheet. Export SVG or PNG instead.");
   } finally {
-    image.remove();
+    for (const { image } of pages) {
+      image.remove();
+      URL.revokeObjectURL(image.src);
+    }
     style.remove();
-    URL.revokeObjectURL(url);
   }
 }
 
@@ -7822,7 +7897,7 @@ sheet2d.addEventListener("pointermove", (e) => {
       ent.x2 = o.x2 + dx;
       ent.y2 = o.y2 + dy;
     } else if (ent.p1 && ent.p2) {
-      for (const key of ["p1", "p2", "p3"]) {
+      for (const key of ["p1", "p2", "p3", "bend"]) {
         if (o[key]) ent[key] = [o[key][0] + dx, o[key][1] + dy];
       }
     } else if ("ox" in ent) {
@@ -9221,6 +9296,8 @@ function act(n) {
   }
 
   // Standalone 2D Drawing entity selection from tree
+  if (/^sheet:/.test(n)) return sheetAction(n.split(":")[2], +n.split(":")[1]);
+  if (n === "Add Sheet") return sheetAction("add");
   if (n.startsWith("ent")) {
     drwSel = +n.slice(3);
     if (ensureDrawing().entities[drwSel]?.dimension && !propOpen)
@@ -9427,6 +9504,7 @@ function act(n) {
     if (n === "Standard 3 View") return insertModelViews2d(true);
     if (n === "Model View") return insertModelViews2d(false);
     if (n === "Model Items") return runSheet(() => sheetViews.modelItems(sheetApp()));
+    if (n === "Alternate Position View") return runSheet(() => sheetViews.alternatePosition(sheetApp(), ensureDrawing().entities[drwSel]));
     if (n === "Auto Balloon") return runSheet(() => sheetViews.autoBalloon(sheetApp(), ensureDrawing().entities[drwSel]));
     if (["Hole Table", "Revision Table", "General Table"].includes(n)) return runSheet(() => sheetViews.sheetTable(sheetApp(), n, ensureDrawing().entities[drwSel]));
     if (n === "Sheet Format") {
@@ -10757,6 +10835,24 @@ document.addEventListener("click", (e) => {
   if (actEl) act(actEl.dataset.act);
 });
 
+const sheetTab = (e) => isDrawingDoc() && e.target.closest('[data-act^="sheet:"]')?.dataset.act;
+$("#motion-tabs").addEventListener("dblclick", (e) => sheetTab(e) && act(sheetTab(e) + ":rename"));
+for (const el of [$("#motion-tabs"), $("#tree")])
+  el.addEventListener("contextmenu", (e) => {
+    const own = e.target.closest('#tree [data-act="Sheet Format"]') && isDrawingDoc() && "sheet:" + (ensureDrawing().active || 0);
+    const key = sheetTab(e) || own;
+    if (!key) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    closePopups();
+    const menu = document.createElement("div");
+    menu.id = "ctx-menu";
+    menu.innerHTML = [["Add Sheet", "Add Sheet", "Add Sheet"], ["Copy", "Duplicate", key + ":copy"], ["Rename", "Annotation", key + ":rename"], ["Move Left", "Undo", key + ":left"], ["Move Right", "Redo", key + ":right"], ["Delete", "Delete", key + ":delete"]]
+      .map(([label, icon, action]) => `<button type="button" data-act="${action}">${ico(icon)}<span>${label}</span></button>`).join("");
+    document.body.append(menu);
+    menu.style.left = Math.min(window.innerWidth - menu.offsetWidth - 8, e.clientX) + "px";
+    menu.style.top = Math.min(window.innerHeight - menu.offsetHeight - 8, e.clientY) + "px";
+  }, true);
 $("#tree").ondblclick = () => {
   if (measuring || modal.open || !modifyDimEl.hidden) return;
   if (isDrawingDoc()) {
@@ -10779,10 +10875,10 @@ function downloadBlob(blob, fileName) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
-async function captureExportCanvas(captureMode = "auto") {
+async function captureExportCanvas(captureMode = "auto", source = doc) {
   if (isDrawingDoc()) {
-    const svgText = buildStandaloneSvg(doc);
-    const fmt = SHEET_FORMATS[ensureDrawing().format] || SHEET_FORMATS["A3 (ISO)"];
+    const svgText = buildStandaloneSvg(source);
+    const fmt = SHEET_FORMATS[source.drawing.format] || SHEET_FORMATS["A3 (ISO)"];
     const scalePx = 5;
     const w = Math.round(fmt.w * scalePx);
     const h = Math.round(fmt.h * scalePx);
@@ -10966,6 +11062,7 @@ function openSaveAsDialog(initialFormatId) {
       const massInfo = meshes.length ? massProperties(meshes, doc.material) : null;
 
       notice(`Exporting ${fileName}.${fmtMeta?.ext || formatId}...`);
+      if (isDrawingDoc()) refreshAllSheets();
       exportDocument({
         formatId,
         fileName,

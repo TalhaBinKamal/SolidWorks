@@ -70,14 +70,48 @@ function onRing(ring, [x1, y1, x2, y2], tol) {
   return near(x1, y1) && near(x2, y2) && near((x1 + x2) / 2, (y1 + y2) / 2);
 }
 
+// Cut one body with a plane, and hatch what the plane meets.
+function slice(g, n, o) {
+  const x = new V(...(Math.abs(n.y) > 0.9 ? [1, 0, 0] : [0, 1, 0])).cross(n).normalize();
+  const frame = new M().makeBasis(x, n.clone().cross(x), n).setPosition(o);
+  return sliceMesh(new T.Mesh(g), frame).loops.map(({ loop }) => loop.map((p) => new V(p.x, p.y, 0).applyMatrix4(frame)));
+}
+function cutAt(g, n, o, hatch, flat) {
+  const off = Array.from({ length: g.attributes.position.count }, (_, i) => new V().fromBufferAttribute(g.attributes.position, i).sub(o).dot(n));
+  if (Math.min(...off) > -1e-6) return null;
+  if (Math.max(...off) <= 1e-6) return g;
+  if (hatch) for (const loop of slice(g, n, o)) hatch.push(loop.map(flat));
+  return planeCut(g, n, o, false);
+}
+// An aligned section looks square at each leg of a bent cutting line. What
+// lies along the second leg is turned about the bend, in line with the first.
+function bendCut(g, { origin, normal, bend }, hatch, flat) {
+  const o = new V(...bend.point), t1 = new V(...bend.first), t2 = new V(...bend.second), z = new V(...bend.axis);
+  const turn = new M().makeTranslation(...o).multiply(new M().makeRotationAxis(z, bend.angle)).multiply(new M().makeTranslation(...o.clone().negate()));
+  const a = cutAt(g, t1, o), b = cutAt(g, t2.clone().negate(), o);
+  const first = a && cutAt(a, new V(...normal), new V(...origin));
+  const second = b && cutAt(b, new V(...bend.normal), o);
+  // Hatch the part of each cutting plane that belongs to its leg.
+  for (const [n, away, move] of [[normal, t1], [bend.normal, t2.clone().negate(), turn]])
+    for (const loop of slice(g, new V(...n), o)) {
+      const kept = loop.flatMap((p, i) => {
+        const q = loop[(i + 1) % loop.length], d = p.clone().sub(o).dot(away), e = q.clone().sub(o).dot(away);
+        return [...(d <= 0 ? [p.clone()] : []), ...(d * e < 0 ? [p.clone().lerp(q, d / (d - e))] : [])];
+      });
+      if (kept.length > 2) hatch.push(kept.map((p) => flat(move ? p.applyMatrix4(move) : p)));
+    }
+  return [first, second && second.clone().applyMatrix4(turn)].filter((x) => x?.attributes.position.count);
+}
+
 // Project visible bodies. Lines come back in view units relative to the
 // middle of the model, with Y up.
-export function projectView(meshes, view) {
+// `other` gives the bodies of another configuration, for alternate positions.
+export function projectView(meshes, view, other, fixed) {
   const { x, y, z } = axes(view);
   const box = new T.Box3();
   for (const m of meshes) box.union(new T.Box3().setFromBufferAttribute(m.geometry.attributes.position));
   need(!box.isEmpty(), "Show a solid body to create a view.");
-  const mid = box.getCenter(new V()), size = box.getSize(new V()).length() || 1;
+  const mid = fixed || box.getCenter(new V()), size = box.getSize(new V()).length() || 1;
   const flat = (p) => [p.clone().sub(mid).dot(x), p.clone().sub(mid).dot(y)];
   const hatch = [], parts = [];
   let bodies = meshes.map((m) => m.geometry), rings = [];
@@ -89,16 +123,12 @@ export function projectView(meshes, view) {
   for (let g of bodies) {
     if (view.cut) {
       // Remove what lies between the viewer and the cutting plane.
-      const n = new V(...view.cut.normal), o = new V(...view.cut.origin);
-      const off = Array.from({ length: g.attributes.position.count }, (_, i) =>
-        new V().fromBufferAttribute(g.attributes.position, i).sub(o).dot(n));
-      if (Math.min(...off) > -1e-6) continue;
-      if (Math.max(...off) > 1e-6) {
-        const frame = new M().makeBasis(x, y, z).setPosition(o);
-        for (const { loop } of sliceMesh(new T.Mesh(g), frame).loops)
-          hatch.push(loop.map((p) => flat(new V(p.x, p.y, 0).applyMatrix4(frame))));
-        g = planeCut(g, n, o, false);
+      if (view.cut.bend) {
+        parts.push(...bendCut(g, view.cut, hatch, flat));
+        continue;
       }
+      g = cutAt(g, new V(...view.cut.normal), new V(...view.cut.origin), hatch, flat);
+      if (!g) continue;
     }
     parts.push(g);
   }
@@ -121,11 +151,17 @@ export function projectView(meshes, view) {
     return !bvh.raycastFirst(ray, T.DoubleSide);
   };
   const visible = [], hidden = [], thin = [], used = new Set();
+  // The two halves of an aligned section meet without an edge.
+  const seam = view.cut?.bend && [flat(new V(...view.cut.bend.point)), flat(new V(...view.cut.bend.point).add(new V(...view.cut.bend.axis)))];
+  const onSeam = (l) => seam && [l.slice(0, 2), l.slice(2)].every((p) => {
+    const d = [seam[1][0] - seam[0][0], seam[1][1] - seam[0][1]];
+    return Math.abs((p[0] - seam[0][0]) * d[1] - (p[1] - seam[0][1]) * d[0]) < size * 1e-4 + 2e-3;
+  });
   const add = (list, a, b) => {
     const line = [...flat(a), ...flat(b)].map(round);
     if (Math.hypot(line[0] - line[2], line[1] - line[3]) < size * 1e-4) return;
     const key = [line.slice(0, 2).join(), line.slice(2).join()].sort().join("|");
-    if (used.has(key)) return;
+    if (used.has(key) || onSeam(line)) return;
     used.add(key);
     // The edge of a broken-out section is a thin break line.
     (rings.some((r) => onRing(r, line, size * 2e-4 + 2e-3)) ? thin : list).push(line);
@@ -187,8 +223,16 @@ export function projectView(meshes, view) {
         circles.push(arc ? { ...circle, arc } : circle);
       }
     }
-  return { visible: joined(visible), hidden: joined(hidden), thin, circles, hatch, mid: mid.toArray().map(round) };
+  // Alternate positions show only what differs, in phantom lines.
+  const alternate = [], same = new Set([...visible, ...hidden].map((l) => lineKey(l)));
+  for (const { config } of view.alternates || []) {
+    const { alternates, ...plain } = view;
+    const made = projectView(other(config), { ...plain, style: 0, broken: undefined, whole: true }, null, mid);
+    alternate.push(...joined(made.raw.filter((l) => !same.has(lineKey(l)))));
+  }
+  return { visible: joined(visible), hidden: joined(hidden), thin, alternate, circles, hatch, mid: mid.toArray().map(round), ...(view.whole ? { raw: visible } : {}) };
 }
+const lineKey = (l) => [l.slice(0, 2), l.slice(2)].map((p) => p.map((v) => v.toFixed(2)).join()).sort().join("|");
 export const onCircle = (c, [x1, y1, x2, y2]) =>
   [[x1, y1], [x2, y2]].every(([x, y]) => Math.abs(Math.hypot(x - c.x, y - c.y) - c.r) < Math.max(0.01, c.r * 0.004));
 // The part of a circle that is drawn: nothing when it is closed, otherwise
@@ -241,6 +285,7 @@ export function readScale(text) {
   const s = m && m[1] / m[2];
   return s > 0 && Number.isFinite(s) ? s : 1;
 }
+export const nearScale = (s) => scales.reduce((a, b) => (Math.abs(Math.log(b / s)) < Math.abs(Math.log(a / s)) ? b : a));
 export function fitScale(size, width, height) {
   return scales.find((s) => (size.x + size.z) * s <= width && (size.y + size.z) * s <= height) || scales.at(-1);
 }
@@ -309,7 +354,7 @@ function breakView(drawn, lists) {
   });
   const clear = (c, k) => lists[k].every(({ a, b }) => c[k] + c.r <= a + 1e-6 || c[k] - c.r >= b - 1e-6);
   return {
-    ...drawn, visible: cut("visible"), hidden: cut("hidden"), thin: cut("thin"), whole, hatch: loops.map((l) => l.map(map)),
+    ...drawn, visible: cut("visible"), hidden: cut("hidden"), thin: cut("thin"), alternate: cut("alternate"), whole, hatch: loops.map((l) => l.map(map)),
     circles: drawn.circles.filter((c) => [0, 1].every((k) => clear({ 0: c.x, 1: c.y, r: c.r }, k))).map((c) => { const [x, y] = map([c.x, c.y]); return { ...c, x, y }; }),
   };
 }
@@ -336,10 +381,10 @@ export function placeView(e, drawn, scale, center) {
   const shift = e.clip || { x: 0, y: 0 };
   const map = (l) => [(l[0] - shift.x) * scale, -(l[1] - shift.y) * scale, (l[2] - shift.x) * scale, -(l[3] - shift.y) * scale];
   const cut = (list) => (clip ? list.map(map).map((l) => inCircle(l, clip.r)).filter(Boolean) : list.map(map));
-  const lines = cut(drawn.visible), hidden = cut(drawn.hidden), thin = cut(drawn.thin || []);
+  const lines = cut(drawn.visible), hidden = cut(drawn.hidden), thin = cut(drawn.thin || []), alternate = cut(drawn.alternate || []);
   const hatch = drawn.hatch.map((loop) => loop.map(([x, y]) => [(x - shift.x) * scale, -(y - shift.y) * scale]));
-  const xs = clip ? [-clip.r, clip.r] : [...lines, ...hidden].flatMap((l) => [l[0], l[2]]);
-  const ys = clip ? [-clip.r, clip.r] : [...lines, ...hidden].flatMap((l) => [l[1], l[3]]);
+  const xs = clip ? [-clip.r, clip.r] : [...lines, ...hidden, ...alternate].flatMap((l) => [l[0], l[2]]);
+  const ys = clip ? [-clip.r, clip.r] : [...lines, ...hidden, ...alternate].flatMap((l) => [l[1], l[3]]);
   need(xs.length, "The view is empty.");
   const x0 = xs.reduce((a, b) => Math.min(a, b)), x1 = xs.reduce((a, b) => Math.max(a, b));
   const y0 = ys.reduce((a, b) => Math.min(a, b)), y1 = ys.reduce((a, b) => Math.max(a, b));
@@ -349,7 +394,7 @@ export function placeView(e, drawn, scale, center) {
   Object.assign(e, {
     scaleValue: scale, lines: lines.map(local), hidden: hidden.map(local), circles,
     hatch: hatch.map((loop) => loop.map(([x, y]) => [round(x - x0), round(y - y0)])),
-    thin: thin.map(local),
+    thin: thin.map(local), alternate: alternate.map(local),
     c: [round(-x0), round(-y0)], x: center[0] + x0, y: center[1] + y0, w: x1 - x0, h: y1 - y0, mid: drawn.mid,
     ...(clip ? { round: clip.r } : {}),
   });
@@ -406,7 +451,7 @@ export function toModel(e, p) {
 const anchors = (e) => (e.type === "Dimension" || e.type === "Model Dimension" ? ["ox", "oy"] : e.tx != null ? ["tx", "ty"] : e.lx != null ? ["lx", "ly"] : e.cx != null ? ["cx", "cy"] : ["x", "y"]);
 export function attach(e, view, items) {
   e.on = numbered(items, view);
-  if (e.p1) e.at = { p1: toView(view, e.p1), p2: toView(view, e.p2) };
+  if (e.p1) e.at = { p1: toView(view, e.p1), p2: toView(view, e.p2), ...(e.bend ? { bend: toView(view, e.bend) } : {}) };
   else if (e.points) e.at = { points: e.points.map((p) => toView(view, p)) };
   else {
     const [a, b] = anchors(e);
@@ -416,7 +461,7 @@ export function attach(e, view, items) {
   return e;
 }
 function follow(e, view) {
-  if (e.at.p1) return Object.assign(e, { p1: toSheet(view, e.at.p1), p2: toSheet(view, e.at.p2) });
+  if (e.at.p1) return Object.assign(e, { p1: toSheet(view, e.at.p1), p2: toSheet(view, e.at.p2), ...(e.at.bend ? { bend: toSheet(view, e.at.bend) } : {}) });
   if (e.at.points) return Object.assign(e, { points: e.at.points.map((p) => toSheet(view, p)) });
   const [a, b] = anchors(e), p = toSheet(view, e.at.p);
   const dx = p[0] - e[a], dy = p[1] - e[b];
@@ -456,16 +501,16 @@ export function viewScale(drawing, e) {
 function derive(items, e) {
   const parent = byId(items, e.parent), source = byId(items, e.source);
   if (!parent?.view) return;
-  const keep = { style: e.view?.style, ...(e.view?.broken ? { broken: e.view.broken } : {}) };
-  if (source?.type === "Section Line") e.view = { ...sectionView(parent, source.p1, source.p2, e.flip).view, ...keep };
+  const keep = { style: e.view?.style, ...(e.view?.broken ? { broken: e.view.broken } : {}), ...(e.view?.alternates ? { alternates: e.view.alternates } : {}) };
+  if (source?.type === "Section Line") e.view = { ...sectionView(parent, source.p1, source.p2, e.flip, source.bend).view, ...keep };
   else if (source?.type === "Detail View") {
-    e.view = { ...parent.view, ...keep };
+    e.view = { ...parent.view, ...keep, alternates: parent.view.alternates };
     const [x, y] = toView(parent, [source.cx, source.cy]);
     e.clip = { x, y, r: source.r / parent.scaleValue };
   } else if (e.corner) e.view = { ...cornerView(parent, e.corner), ...keep };
   else if (e.fold != null) e.view = { ...foldedView(parent, e.fold), ...keep };
 }
-export function refreshViews(drawing, meshes) {
+export function refreshViews(drawing, meshes, other) {
   const items = drawing.entities || [], cache = new Map(), problems = [];
   for (const e of items) {
     if (e.type !== "Model View" || !e.view) continue;
@@ -474,7 +519,7 @@ export function refreshViews(drawing, meshes) {
       for (const a of items) if (a.at && a.on === e.parent) follow(a, byId(items, a.on));
       derive(items, e);
       const key = JSON.stringify(e.view);
-      if (!cache.has(key)) cache.set(key, projectView(meshes, e.view));
+      if (!cache.has(key)) cache.set(key, projectView(meshes, e.view, other));
       const before = { lines: e.lines, circles: e.circles };
       const at = e.lines ? midOf(e) : centerOf(e), scale = viewScale(drawing, e), k = e.clip || { x: 0, y: 0 };
       const center = e.lines && e.scaleValue === scale ? [at[0] + k.x * scale, at[1] - k.y * scale] : centerOf(e);
@@ -539,15 +584,24 @@ export function foldedView(parent, angle) {
 }
 // A section seen square to a line drawn on a parent view. The arrows point
 // the way the viewer looks.
-export function sectionView(parent, a, b, flip) {
-  const p = toModel(parent, a), q = toModel(parent, b);
+// A bent line gives an aligned section, seen square to its first leg.
+export function sectionView(parent, a, b, flip, corner) {
+  const p = toModel(parent, a), q = toModel(parent, corner || b);
   const d = q.clone().sub(p).normalize(), { z } = axes(parent.view);
   need(d.lengthSq() > 0.5, "Draw a longer section line.");
-  const look = z.clone().cross(d).multiplyScalar(flip ? 1 : -1).normalize();
+  const lookAlong = (d) => z.clone().cross(d).multiplyScalar(flip ? 1 : -1).normalize();
+  const look = lookAlong(d);
+  let bend;
+  if (corner) {
+    const e = toModel(parent, b).sub(q).normalize();
+    need(e.lengthSq() > 0.5, "Draw a longer section line.");
+    need(e.dot(d) > -0.999, "The two legs of the section line must not fold back on each other.");
+    bend = { point: q.toArray(), first: d.toArray(), second: e.toArray(), axis: z.toArray(), normal: lookAlong(e).negate().toArray(), angle: Math.atan2(e.clone().cross(d).dot(z), e.dot(d)) };
+  }
   const to = look.clone().negate();
   const angle = Math.atan2(to.dot(axes(parent.view).y), to.dot(axes(parent.view).x));
   const view = foldedView(parent, angle);
-  return { view: { ...view, cut: { origin: p.toArray(), normal: to.toArray() } }, angle, look };
+  return { view: { ...view, cut: { origin: p.toArray(), normal: to.toArray(), ...(bend ? { bend } : {}) } }, angle, look };
 }
 
 // Looking from a corner of the parent gives a pictorial view.

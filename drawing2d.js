@@ -1,5 +1,6 @@
 import { modelMaterial } from "./bodyMaterials.js";
 import { sheetSketch, sheetDimensionSvg } from "./sheetDimensions";
+import { sheetsOf } from "./drawingSheets";
 import { scaleText, onCircle } from "./drawingViews";
 import { annotation, annotationSvg, annotationHit, bubble, modelDimensionSvg } from "./drawingSymbols";
 // Interactive SolidWorks 2014 Standalone 2D Engineering Drawing (.SLDDRW) Engine
@@ -186,7 +187,7 @@ export function renderSheetSvgContent(doc, opts = {}) {
       <text x="${tbX + col1 + 3}" y="${tbY + 39}" font-size="3.2">${esc(cp.DrawnBy || "Engineer")}  •  ${new Date().toISOString().slice(0, 10)}</text>
       <text x="${tbX + col2 + 3.5}" y="${tbY + 36}" font-size="4.2" font-weight="bold">${esc(fmt.code)}</text>
       <text x="${tbX + col3 + 4}" y="${tbY + 36}" font-size="4.2" font-weight="bold">${esc(cp.Revision || "A")}</text>
-      <text x="${tbX + col2 + 2}" y="${tbY + tbH - 2.2}" font-size="2.7">SCALE: ${esc(drw.scale || "1:1")}   SHEET 1 OF 1</text>
+      <text x="${tbX + col2 + 2}" y="${tbY + tbH - 2.2}" font-size="2.7">SCALE: ${esc(drw.scale || "1:1")}   SHEET ${(drw.active || 0) + 1} OF ${sheetsOf(drw).length}</text>
     </g>
     <text x="${mIn + 4}" y="${H - mIn - 3.5}" font-family="Tahoma, Arial" font-size="2.8" fill="#303b4a">UNLESS OTHERWISE SPECIFIED: DIMENSIONS ARE IN ${esc(units)}   |   THIRD ANGLE PROJECTION   |   DO NOT SCALE DRAWING</text>
     <text x="${mIn + 4}" y="${H - mIn - 8.5}" font-family="Tahoma, Arial" font-style="italic" font-size="2.6" fill="#68768a">SOLIDWORKS 2014 2D Engineering Drawing</text>
@@ -389,21 +390,21 @@ export function renderSheetSvgContent(doc, opts = {}) {
         const col = isSel ? "#1280ff" : "#b81d18";
         const [x1, y1] = e.p1,
           [x2, y2] = e.p2;
-        const dx = x2 - x1,
-          dy = y2 - y1;
-        const m = Math.hypot(dx, dy) || 1;
-        // Arrows point the way the section is viewed.
-        const side = e.flip ? -1 : 1;
-        const nx = (-dy / m) * side,
-          ny = (dx / m) * side;
+        // Arrows point the way the section is viewed, square to each leg.
+        const side = e.flip ? -1 : 1, mid = e.bend;
+        const normal = (a, b) => {
+          const m = dist(a, b) || 1;
+          return [(-(b[1] - a[1]) / m) * side, ((b[0] - a[0]) / m) * side];
+        };
+        const [nx, ny] = normal(e.p1, mid || e.p2), [mx, my] = normal(mid || e.p1, e.p2);
         svg += `<g stroke="${col}" fill="${col}" stroke-width="0.5">
-          <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke-dasharray="6 1.5 1.5 1.5"/>
+          <polyline points="${[e.p1, mid, e.p2].filter(Boolean).map((p) => p.join()).join(" ")}" fill="none" stroke-dasharray="6 1.5 1.5 1.5"/>
           <line x1="${x1}" y1="${y1}" x2="${x1 + nx * 8}" y2="${y1 + ny * 8}"/>
-          <line x1="${x2}" y1="${y2}" x2="${x2 + nx * 8}" y2="${y2 + ny * 8}"/>
+          <line x1="${x2}" y1="${y2}" x2="${x2 + mx * 8}" y2="${y2 + my * 8}"/>
           ${arrowPoly(x1 + nx * 8, y1 + ny * 8, -nx, -ny, 3.2, 1.3)}
-          ${arrowPoly(x2 + nx * 8, y2 + ny * 8, -nx, -ny, 3.2, 1.3)}
+          ${arrowPoly(x2 + mx * 8, y2 + my * 8, -mx, -my, 3.2, 1.3)}
           <text x="${x1 + nx * 11}" y="${y1 + ny * 11 + 1.5}" text-anchor="middle" font-family="Tahoma, Arial" font-size="4.8" font-weight="bold" stroke="none">${esc(e.letter || "A")}</text>
-          <text x="${x2 + nx * 11}" y="${y2 + ny * 11 + 1.5}" text-anchor="middle" font-family="Tahoma, Arial" font-size="4.8" font-weight="bold" stroke="none">${esc(e.letter || "A")}</text>
+          <text x="${x2 + mx * 11}" y="${y2 + my * 11 + 1.5}" text-anchor="middle" font-family="Tahoma, Arial" font-size="4.8" font-weight="bold" stroke="none">${esc(e.letter || "A")}</text>
         </g>`;
         break;
       }
@@ -454,6 +455,7 @@ export function renderSheetSvgContent(doc, opts = {}) {
             ${e.hidden.length ? `<path d="${path(e.hidden)}" stroke-width="0.25" stroke-dasharray="2 1"/>` : ""}
             <path d="${path(e.lines)}" stroke-width="0.5"/>
             ${e.thin?.length ? `<path d="${path(e.thin)}" stroke-width="0.25"/>` : ""}
+            ${e.alternate?.length ? `<path d="${path(e.alternate)}" stroke-width="0.3" stroke-dasharray="6 1.2 1 1.2 1 1.2"/>` : ""}
             ${e.breakLines ? `<path d="${e.breakLines.map((l) => "M" + l.map((p) => p.join(" ")).join("L")).join("")}" stroke-width="0.25"/>` : ""}
           </g>`;
           if (isSel) svg += `<rect x="${e.x - 3}" y="${e.y - 3}" width="${e.w + 6}" height="${e.h + 6}" fill="none" stroke="#1280ff" stroke-width="0.45" stroke-dasharray="3 2"/>`;
@@ -566,7 +568,7 @@ function hitAmong(entities, pt, tol, views) {
     } else if (e.type === "Center Mark" || e.type === "Datum Feature") {
       if (dist(pt, [e.x, e.y]) <= 10) return i;
     } else if (e.type === "Section Line") {
-      if (distPointToSeg(pt, e.p1, e.p2) <= tol + 2) return i;
+      if (e.bend ? Math.min(distPointToSeg(pt, e.p1, e.bend), distPointToSeg(pt, e.bend, e.p2)) <= tol + 2 : distPointToSeg(pt, e.p1, e.p2) <= tol + 2) return i;
     } else if (e.type === "Dimension") {
       if (e.mode === "diameter" && dist(pt, [e.tx, e.ty]) <= 10) return i;
       if (e.ox != null && dist(pt, [e.ox, e.oy]) <= 12) return i;

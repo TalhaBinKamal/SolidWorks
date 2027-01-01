@@ -181,8 +181,9 @@ try {
       else assert.equal(bytes.toString("hex", 0, 8), "89504e470d0a1a0a");
     }
   }
-  // drawing-views-check.js uses these on real model views.
-  const elsewhere = ["Projected View", "Auxiliary View", "Crop View", "Broken-out Section", "Break", "Model Items", "Auto Balloon", "Surface Finish", "Weld Symbol", "Hole Callout", "Geometric Tolerance", "Datum Target", "Revision Symbol", "Revision Cloud", "Hole Table", "Revision Table", "General Table"];
+  // drawing-views-check.js, drawing-breaks-check.js and drawing-sheets-check.js
+  // use these on real model views.
+  const elsewhere = ["Projected View", "Aligned Section", "Alternate Position View", "Add Sheet", "Auxiliary View", "Crop View", "Broken-out Section", "Break", "Model Items", "Auto Balloon", "Surface Finish", "Weld Symbol", "Hole Callout", "Geometric Tolerance", "Datum Target", "Revision Symbol", "Revision Cloud", "Hole Table", "Revision Table", "General Table"];
   assert.deepEqual([...pending].filter((n) => !elsewhere.includes(n.split("/")[1])), []);
   await click('#modes [data-act="Model"]');
   await tab("Drawing");

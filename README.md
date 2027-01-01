@@ -184,7 +184,10 @@ Design a part or assembly, then switch to **2D Drawing**.
 - Views are projected again when the model changes. Folded views stay in line with their parent, and annotations follow the view they point at. Dimensions on a view report model sizes. **Model Items** inserts sketch dimensions from the model.
 - **Hole Callout**, **Hole Table**, **Auto Balloon** and **BOM Table** read the model. Surface finish, weld, geometric tolerance, datum and revision symbols are edited by double-clicking.
 - **Broken-out Section** opens an area of a view. Click points around it, click the first point again, then set the depth from the front of the model. **Break** shortens a long view between two break lines, and dimensions across it keep the true length. Double-click the view to edit or remove either one.
-- Aligned Section, Alternate Position and multiple sheets are not available.
+- **Aligned Section** takes a bent cutting line: click the bend, then the end of each leg. The second leg is turned in line with the first.
+- **Alternate Position View** draws another configuration of an assembly over a view in phantom lines. Move a component in its panel to make that configuration, or pick an existing one.
+- Add sheets with the **+** tab at the bottom right. Right-click a sheet tab to rename, copy, move or delete it. **Print** and PDF include every sheet. DXF, SVG and PNG hold the open sheet.
+- Drawings saved by earlier versions with picture views get real views in the same places when they open.
 
 ## Modeling from a face
 
