@@ -1713,6 +1713,11 @@ dialog#sheet {
   font-weight: bold;
 }
 
+#status.over-defined {
+  color: #c4261c;
+  font-weight: bold;
+}
+
 @media (max-width: 1020px) {
   #search-wrap {
     display: none;

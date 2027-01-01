@@ -6,7 +6,13 @@ import {
   mirrorSketchEntities,
   offsetSketchEntity,
 } from "./sketcher";
-import { transformEntity, distance } from "./sketchCurves";
+import { transformEntity, distance, offsetPath } from "./sketchCurves";
+import {
+  carryConstraints,
+  joinPieces,
+  relationChoices,
+  sameRelation,
+} from "./sketchRelations";
 
 export const edits = [
   "Add Relation",
@@ -23,15 +29,23 @@ export const edits = [
 ];
 const rad = T.MathUtils.degToRad;
 
-export function replaceEdges(sk, ids, parts) {
+// Swap entities for their pieces. Relations and dimensions that still make
+// sense move to the pieces. Returns the new entities.
+export function replaceEdges(sk, ids, parts, { join = false } = {}) {
+  const before = {
+    entities: structuredClone(sk.entities),
+    relations: sk.relations,
+    dimensions: sk.dimensions,
+  };
+  const uses = (x, keys) => keys.some((k) => ids.includes(x[k]));
   sk.entities = sk.entities.filter((e) => !ids.includes(e.id));
-  sk.relations = sk.relations.filter(
-    (r) => !ids.includes(r.a) && !ids.includes(r.b),
-  );
-  sk.dimensions = sk.dimensions.filter(
-    (d) => !ids.includes(d.entityId) && !ids.includes(d.entityB),
-  );
-  for (const e of parts) sk.entities.push({ ...e, id: nextEntId(sk) });
+  sk.relations = sk.relations.filter((r) => !uses(r, ["a", "b", "c"]));
+  sk.dimensions = sk.dimensions.filter((d) => !uses(d, ["entityId", "entityB"]));
+  const pieces = parts.map((e) => ({ ...e, id: nextEntId(sk) }));
+  sk.entities.push(...pieces);
+  if (join) joinPieces(sk, pieces);
+  carryConstraints(before, sk, ids, pieces);
+  return pieces;
 }
 
 // Offset straight contours using the intersections of adjacent parallel
@@ -60,31 +74,38 @@ export function offsetChain(points, d, closed = true) {
   return out.map((p) => p.toArray());
 }
 
-function linkedChains(lines) {
-  const list = lines.map((e) => [
-    [e.x1, e.y1],
-    [e.x2, e.y2],
-  ]);
+// Order connected lines and arcs head to tail, reversing where needed.
+function linkedChains(entities) {
+  const flip = (e) => ({ ...e, x1: e.x2, y1: e.y2, x2: e.x1, y2: e.y1 });
+  const head = (e) => [e.x1, e.y1],
+    tail = (e) => [e.x2, e.y2];
+  const list = [...entities];
   const result = [];
   while (list.length) {
-    const chain = list.shift();
+    let path = [list.shift()];
     const grow = () => {
       while (true) {
-        const index = list.findIndex((line) =>
-          line.some((p) => distance(p, chain.at(-1)) < 1e-6),
+        const end = tail(path.at(-1));
+        if (path.length > 1 && distance(end, head(path[0])) < 1e-6) return;
+        const index = list.findIndex(
+          (e) =>
+            distance(head(e), end) < 1e-6 || distance(tail(e), end) < 1e-6,
         );
         if (index < 0) return;
-        const [a, b] = list.splice(index, 1)[0];
-        chain.push(distance(chain.at(-1), a) < 1e-6 ? b : a);
+        const [e] = list.splice(index, 1);
+        path.push(distance(head(e), end) < 1e-6 ? e : flip(e));
       }
     };
+    const turn = () => (path = path.reverse().map(flip));
     grow();
-    chain.reverse();
+    turn();
     grow();
-    chain.reverse();
-    const closed = distance(chain[0], chain.at(-1)) < 1e-6;
-    if (closed) chain.pop();
-    result.push({ chain, closed });
+    turn();
+    const closed =
+      path.length > 1 && distance(head(path[0]), tail(path.at(-1))) < 1e-6;
+    const chain = path.map(head);
+    if (!closed) chain.push(tail(path.at(-1)));
+    result.push({ path, chain, closed });
   }
   return result;
 }
@@ -123,79 +144,49 @@ function outlines(v) {
   return shapes;
 }
 
+const conflictText = (sk) =>
+  sk._conflicts
+    ? "This would over define the sketch. Remove a relation or dimension first."
+    : "";
+
 function relationPanel(sk, ids) {
-  const chosen = ids
-    .map((id) => sk.entities.find((e) => e.id === id))
-    .filter(Boolean);
-  if (
-    chosen.length === 2 &&
-    chosen[1].kind === "line" &&
-    chosen[0].kind !== "line"
-  )
-    chosen.reverse();
-  const [a, b] = chosen;
-  let options = [];
-  if (chosen.length === 1) {
-    options = ["Fix"];
-    if (["line", "centerline"].includes(a.kind))
-      options.unshift("Horizontal", "Vertical", "Coincident to Origin");
-    if (["circle", "point", "rect"].includes(a.kind))
-      options.unshift("Coincident to Origin");
-  }
-  if (chosen.length === 2) {
-    if (a.kind === "line" && b.kind === "line")
-      options = ["Equal", "Parallel", "Perpendicular", "Coincident"];
-    if (a.kind === "circle" && b.kind === "circle")
-      options = ["Equal", "Concentric", "Tangent"];
-    if (a.kind === "line" && b.kind === "circle")
-      options = ["Tangent", "Midpoint"];
-    if (a.kind === "line" && b.kind === "point") options = ["Midpoint"];
-  }
-  const make = (type) =>
-    type === "Coincident to Origin"
-      ? { type: "Coincident", a: a.id, toOrigin: true }
-      : { type, a: a.id, b: b?.id || null };
-  const exists = (r) =>
-    sk.relations.some(
-      (t) =>
-        t.type === r.type &&
-        t.a === r.a &&
-        (t.b || null) === (r.b || null) &&
-        !!t.toOrigin === !!r.toOrigin,
+  const choices = relationChoices(sk, ids);
+  for (const [name, list] of choices) {
+    const fresh = list.filter(
+      (r) => !sk.relations.some((t) => sameRelation(t, r)),
     );
-  options = options.filter((name) => !exists(make(name)));
+    if (fresh.length) choices.set(name, fresh);
+    else choices.delete(name);
+  }
+  const options = [...choices.keys()];
   return {
     fields: { rel: { label: "Relation type", options, value: 0 } },
-    info: "Select one or two sketch entities. Available relations change with the selection.",
+    info: "Select lines, curves, endpoints, centers or the origin. Available relations change with the selection.",
     plan(v) {
       const name = options[v.rel];
       if (!name)
-        throw Error(
-          "Select one or two compatible entities for a new relation.",
-        );
-      const relation = make(name);
-      const conflict = {
-        Horizontal: "Vertical",
-        Vertical: "Horizontal",
-        Parallel: "Perpendicular",
-        Perpendicular: "Parallel",
-      };
-      if (
-        conflict[relation.type] &&
-        exists({ ...relation, type: conflict[relation.type] })
-      )
-        throw Error("Remove the conflicting relation first.");
+        throw Error("Select compatible entities or points for a new relation.");
       const copy = structuredClone(sk);
-      copy.relations.push(relation);
+      const added = structuredClone(choices.get(name));
+      copy.relations.push(...added);
+      // Relations between points and curves move the least constrained entity
+      // and leave everything else in place when that is possible.
+      const load = (id) =>
+        sk.relations.filter((r) => [r.a, r.b, r.c].includes(id)).length +
+        sk.dimensions.filter((d) => [d.entityId, d.entityB].includes(id)).length;
+      if (added.some((r) => r.ra || r.rb || r.c)) {
+        const movers = new Set(
+          added.map((r) => (!r.b || load(r.a) < load(r.b) ? r.a : r.b)),
+        );
+        solveSketch(copy, {
+          drag: {
+            ids: sk.entities.map((e) => e.id).filter((id) => !movers.has(id)),
+            hold: true,
+          },
+        });
+      }
       solveSketch(copy);
-      if (
-        copy.entities.some(
-          (e) =>
-            ["line", "centerline"].includes(e.kind) &&
-            Math.hypot(e.x2 - e.x1, e.y2 - e.y1) < 1e-6,
-        )
-      )
-        throw Error("This relation collapses a line.");
+      if (copy._conflicts) throw Error(conflictText(copy));
       return copy;
     },
   };
@@ -293,7 +284,7 @@ export function editPanel(cmd, sk, ids, unit) {
     dim("distance", "Distance", 8, 0.001);
     fields.reverse = flag("Reverse direction");
     fields.bi = flag("Bi-directional");
-    fields.join = flag("Join line corners", true);
+    fields.join = flag("Join corners", true);
     fields.build = flag("For construction");
   } else if (rotate || scale || circular) {
     dim("cx", "Center X", 0);
@@ -325,6 +316,7 @@ export function editPanel(cmd, sk, ids, unit) {
     const v = { ...raw };
     for (const k of lengths) v[k] /= factor;
     const copy = structuredClone(sk);
+    let moved = false;
     const append = (e) => copy.entities.push({ ...e, id: nextEntId(copy) });
     if (cmd === "Sketch Text") outlines(v).forEach(append);
     else if (cmd === "Display/Delete Relations") {
@@ -342,9 +334,20 @@ export function editPanel(cmd, sk, ids, unit) {
       const start = copy.entities.length;
       const offsets = [(v.reverse ? -1 : 1) * v.distance];
       if (v.bi) offsets.push(-offsets[0]);
-      const lines = v.join ? targets.filter((e) => e.kind === "line") : [];
-      for (const { chain, closed } of linkedChains(lines)) {
+      const lines = v.join
+        ? targets.filter((e) => e.kind === "line" || e.kind === "arc")
+        : [];
+      for (const { path, chain, closed } of linkedChains(lines)) {
+        if (path.length === 1 && path[0].kind === "arc") {
+          lines.splice(lines.findIndex((e) => e.id === path[0].id), 1);
+          continue;
+        }
+        const from = copy.entities.length;
         for (const d of offsets) {
+          if (path.some((e) => e.kind === "arc")) {
+            offsetPath(path, d, closed).forEach(append);
+            continue;
+          }
           const pts = offsetChain(chain, d, closed);
           for (let i = 0; i < pts.length - (closed ? 0 : 1); i++) {
             const [x1, y1] = pts[i],
@@ -352,6 +355,7 @@ export function editPanel(cmd, sk, ids, unit) {
             append({ kind: "line", x1, y1, x2, y2 });
           }
         }
+        joinPieces(copy, copy.entities.slice(from));
       }
       for (const e of targets) {
         if (lines.includes(e)) continue;
@@ -387,6 +391,7 @@ export function editPanel(cmd, sk, ids, unit) {
       if (circular && !v.angle) throw Error("Set a nonzero pattern angle.");
       const replace =
         !v.copy && !linear && !circular && cmd !== "Copy Entities";
+      moved = replace;
       if (replace) {
         const selected = new Set(targets.map((e) => e.id));
         if (
@@ -395,6 +400,7 @@ export function editPanel(cmd, sk, ids, unit) {
               (selected.has(r.a) || selected.has(r.b)) &&
               (r.toOrigin ||
                 r.type === "Fix" ||
+                r.rb?.type === "origin" ||
                 (rotate && ["Horizontal", "Vertical"].includes(r.type))),
           ) ||
           copy.dimensions.some(
@@ -440,7 +446,19 @@ export function editPanel(cmd, sk, ids, unit) {
           }
         }
     }
+    // Moved entities stay exactly where they were put. Connected geometry
+    // adjusts to them.
+    if (moved && !sk._conflicts) {
+      solveSketch(copy, {
+        drag: { ids: targets.map((e) => e.id), hold: true },
+      });
+      if (copy._conflicts)
+        throw Error(
+          "Remove conflicting relations or dimensions, or make a copy.",
+        );
+    }
     solveSketch(copy);
+    if (copy._conflicts && !sk._conflicts) throw Error(conflictText(copy));
     return copy;
   };
   return { fields, info, plan };

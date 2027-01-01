@@ -60,13 +60,20 @@ function vertices(e) {
     [e.x2, e.y2],
   ];
 }
-function resolve(sk, ref) {
+export function resolveReference(sk, ref) {
   if (!ref) return null;
   if (!ref.id) return ref;
   const e = sk.entities.find((x) => x.id === ref.id);
   if (!e) return null;
   if (ref.type === "center" || ref.type === "round") {
-    const g = e.kind === "arc" ? arcGeometry(e) : { a: [e.cx, e.cy], r: e.r };
+    const g =
+      e.kind === "arc"
+        ? arcGeometry(e)
+        : e.kind === "ellipse"
+          ? { a: e.controls[0] }
+          : ["rect", "slot"].includes(e.kind)
+            ? { a: [(e.x1 + e.x2) / 2, (e.y1 + e.y2) / 2] }
+            : { a: [e.cx, e.cy], r: e.r };
     if (!g) return null;
     return ref.type === "center" ? { a: g.a, e } : { ...g, e };
   }
@@ -94,7 +101,7 @@ export function pickReference(sk, p, tol, support = []) {
   let best = null,
     score = Infinity;
   function consider(ref) {
-    const g = resolve(sk, ref);
+    const g = resolveReference(sk, ref);
     if (!g) return;
     let dist;
     if (g.r) {
@@ -222,8 +229,8 @@ export function proposeDimension(sk, refs, p, shift = false, mode = "auto") {
         (rel.type === "Fix" || (rel.type === "Coincident" && rel.toOrigin)),
     );
   if (s && isAnchored(s) && !isAnchored(r)) [r, s] = [s, r];
-  let a = resolve(sk, r),
-    b = resolve(sk, s);
+  let a = resolveReference(sk, r),
+    b = resolveReference(sk, s);
   if (!a || (!r.id && !s?.id)) return null;
   // An endpoint on the origin shares the same pick location. Use its
   // actual vertex when sizing this entity, keeping the anchor in place.
@@ -313,7 +320,7 @@ export function proposeDimension(sk, refs, p, shift = false, mode = "auto") {
           : "lineLength";
     d.orient = k === "slot" ? "A" : orientAt(a.a, a.b);
     d.value = projectedLength(a.a, a.b, d.orient);
-    if (k === "polygon") d.readOnly = true;
+    if (k === "polygon" && !a.e.form) d.readOnly = true;
   } else return null;
   if (
     sk.relations?.some(
@@ -328,12 +335,12 @@ export function proposeDimension(sk, refs, p, shift = false, mode = "auto") {
 function geometry(sk, d) {
   const e = sk.entities.find((e) => e.id === d.entityId);
   if (!e) return null;
-  const [a, b] = d.refs?.map((r) => resolve(sk, r)) || [];
+  const [a, b] = d.refs?.map((r) => resolveReference(sk, r)) || [];
   if (d.kind === "diameter" || d.kind === "radius")
     return e.kind === "arc" ? arcGeometry(e) : { a: [e.cx, e.cy], r: e.r };
   if (d.kind === "angle") {
-    const l = a || resolve(sk, { type: "edge", id: d.entityId }),
-      m = b || resolve(sk, { type: "edge", id: d.entityB });
+    const l = a || resolveReference(sk, { type: "edge", id: d.entityId }),
+      m = b || resolveReference(sk, { type: "edge", id: d.entityB });
     const c = l && m && intersection(l, m);
     if (!c) return null;
     const u = angle(sub(l.b, l.a)) + (d.revA ? Math.PI : 0);
@@ -398,7 +405,7 @@ export function driveDimension(sk, d, val) {
     if (length(sub(g.c, g.m.b)) < eps) [e.x1, e.y1] = add(g.m.b, v, -len);
     else [e.x2, e.y2] = add(g.m.a, v, len);
   } else if (d.kind === "spacing") {
-    const [a, b] = d.refs.map((r) => resolve(sk, r));
+    const [a, b] = d.refs.map((r) => resolveReference(sk, r));
     if (!a || !b?.e) return;
     const [from, to] = spacing(a, b),
       v = sub(to, from);
@@ -504,7 +511,9 @@ export function driveDimension(sk, d, val) {
       e.cx += dx;
       e.cy += dy;
     } else if (e.kind === "polygon") {
-      if (refB?.type === "edge") {
+      if (e.form) {
+        e.points = e.points.map((p) => add(p, [dx, dy]));
+      } else if (refB?.type === "edge") {
         const n = e.points.length;
         const i = refB.i || 0;
         const j = (i + 1) % n;
@@ -560,7 +569,7 @@ export function referenceSvg(sk, refs, pt, scale) {
   return refs
     .map((r, i) => {
       if (!r) return "";
-      const g = resolve(sk, r);
+      const g = resolveReference(sk, r);
       if (!g) return "";
       const a = pt(g.a);
       let mark;

@@ -196,10 +196,15 @@ export function construct(tool, p, sk, closed = false, sides = 6) {
   const u = unit(a, b),
     v = normal(u),
     r = distance(a, b);
-  const polygon = (points) => ({ kind: "polygon", points });
+  const polygon = (points, form) => ({
+    kind: "polygon",
+    points,
+    ...(form && { form }),
+  });
   if (tool === "Regular Polygon")
     return polygon(
       seq(sides, (t) => polar(a, r, angle(a, b) + t * tau)).slice(0, -1),
+      "regular",
     );
   if (tool === "Tangent Arc") {
     let tangent;
@@ -258,9 +263,12 @@ export function construct(tool, p, sk, closed = false, sides = 6) {
         add(b, shift, -1),
         add(b, shift),
         add(q, shift),
-      ]);
+      ], "rectangle");
     }
-    return polygon([a, b, add(b, shift), add(a, shift)]);
+    return polygon(
+      [a, b, add(b, shift), add(a, shift)],
+      tool === "Parallelogram" ? "parallelogram" : "rectangle",
+    );
   }
   const delta = wrap(angle(a, c) - angle(a, b) + Math.PI) - Math.PI;
   const g = tool.startsWith("Centerpoint")
@@ -352,6 +360,35 @@ function intersections(l, m) {
 }
 function edges(e) {
   if (["circle", "line", "centerline", "arc"].includes(e.kind)) return [e];
+  // Slots and rounded rectangles keep true arcs when they are cut.
+  if (e.kind === "slot") {
+    const a = [e.x1, e.y1],
+      b = [e.x2, e.y2],
+      n = normal(unit(a, b)),
+      t = angle(a, b);
+    return [
+      segment(add(a, n, -e.r), add(b, n, -e.r)),
+      arc(b, e.r, t - Math.PI / 2, Math.PI),
+      segment(add(b, n, e.r), add(a, n, e.r)),
+      arc(a, e.r, t + Math.PI / 2, Math.PI),
+    ];
+  }
+  if (e.kind === "rect" && e.fillets?.[0]) {
+    const [x, X] = [e.x1, e.x2].sort((u, v) => u - v),
+      [y, Y] = [e.y1, e.y2].sort((u, v) => u - v);
+    const r = Math.min(e.fillets[0], (X - x) * 0.45, (Y - y) * 0.45),
+      q = Math.PI / 2;
+    return [
+      segment([x + r, y], [X - r, y]),
+      arc([X - r, y + r], r, -q, q),
+      segment([X, y + r], [X, Y - r]),
+      arc([X - r, Y - r], r, 0, q),
+      segment([X - r, Y], [x + r, Y]),
+      arc([x + r, Y - r], r, q, q),
+      segment([x, Y - r], [x, y + r]),
+      arc([x + r, y + r], r, 2 * q, q),
+    ];
+  }
   const pts = trace(e);
   return pts.slice(1).map((p, i) => segment(pts[i], p));
 }
@@ -359,12 +396,11 @@ export function editEdge(e, pt, entities, action) {
   const parts = edges(e);
   if (!parts.length) return [];
   if (
-    !["circle", "line", "centerline", "rect", "polygon", "arc"].includes(
+    !["circle", "line", "centerline", "rect", "polygon", "arc", "slot"].includes(
       e.kind,
-    ) ||
-    e.fillets?.[0]
+    )
   )
-    throw Error("Pick a line, arc, circle or straight contour.");
+    throw Error("Pick a line, arc, circle, slot or straight contour.");
   const gap = (s) => {
     const l = edge(s);
     return distance(l.at(T.MathUtils.clamp(l.param(pt), 0, 1)), pt);
@@ -391,8 +427,15 @@ export function editEdge(e, pt, entities, action) {
   }
   hits.sort((x, y) => x - y);
   if (action === "Extend Entities") {
-    if (l.g || parts.length > 1)
-      throw Error("Pick the end of a straight line.");
+    if (pick.kind === "circle" || parts.length > 1)
+      throw Error("Pick the end of a line or arc.");
+    if (l.g) {
+      // Parameters past 1 continue around the circle back to the start.
+      const full = tau / Math.abs(l.g.delta);
+      const gap = hits.filter((v) => v > 1 + eps && v < full - eps);
+      if (!gap.length) throw Error("No intersecting boundary in that direction.");
+      return [t < 0.5 ? l.part(gap.at(-1) - full, 1) : l.part(0, gap[0])];
+    }
     const u =
       t < 0.5 ? hits.findLast((v) => v < -eps) : hits.find((v) => v > 1 + eps);
     if (u == null) throw Error("No intersecting boundary in that direction.");
@@ -413,6 +456,58 @@ export function editEdge(e, pt, entities, action) {
   return others;
 }
 
+// Offset connected lines and arcs as one path. Positive distances move a
+// closed path outward and an open path to the left of its direction.
+export function offsetPath(path, d, closed) {
+  if (closed) {
+    const pts = path.flatMap((s) => trace(s).slice(0, -1));
+    if (T.ShapeUtils.area(pts.map((p) => new T.Vector2(...p))) > 0) d = -d;
+  }
+  const moved = path.map((s) => {
+    const g = s.kind === "arc" && arcGeometry(s);
+    if (!g) {
+      const a = [s.x1, s.y1],
+        b = [s.x2, s.y2],
+        n = normal(unit(a, b));
+      return segment(add(a, n, d), add(b, n, d));
+    }
+    const r = g.r - Math.sign(g.delta) * d;
+    if (r < 1e-6) throw Error("Reduce the offset to keep each arc.");
+    return arc(g.a, r, g.start, g.delta);
+  });
+  const ends = moved.map((s) => [
+    [s.x1, s.y1],
+    [s.x2, s.y2],
+  ]);
+  const last = moved.length - (closed ? 0 : 1);
+  for (let i = 0; i < last; i++) {
+    const j = (i + 1) % moved.length;
+    const p = ends[i][1],
+      q = ends[j][0];
+    if (distance(p, q) < eps) continue;
+    const mid = add(p, sub(q, p), 0.5);
+    const hit = intersections(edge(moved[i]), edge(moved[j])).sort(
+      (u, v) => distance(u, mid) - distance(v, mid),
+    )[0];
+    if (!hit) throw Error("Reduce the offset to keep the corners joined.");
+    ends[i][1] = ends[j][0] = hit;
+  }
+  return moved.map((s, i) => {
+    const [a, b] = ends[i];
+    if (s.kind !== "arc") {
+      if (dot(sub(b, a), sub([s.x2, s.y2], [s.x1, s.y1])) < eps)
+        throw Error("Reduce the offset to keep each edge.");
+      return segment(a, b);
+    }
+    const g = arcGeometry(s),
+      start = angle(g.a, a);
+    const turn = wrap((angle(g.a, b) - start) * Math.sign(g.delta));
+    if (turn < eps || Math.abs(turn - Math.abs(g.delta)) > Math.PI)
+      throw Error("Reduce the offset to keep each arc.");
+    return arc(g.a, g.r, start, turn * Math.sign(g.delta));
+  });
+}
+
 export function transformEntity(e, fn, k = 1) {
   const out = { ...e };
   if (e.kind === "rect") {
@@ -423,6 +518,7 @@ export function transformEntity(e, fn, k = 1) {
       return {
         id: e.id,
         kind: "polygon",
+        form: "rectangle",
         points: pts,
         construction: e.construction,
       };

@@ -7,7 +7,13 @@ import {
   arc,
 } from "./sketchCurves";
 import { arcGeometry } from "./dimensions";
-import { arcPath, dimensionSvg, referenceSvg, driveDimension, measureDimension } from "./dimensions";
+import { arcPath, dimensionSvg, referenceSvg, driveDimension, measureDimension, resolveReference } from "./dimensions";
+import {
+  analyseSketch,
+  closeConstraints,
+  satisfied,
+} from "./sketchSolver";
+import { pickReferenceOf } from "./sketchRelations";
 import * as T from "three";
 
 // ============================================================================
@@ -267,10 +273,47 @@ function lineJoints(sketch, byId) {
   };
 }
 
-export function solveSketch(sketch) {
+// drag: { ids, ref } keeps the dragged geometry under the pointer and skips
+// the slower freedom analysis until the drag ends.
+export function solveSketch(sketch, { drag } = {}) {
   ensureSketchEntities(sketch);
   const byId = new Map(sketch.entities.map((e) => [e.id, e]));
+  sketch.relations = sketch.relations.filter((r) =>
+    [r.a, r.b, r.c, r.ra?.id, r.rb?.id, r.rc?.id].every(
+      (id) => !id || byId.has(id),
+    ),
+  );
+  const entry = structuredClone(sketch.entities);
+  if (!drag && !satisfied(sketch)) propagate(sketch, byId);
+  const conflicts = closeConstraints(sketch, entry, drag);
+  sketch._conflicts = conflicts.relations.length + conflicts.dimensions.length
+    ? conflicts
+    : undefined;
+  if (!sketch._conflicts) delete sketch._conflicts;
+  for (const d of sketch.dimensions) {
+    if (d.driven) {
+      const measured = measureDimension(sketch, d);
+      if (Number.isFinite(measured)) d.value = measured;
+    }
+  }
+  if (!drag) {
+    const { defined } = analyseSketch(sketch);
+    for (const e of sketch.entities) e._defined = defined.has(e.id);
+  }
+  sketch._status = !sketch.entities.length
+    ? "Empty Sketch"
+    : sketch._conflicts
+      ? "Over Defined"
+      : sketch.entities.every((e) => e._defined)
+        ? "Fully Defined"
+        : "Under Defined";
+  syncLegacySketchFields(sketch);
+  return sketch._status;
+}
 
+// Ordered passes give familiar results: the first entity of a relation stays
+// put and the second follows. The solver then closes any remaining error.
+function propagate(sketch, byId) {
   const join=lineJoints(sketch,byId);
   // Run 6 relaxation passes to enforce relations + smart dimensions cleanly
   for (let pass = 0; pass < 6; pass++) {
@@ -278,7 +321,7 @@ export function solveSketch(sketch) {
     for (const rel of sketch.relations) {
       const a = byId.get(rel.a);
       const b = rel.b ? byId.get(rel.b) : null;
-      if (!a) continue;
+      if (!a || rel.ra || rel.rb) continue;
 
       if (rel.type === "Horizontal" && (a.kind === "line" || a.kind === "centerline")) {
         const my = (a.y1 + a.y2) / 2;
@@ -357,8 +400,13 @@ export function solveSketch(sketch) {
           b.cy += ny * move;
         } else if (a.kind === "circle" && b.kind === "circle") {
           const ang = Math.atan2(b.cy - a.cy, b.cx - a.cx);
-          b.cx = a.cx + Math.cos(ang) * (a.r + b.r);
-          b.cy = a.cy + Math.sin(ang) * (a.r + b.r);
+          const gap = dist([a.cx, a.cy], [b.cx, b.cy]);
+          const inner = Math.abs(a.r - b.r),
+            outer = a.r + b.r;
+          const reach =
+            Math.abs(gap - inner) < Math.abs(gap - outer) ? inner : outer;
+          b.cx = a.cx + Math.cos(ang) * reach;
+          b.cy = a.cy + Math.sin(ang) * reach;
         }
       }
     }
@@ -487,77 +535,6 @@ export function solveSketch(sketch) {
       }
     }
   }
-  for (const d of sketch.dimensions) {
-    if (d.driven) {
-      const measured = measureDimension(sketch, d);
-      if (Number.isFinite(measured)) d.value = measured;
-    }
-  }
-
-  // Evaluate Defined Status per entity (Black = Fully Defined, Blue = Under Defined)
-  let allDefined = sketch.entities.length > 0;
-  for (const e of sketch.entities) {
-    const myDims = sketch.dimensions.filter(
-      (d) => !d.driven && (d.entityId === e.id || d.entityB === e.id),
-    );
-    const myRels = sketch.relations.filter((r) => r.a === e.id || r.b === e.id);
-    const isFixed = myRels.some((r) => r.type === "Fix");
-    const anchoredOrigin =
-      myRels.some((r) => r.type === "Coincident" && r.toOrigin) ||
-      (e.kind === "circle" && Math.hypot(e.cx, e.cy) < 0.01) ||
-      (e.kind === "rect" &&
-        ((Math.abs(e.x1) < 0.01 && Math.abs(e.y1) < 0.01) ||
-          (e.centered && Math.abs((e.x1 + e.x2) / 2) < 0.01 && Math.abs((e.y1 + e.y2) / 2) < 0.01))) ||
-      (e.kind === "line" && Math.hypot(e.x1, e.y1) < 0.01);
-
-    let defined = isFixed;
-    if (!defined) {
-      if (e.kind === "rect") {
-        const hasW = myDims.some((d) => d.kind === "rectWidth");
-        const hasH = myDims.some((d) => d.kind === "rectHeight");
-        const hasPos =
-          anchoredOrigin ||
-          (myDims.some((d) => d.kind === "originX") &&
-            myDims.some((d) => d.kind === "originY"));
-        defined = hasW && hasH && hasPos;
-      } else if (e.kind === "circle") {
-        const hasD =
-          myDims.some((d) => ["diameter", "radius"].includes(d.kind)) ||
-          myRels.some((r) => r.type === "Equal");
-        const hasPos =
-          anchoredOrigin ||
-          myRels.some((r) => r.type === "Concentric") ||
-          (myDims.some((d) => d.kind === "originX") &&
-            myDims.some((d) => d.kind === "originY"));
-        defined = hasD && hasPos;
-      } else if (e.kind === "line") {
-        const hasLen =
-          myDims.some((d) => d.kind === "lineLength") ||
-          myRels.some((r) => r.type === "Equal");
-        const hasDir =
-          myRels.some((r) =>
-            ["Horizontal", "Vertical", "Parallel", "Perpendicular"].includes(r.type),
-          ) || myDims.some((d) => d.kind === "angle");
-        defined = hasLen && hasDir && anchoredOrigin;
-      } else if (e.kind === "slot") {
-        defined = myDims.some((d) => d.kind === "slotLength") && anchoredOrigin;
-      } else if (e.kind === "centerline") {
-        defined = myRels.some((r) => r.type === "Horizontal" || r.type === "Vertical");
-      }
-    }
-    e._defined = defined;
-    if (!defined && e.kind !== "centerline") {
-      allDefined = false;
-    }
-  }
-  sketch._status = sketch.entities.length === 0
-    ? "Empty Sketch"
-    : allDefined
-      ? "Fully Defined"
-      : "Under Defined";
-
-  syncLegacySketchFields(sketch);
-  return sketch._status;
 }
 
 // ============================================================================
@@ -682,15 +659,36 @@ export function mirrorSketchEntities(sketch, targetIds, axis = null) {
     ? sketch.entities.filter((e) => targetIds.includes(e.id) && e.kind !== "centerline")
     : sketch.entities.filter((e) => e.kind !== "centerline");
 
+  // The copies follow later edits through Symmetric relations. A mirror line
+  // that is not stored in this sketch leaves independent copies.
+  const axisId = cl && sketch.entities.some((e) => e.id === cl.id) ? cl.id : null;
+  const linked = axisId
+    ? { c: axisId }
+    : cl
+      ? null
+      : { rc: { type: "fixed", a: [0, 0], b: axis === "X" ? [1, 0] : [0, 1] } };
+  // A line along the mirror axis is its own reflection.
+  const onAxis = (e) =>
+    e.kind === "line" &&
+    [[e.x1, e.y1], [e.x2, e.y2]].every((p) => dist(p, mirrorPt(p)) < 1e-6);
   for (const s of sources) {
-    if (cl && s.id===cl.id) continue;
-    sketch.entities.push({
+    if ((cl && s.id===cl.id) || onAxis(s)) continue;
+    const copy = {
       ...transformEntity(s, mirrorPt),
       id: nextEntId(sketch),
-    });
+    };
+    sketch.entities.push(copy);
+    if (linked && (s.kind === copy.kind) && !s.fitted)
+      sketch.relations.push({
+        type: "Symmetric",
+        a: s.id,
+        b: copy.id,
+        ends: true,
+        ...linked,
+      });
   }
   solveSketch(sketch);
-  return sources.some(s=>!cl||s.id!==cl.id);
+  return sources.some(s=>(!cl||s.id!==cl.id)&&!onAxis(s));
 }
 
 // ============================================================================
@@ -1055,10 +1053,10 @@ export function collectSketchSnaps(sketch) {
 // ============================================================================
 // AUTHENTIC SOLIDWORKS 2014 SVG SKETCH RENDERER
 // ============================================================================
-function relationBadge(x, y, glyph, title = "") {
+function relationBadge(x, y, glyph, title = "", conflict = false) {
   return `<g class="sw-rel-badge" transform="translate(${x - 7} ${y - 7})">
     <title>${title}</title>
-    <rect width="14" height="14" rx="2" fill="#2ea84a" stroke="#145c25" stroke-width="1"/>
+    <rect width="14" height="14" rx="2" fill="${conflict ? "#d02b20" : "#2ea84a"}" stroke="${conflict ? "#7c130c" : "#145c25"}" stroke-width="1"/>
     <text x="7" y="10.5" text-anchor="middle" font-family="Tahoma, Arial" font-size="9.5" font-weight="bold" fill="#ffffff">${glyph}</text>
   </g>`;
 }
@@ -1074,6 +1072,7 @@ export function renderSketchSvg({
   cursor,
   snapInfo,
   selectedIds = [],
+  pickedRefs = [],
   showRelations = true,
   unitFactor = 1,
   unitLen = "mm",
@@ -1111,12 +1110,20 @@ export function renderSketchSvg({
       '<polygon points="' +
       loop.map(pt).join(" ") +
       '" stroke="#1c4265" stroke-width="1.3" fill="none" pointer-events="none"/>';
+  // Entities named by conflicting constraints turn red.
+  const conflicts = new Set();
+  for (const i of sketch?._conflicts?.relations || [])
+    for (const k of ["a", "b"]) conflicts.add(sketch.relations[i]?.[k]);
+  for (const i of sketch?._conflicts?.dimensions || [])
+    for (const k of ["entityId", "entityB"]) conflicts.add(sketch.dimensions[i]?.[k]);
   const renderEntity = (e, isOther = false) => {
     const isSel = !isOther && selectedIds.includes(e.id);
     const color = isOther
       ? "#6e86a3"
       : isSel
         ? "#1890ff"
+        : conflicts.has(e.id)
+          ? "#d02b20"
         : e.kind === "centerline"
           ? "#1a5cb8"
           : e._defined
@@ -1239,14 +1246,21 @@ export function renderSketchSvg({
         Coincident: "●",
         Tangent: "T",
         Midpoint: "M",
+        Symmetric: "⇔",
+        Collinear: "—",
+        Coradial: "◉",
         Fix: "⚓",
       };
-      for (const r of sketch.relations) {
+      const badges = new Map();
+      for (const [index, r] of sketch.relations.entries()) {
         const a = byId.get(r.a);
         if (!a) continue;
         let anchor = [0, 0];
+        const at = r.ra && resolveReference(sketch, r.ra);
         if (r.type === "Coincident" && r.toOrigin) {
           anchor = [0, 0];
+        } else if (at) {
+          anchor = at.b ? midPt(at.a, at.b) : at.a;
         } else if (a.kind === "line" || a.kind === "centerline")
           anchor = midPt([a.x1, a.y1], [a.x2, a.y2]);
         else if (a.kind === "point") anchor = [a.cx, a.cy];
@@ -1254,14 +1268,23 @@ export function renderSketchSvg({
         else if (a.kind === "circle")
           anchor = [a.cx + a.r * 0.72, a.cy + a.r * 0.72];
         else if (a.kind === "rect") anchor = [a.x1, a.y1];
+        else if (a.kind === "arc") anchor = [a.x3, a.y3];
+        else if (a.points) anchor = a.points[0];
         const [bx, by] = pt(anchor);
-        str += relationBadge(bx + 14, by + 14, glyphMap[r.type] || "R", r.type);
+        // Several relations at one place sit side by side.
+        const spot = Math.round(bx) + "," + Math.round(by);
+        const shift = 16 * (badges.get(spot) || 0);
+        badges.set(spot, (badges.get(spot) || 0) + 1);
+        str += relationBadge(bx + 14 + shift, by + 14, glyphMap[r.type] || "R", r.type, sketch._conflicts?.relations.includes(index));
       }
     }
 
     sketch.dimensions.forEach((d, i) => {
-      str += dimensionSvg(sketch, d, i, pt, scale, unitFactor);
+      str += dimensionSvg(sketch, d, i, pt, scale, unitFactor, undefined,
+        sketch._conflicts?.dimensions.includes(i) ? "#d02b20" : undefined);
     });
+    const picked = pickedRefs.map((key) => pickReferenceOf(sketch, key)).filter(Boolean);
+    if (picked.length) str += referenceSvg(sketch, picked, pt, scale);
     if (dimReferences.length)
       str += referenceSvg(sketch, dimReferences, pt, scale);
     if (dimPreview)

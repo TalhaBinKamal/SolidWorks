@@ -26,7 +26,15 @@ import { openIges } from "./iges";
 import { sensorStatus, sensorDialog } from "./measureSensors";
 import { openMeasure } from "./measure";
 import { sheetDimensionEdit, sheetPick, sheetSketch, sheetPreview, deleteSheetEntity } from "./sheetDimensions";
-import { pickReference, proposeDimension, sameDimension } from "./dimensions";
+import { pickReference, proposeDimension, sameDimension, resolveReference, arcGeometry } from "./dimensions";
+import { overdefines } from "./sketchSolver";
+import {
+  inferRelations,
+  pickEntity,
+  pickKey,
+  pickLabel,
+  sameRelation,
+} from "./sketchRelations";
 import { modifyDimension } from "./modifyDimension";
 import { createSectionLayer, initialOffset, newSection } from "./section";
 import { sectionEditorControls } from "./sectionEditor";
@@ -1910,10 +1918,11 @@ function ui() {
     ? activeSketch()?._status || "Under Defined"
     : "";
   const statusEl = $("#status");
-  statusEl.classList.remove("fully-defined", "under-defined");
+  statusEl.classList.remove("fully-defined", "under-defined", "over-defined");
   if (inSketchMode) {
     statusEl.textContent = `${skSt}  |  Editing ${activeSketch()?.name || "Sketch"}`;
     if (skSt === "Fully Defined") statusEl.classList.add("fully-defined");
+    else if (skSt === "Over Defined") statusEl.classList.add("over-defined");
     else statusEl.classList.add("under-defined");
   } else {
     statusEl.textContent = inDrw
@@ -3440,14 +3449,39 @@ function stepSketch(back) {
   draw();
   ui();
 }
-function commitSketchMutation(fn) {
+// drawn: the tool that created new geometry, so touching points, midpoints,
+// curves and tangents become relations. Holding Alt while clicking skips this.
+function commitSketchMutation(fn, drawn = "") {
   const prev = snapshotDoc(doc);
   const sk = getOrCreateActiveSketch();
+  const known = new Set(sk.entities.map((e) => e.id));
+  const conflicted = !!sk._conflicts;
   fn(sk);
+  if (drawn && !inferOff)
+    for (const e of sk.entities) if (!known.has(e.id)) captureRelations(sk, e, drawn);
   solveSketch(sk);
+  if (sk._conflicts && !conflicted)
+    notice("Sketch is over defined. Delete or change the dimensions and relations shown in red.");
   saveSketchStep(prev);
   draw(lastSketchCursor);
   ui();
+}
+
+function captureRelations(sk, ent, drawn) {
+  const skip = [];
+  for (const r of sk.relations) {
+    if (r.toOrigin && r.a === ent.id) {
+      if (ent.kind === "rect" && !ent.centered)
+        skip.push({ type: "vertex", id: ent.id, i: r.top ? (r.right ? 2 : 3) : r.right ? 1 : 0 });
+      else if (["circle", "rect", "ellipse", "arc"].includes(ent.kind))
+        skip.push({ type: "center", id: ent.id });
+      else skip.push({ type: "vertex", id: ent.id, i: 0 });
+    }
+    if (r.endB && r.b === ent.id) skip.push({ type: "vertex", id: ent.id, i: r.endB - 1 });
+    if (r.endA && r.a === ent.id) skip.push({ type: "vertex", id: ent.id, i: r.endA - 1 });
+  }
+  for (const r of inferRelations(sk, ent, { skip, tool: drawn }))
+    if (!sk.relations.some((t) => sameRelation(t, r))) sk.relations.push(r);
 }
 
 function showDimensionPanel() {
@@ -3988,12 +4022,47 @@ function dimensionClick(p, e) {
   while (sk.dimensions.some((q) => q.name === "D" + id + "@" + sk.name)) id++;
   d.name = "D" + id + "@" + sk.name;
   if (dimReference) d.driven = true;
+  else if (!d.driven && !sk._conflicts && overdefines(sk, d)) {
+    d.driven = true;
+    notice("This dimension would over define the sketch, so it was added as Driven.");
+  }
   openModifyDimension(sk.dimensions.length, e.clientX, e.clientY, d);
 }
 
 const dist = ([x, y], [u, v]) => Math.hypot(x - u, y - v);
 
+// Closest place on a line, circle or arc near the pointer. Prefers the spot
+// where a horizontal or vertical guide crosses a line.
+function curveSnap(sk, raw, tol, guide) {
+  const ref = pickReference(
+    { ...sk, entities: sk.entities.filter((e) => e.kind !== "slot" && !e.controls) },
+    raw,
+    tol,
+  );
+  if (!ref?.id || !["edge", "round"].includes(ref.type)) return null;
+  const g = resolveReference(sk, ref);
+  if (ref.type === "round") {
+    const l = dist(raw, g.a);
+    return l > 1e-6
+      ? [0, 1].map((k) => g.a[k] + ((raw[k] - g.a[k]) * g.r) / l)
+      : null;
+  }
+  const v = [g.b[0] - g.a[0], g.b[1] - g.a[1]];
+  const l2 = v[0] ** 2 + v[1] ** 2;
+  if (l2 < 1e-9) return null;
+  const at = (t) => [g.a[0] + v[0] * t, g.a[1] + v[1] * t];
+  for (const k of [0, 1])
+    if (guide && Math.abs(raw[k] - guide[k]) < tol && Math.abs(v[k]) > 1e-9) {
+      const t = (guide[k] - g.a[k]) / v[k];
+      if (t >= 0 && t <= 1 && dist(at(t), raw) < tol * 1.5) return at(t);
+    }
+  const t = ((raw[0] - g.a[0]) * v[0] + (raw[1] - g.a[1]) * v[1]) / l2;
+  return at(T.MathUtils.clamp(t, 0, 1));
+}
+
+let inferOff = false;
 function sketchCursor(e) {
+  inferOff = !!e.altKey;
   const [w, h] = dims();
   const r = draft.getBoundingClientRect();
   const rawX = (e.clientX - r.left - w / 2 - panX) / scale,
@@ -4035,7 +4104,20 @@ function sketchCursor(e) {
     if (Math.abs(x - last[0]) < tol * 0.7) x = last[0];
   }
   const step = snap && !e.altKey ? 5 : 0.01;
-  return [Math.round(x / step) * step, Math.round(y / step) * step];
+  const rounded = [Math.round(x / step) * step, Math.round(y / step) * step];
+  const curve =
+    !e.altKey && sk && curveSnap(sk, [rawX, rawY], 5 / scale, points.at(-1));
+  if (curve) {
+    // A grid point on the same curve gives a round coordinate.
+    const near = curveSnap(sk, rounded, 5 / scale);
+    const p =
+      dist(rounded, [rawX, rawY]) < tol && near && dist(near, rounded) < 1e-6
+        ? rounded
+        : curve;
+    lastSnap = { pt: p, kind: "curve" };
+    return [...p];
+  }
+  return rounded;
 }
 
 // Ending a chain releases its last point. Each line segment has already
@@ -4128,6 +4210,7 @@ function draw(cur) {
     cursor: cur,
     snapInfo: lastSnap,
     selectedIds: sketchSel,
+    pickedRefs: sketchSel.filter((k) => k.includes("#") || k === "origin"),
     showRelations,
     unitFactor: u.factor,
     unitLen: u.len,
@@ -4338,12 +4421,18 @@ function sketchEdit(cmd) {
         : [...sketchSel, id]);
     };
     sketchEditPick = (p, tolerance) => {
+      if (relation) {
+        const ref = pickReference(source, p, tolerance);
+        const key = ref && pickKey(source, ref);
+        if (key) return toggle(key);
+      }
       const hit = hitTestSketchEntity(source, p, tolerance);
       if (hit) toggle(hit.entity.id);
     };
     const picker = {
       title: "Entities", allLabel: relation ? "" : "All entities",
       entries: () => implicitAll ? [{ label: "All sketch entities" }] :
+        relation ? sketchSel.map(key => ({ id: key, label: pickLabel(source, key) })) :
         source.entities.filter(e => sketchSel.includes(e.id)).map(e => ({
           id: e.id, label: e.kind[0].toUpperCase() + e.kind.slice(1) + " " + e.id,
         })),
@@ -4399,7 +4488,7 @@ function sketchEdit(cmd) {
       },
       onCleanup() {
         sketchEditPick = null;
-        sketchSel = initial;
+        sketchSel = [...new Set(initial.map(pickEntity))];
         dimPreviewSketch = null;
         draw();
       },
@@ -4427,6 +4516,7 @@ function modifyEdge(p) {
         s,
         [e.id],
         pieces.map((x) => ({ ...x, construction: e.construction })),
+        { join: true },
       ),
     );
   } catch (err) {
@@ -4475,7 +4565,7 @@ function drawEntity(p) {
               id,
             });
             sketchSel = [id];
-          });
+          }, "Regular Polygon");
         },
         {
           icon: "Polygon",
@@ -4503,7 +4593,7 @@ function drawEntity(p) {
       const id = nextEntId(s);
       s.entities.push({ ...entity, id });
       sketchSel = [id];
-    });
+    }, tool);
   } catch (e) {
     points.pop();
     notice(e.message);
@@ -4553,6 +4643,64 @@ function editSketchEntity(id) {
       },
     },
   );
+}
+
+// Move one point, side or rim of an entity. Polygon corners scale the shape.
+function dragReference(ent, ref, [dx, dy], p) {
+  const e = structuredClone(ent);
+  const i = ref.i || 0;
+  if (ref.type === "round") {
+    e.r = Math.max(0.01, dist([e.cx, e.cy], p));
+    return e;
+  }
+  if (e.kind === "rect") {
+    const sides = ref.type === "edge" ? [i] : [[0, 3], [0, 1], [1, 2], [2, 3]][i];
+    for (const side of sides) {
+      const key = ["y1", "x2", "y2", "x1"][side];
+      const d = side % 2 ? dx : dy;
+      e[key] += d;
+      if (e.centered) e[["y2", "x1", "y1", "x2"][side]] -= d;
+    }
+    if (Math.abs(e.x2 - e.x1) < 0.01 || Math.abs(e.y2 - e.y1) < 0.01) return ent;
+    return e;
+  }
+  if (e.form === "regular") {
+    const c = [0, 1].map((k) => e.points.reduce((n, q) => n + q[k], 0) / e.points.length);
+    const q = e.points[i];
+    const from = new T.Vector2(q[0] - c[0], q[1] - c[1]);
+    const to = new T.Vector2(q[0] + dx - c[0], q[1] + dy - c[1]);
+    if (to.length() < 0.01) return ent;
+    const turn = to.angle() - from.angle(),
+      k = to.length() / from.length();
+    return transformEntity(e, (v) =>
+      new T.Vector2(v[0] - c[0], v[1] - c[1]).multiplyScalar(k).rotateAround(new T.Vector2(), turn).add(new T.Vector2(...c)).toArray(),
+    );
+  }
+  const list = e.controls || e.points;
+  if (e.kind === "ellipse" && i) {
+    // Keep the two radii perpendicular while one of them moves.
+    const [c, a, b] = list;
+    const old = list[i],
+      other = i === 1 ? b : a;
+    const to = [old[0] + dx - c[0], old[1] + dy - c[1]];
+    const l = Math.hypot(...to);
+    if (l < 0.01) return ent;
+    const r = dist(other, c);
+    const side = Math.sign((a[0] - c[0]) * (b[1] - c[1]) - (a[1] - c[1]) * (b[0] - c[0])) * (i === 1 ? 1 : -1);
+    list[i] = [c[0] + to[0], c[1] + to[1]];
+    list[3 - i] = [c[0] - (side * r * to[1]) / l, c[1] + (side * r * to[0]) / l];
+  } else if (e.kind === "ellipse")
+    e.controls = list.map(([x, y]) => [x + dx, y + dy]);
+  else if (list) list[i] = [list[i][0] + dx, list[i][1] + dy];
+  else if (e.kind === "point") {
+    e.cx += dx;
+    e.cy += dy;
+  } else {
+    e["x" + (i + 1)] += dx;
+    e["y" + (i + 1)] += dy;
+    if (e.kind === "arc" && !arcGeometry(e)) return ent;
+  }
+  return e;
 }
 
 let sketchWindow = null,
@@ -4638,12 +4786,27 @@ draft.onpointerdown = (e) => {
         entityPaneDismissed = false;
       }
       const parts = sk.entities.filter((ent) => sketchSel.includes(ent.id));
-      if (!add && parts.every((ent) => !ent._defined)) {
+      if (!add && parts.some((ent) => !ent._defined)) {
+        // A single entity can be reshaped by its endpoint, corner, side or rim.
+        let ref = parts.length === 1 ? pickReference({ ...sk, entities: parts }, p, pickRadius(e) / scale) : null;
+        const kind = hit.entity.kind;
+        if (
+          ref?.id !== id ||
+          ref.type === "center" ||
+          (ref.type === "edge" && kind !== "rect") ||
+          (ref.type === "round" && kind !== "circle") ||
+          ref.type === "width" || hit.entity.fitted ||
+          (ref.type === "vertex" && kind === "polygon" && !["rectangle", "parallelogram"].includes(hit.entity.form) && hit.entity.points.length > 12)
+        )
+          ref = null;
         sketchDrag = {
           start: p,
-          parts,
-          originals: structuredClone(parts),
+          ref,
+          ids: parts.map((ent) => ent.id),
+          originals: structuredClone(sk.entities),
+          last: null,
           before: snapshotDoc(doc),
+          conflicted: !!sk._conflicts,
           single: id,
         };
         draft.setPointerCapture(e.pointerId);
@@ -4730,16 +4893,21 @@ draft.onpointermove = (e) => {
     lastEntityTap = null;
     const step = snap && !e.altKey ? 5 : 0.001;
     const delta = [dx, dy].map((n) => Math.round(n / step) * step);
-    sketchDrag.parts.forEach((ent, i) =>
-      Object.assign(
-        ent,
-        transformEntity(sketchDrag.originals[i], ([x, y]) => [
-          x + delta[0],
-          y + delta[1],
-        ]),
-      ),
-    );
-    solveSketch(activeSketch());
+    const sk = activeSketch();
+    const { ids, ref, originals } = sketchDrag;
+    sk.entities = structuredClone(originals);
+    for (const [i, ent] of sk.entities.entries())
+      if (ids.includes(ent.id))
+        sk.entities[i] = ref
+          ? dragReference(ent, ref, delta, p)
+          : transformEntity(ent, ([x, y]) => [x + delta[0], y + delta[1]]);
+    solveSketch(sk, { drag: { ids, ref } });
+    // Geometry that cannot follow the pointer stays at its last valid place.
+    if (sk._conflicts && !sketchDrag.conflicted) {
+      sk.entities = structuredClone(sketchDrag.last || originals);
+      delete sk._conflicts;
+      solveSketch(sk, { drag: { ids, ref } });
+    } else sketchDrag.last = structuredClone(sk.entities);
     draw(p);
     return;
   }
@@ -4806,6 +4974,10 @@ window.addEventListener("pointerup", (event) => {
   if (sketchDrag && activeSketch()) {
     if (!sketchDrag.moved) {
       sketchSel = [sketchDrag.single];
+      draw();
+    }
+    else {
+      solveSketch(activeSketch());
       draw();
     }
     saveSketchStep(sketchDrag.before);
@@ -4955,7 +5127,7 @@ function finishLine(a, b, infer = true, dimensioned = false) {
         name: "D" + (sk.dimensions.length + 1) + "@" + sk.name,
       });
     sketchSel = [ent.id];
-  });
+  }, infer ? tool : "");
   points = closed || lastSnap?.kind === "endpoint" ? [] : [b];
   if (!points.length) liveDimPill.hidden = true;
 }
@@ -5437,7 +5609,7 @@ function typeSize(key, is2D = false) {
           name: "D" + (sk.dimensions.length + 1) + "@" + sk.name,
         });
         sketchSel = [ent.id];
-      });
+      }, activeTool);
       return;
     }
     if (activeTool === "Regular Polygon") {
@@ -5510,7 +5682,7 @@ function typeSize(key, is2D = false) {
           });
         }
         sketchSel = [id];
-      });
+      }, activeTool);
     } catch (err) {
       notice(err.message);
     }
@@ -5569,7 +5741,7 @@ function finish(dimensioned = false) {
       const id = nextEntId(s);
       s.entities.push({ ...entity, id });
       sketchSel = [id];
-    });
+    }, "Spline");
   }
   if (sketchTools[tool]) return;
   if (points.length < (tool === "Polygon" ? 3 : 2)) return;
@@ -5657,7 +5829,7 @@ function finish(dimensioned = false) {
       }
       sketchSel = [ent.id];
     }
-  });
+  }, curTool);
   // STAY IN EDIT SKETCH MODE (just like authentic SolidWorks 2014!)
   // User can immediately add holes, centerlines, Smart Dimensions, or click Extruded Boss/Base!
 }

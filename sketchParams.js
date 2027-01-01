@@ -748,7 +748,7 @@ export function createSketchEntityFromValues(sk, tool, v, { addDim = true, const
       const t = (i / sides) * 2 * Math.PI;
       return [cx + Math.cos(t) * r, cy + Math.sin(t) * r];
     });
-    ent = { id, kind: "polygon", points: pts, construction };
+    ent = { id, kind: "polygon", form: "regular", points: pts, construction };
   } else if (tool === "Point") {
     ent = { id, kind: "point", cx: v.cx || 0, cy: v.cy || 0 };
   }
