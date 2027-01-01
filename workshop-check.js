@@ -51,11 +51,11 @@ try {
       (2.75 * Math.sin(Math.PI / 36) * 18 - ((2 + 0.42 * 1.5) * Math.PI) / 2),
     0.05,
   );
-  const [base] = create("Base Flange/Tab");
+  const [base] = create("Base Flange/Tab", undefined, { kFactor: 0.42 });
   near(volume(base), 10500);
   let tray = base;
   for (let edge = 0; edge < 4; edge++)
-    [tray] = create("Edge Flange", tray, { edge });
+    [tray] = create("Edge Flange", tray, { edge, measure: 2, position: 2 });
   const ba = (Math.PI / 2) * (2 + 0.42 * 1.5);
   near(sheetLayout(tray).size.x, 100 + 2 * (25 + ba));
   near(volume({ ...tray, flat: true }), 10500 + 340 * 1.5 * (25 + ba), 0.01);
@@ -64,7 +64,7 @@ try {
   const [partial] = create("Unfold", tray, { bend: 2 });
   assert.equal(partial.bends[1].unfolded, true);
   near(volume(create("Fold", partial)[0]), volume(tray));
-  const [hem] = create("Hem", base);
+  const [hem] = create("Hem", base, { hemType: 1, gap: 4, length: 15.5, position: 1 });
   near(sheetLayout(hem).size.y, 70 + 12 + 2 * ba);
   const sk = {
     type: "Sketch",

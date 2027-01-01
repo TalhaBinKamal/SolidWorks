@@ -24,6 +24,7 @@ import {
 } from "./sketchCurves";
 import { edits, editPanel, replaceEdges, toggleConstruction } from "./sketchEdits";
 import { specialtyTabs, specialtyCommands, isSurface } from "./workshop";
+import { straightEdges } from "./sheetMetal";
 import { openWorkshop, decorations } from "./workshopUI";
 import { patternCommand, shellCommand } from "./featurePanels";
 import { holeTypes, sizeNames, pipeNames, screwSizes, holeSize, holeOps, holeProblem, holeLabel } from "./holeWizard";
@@ -2336,13 +2337,13 @@ function tree() {
           f.bends.forEach((bend, k) => {
             if (bend)
               html += makeRow(
-                (bend.angle === 180 ? "Hem" : "Edge-Flange") +
+                (bend.hem || bend.angle === 180 ? "Hem" : "Edge-Flange") +
                   (k + 1) +
                   " (" +
                   bend.angle +
                   "°)" +
                   (bend.unfolded ? " · Unfolded" : ""),
-                bend.angle === 180 ? "Hem" : "Edge Flange",
+                bend.hem || bend.angle === 180 ? "Hem" : "Edge Flange",
                 "flange:" + i + ":" + k,
                 { indent: 2 },
               );
@@ -8886,10 +8887,11 @@ function act(n) {
     sel = +i;
     clearFace();
     if (kind === "flat") return act("Flatten");
-    act(item()?.bends?.[+k]?.angle === 180 ? "Hem" : "Edge Flange");
+    const bend = item()?.bends?.[+k];
+    act(bend?.hem || bend?.angle === 180 ? "Hem" : "Edge Flange");
     const edge = propForm.elements.edge;
     if (edge) {
-      edge.value = k;
+      edge.value = straightEdges(item()).indexOf(+k);
       edge.dispatchEvent(new Event("input", { bubbles: true }));
     }
     return;

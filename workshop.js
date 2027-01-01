@@ -6,6 +6,9 @@ import {
   sheetFrame,
   sheetLayout,
   nearestEdge,
+  straightEdges,
+  edgeName,
+  openProfile,
   blank,
 } from "./sheetMetal";
 import {
@@ -67,6 +70,9 @@ function placedMember(f) {
   return { start, end, frame };
 }
 
+const hemTypes = ["closed", "open", "teardrop", "rolled"],
+  measures = ["outer", "inner", "straight"],
+  positions = ["inside", "outside", "bend"];
 function sheetPanel(cmd, { item, face, edit, orientation }) {
   const existing = item?.type === "SheetMetal";
   if (
@@ -95,7 +101,7 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
         group("Bends", {
           bend: select("Selection", [
             "All bends",
-            ...choices.map((i) => edges[i]),
+            ...choices.map((i) => edgeName(item, i)),
           ]),
         }),
       ],
@@ -122,58 +128,132 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
   }
   if (cmd === "Edge Flange" || cmd === "Hem") {
     const hem = cmd === "Hem";
-    requirePart(
-      existing && blank(item).rect,
-      "Select a rectangular base flange first.",
-    );
+    requirePart(existing, "Select a sheet metal body first.");
     requirePart(!item.flat, "Fold the sheet before changing a flange.");
-    const edgeNames = edges.map(
-      (e, i) => e + (item.bends[i] ? " · formed" : ""),
-    );
-    let edge = Math.max(
-      0,
-      item.bends.findIndex((b) => !b),
-    );
+    const choices = straightEdges(item);
+    requirePart(choices.length, "This sheet has no straight edge.");
+    let edge = choices.find((i) => !item.bends[i]) ?? choices[0];
     if (face) {
       const point = face.point
         .clone()
         .applyMatrix4(profileFrame(item).multiply(sheetFrame(item)).invert());
       edge = nearestEdge(item, point);
     }
-    const defaults = (i) => {
-      const current = item.bends[i];
+    const isHem = (b) => !!b && (!!b.hem || b.angle === 180);
+    const defaults = (at) => {
+      const now = item.bends[choices[at]];
+      const b = now && isHem(now) === hem ? now : null;
+      // Bends from older parts keep how they were measured.
       return {
-        length: current?.length ?? (hem ? 12 : 25),
-        angle: hem ? 180 : current?.angle <= 90 ? current.angle : 90,
-        reverse: current?.reverse ?? false,
+        length: b?.length ?? (hem ? 12 : 25),
+        ...(hem
+          ? {
+              hemType: b?.hem ? hemTypes.indexOf(b.hem) : b ? 1 : 0,
+              gap: b?.gap ?? (b ? 2 * item.radius : 1),
+              hemRadius: b?.hemRadius ?? item.radius,
+              hemAngle: b?.hem === "rolled" || b?.hem === "teardrop" ? b.angle : 270,
+              position: b ? (b.position === "inside" ? 0 : 1) : 0,
+            }
+          : {
+              angle: b?.angle ?? 90,
+              ownRadius: b?.radius != null,
+              bendRadius: b?.radius ?? item.radius,
+              measure: b ? Math.max(0, measures.indexOf(b.measure ?? "straight")) : 0,
+              position: b ? Math.max(0, positions.indexOf(b.position ?? "bend")) : 0,
+            }),
+        startOffset: b?.startOffset ?? 0,
+        endOffset: b?.endOffset ?? 0,
+        reliefType: b?.reliefType ?? 0,
+        relief: b?.relief ?? 0.5,
+        reverse: b?.reverse ?? false,
       };
     };
-    const b = defaults(edge);
+    const at = Math.max(0, choices.indexOf(edge));
+    const d = defaults(at);
+    const limited = {
+      startOffset: len("Start offset", d.startOffset, 0),
+      endOffset: len("End offset", d.endOffset, 0),
+      reliefType: select("Relief type", ["Rectangular", "Obround", "Tear"], d.reliefType === 2 ? 2 : 0),
+      relief: number("Relief ratio", d.relief, 0.05, 2),
+    };
+    limited.reliefType.options = ["Rectangular", "Tear"];
+    limited.reliefType.value = d.reliefType === 2 ? 1 : 0;
     return {
+      edges: choices,
       info: hem
-        ? "Open hem with a 180° return and the sheet inside radius. Click near a base edge or choose it below."
-        : "Click near a base edge or choose it below. Length starts at the end of the bend. Formed edges can be edited or removed.",
+        ? "Click an edge of the sheet, then choose the hem type. Length is measured from the outside of the bend."
+        : "Click an edge of the sheet. Length, position and angle follow the desktop options.",
       groups: [
-        group("Flange parameters", {
-          edge: select("Base edge", edgeNames, edge),
-          length: len("Straight length", b.length),
-          ...(!hem ? { angle: number("Bend angle (°)", b.angle, 1, 90) } : {}),
-          reverse: flag("Reverse direction", b.reverse),
-          remove: flag("Remove flange"),
+        group(hem ? "Edges" : "Flange Parameters", {
+          edge: select("Edge", choices.map((i) => edgeName(item, i) + (item.bends[i] ? " · formed" : "")), at),
+          ...(!hem
+            ? {
+                ownRadius: flag("Custom bend radius", d.ownRadius),
+                bendRadius: len("Bend radius", d.bendRadius),
+                angle: number("Flange angle (°)", d.angle, 1, 179),
+              }
+            : { position: select("Hem position", ["Material Inside", "Bend Outside"], d.position) }),
+          reverse: flag("Reverse direction", d.reverse),
+          remove: flag("Remove " + (hem ? "hem" : "flange")),
         }),
+        hem
+          ? group("Type and Size", {
+              hemType: select("Type", ["Closed", "Open", "Tear Drop", "Rolled"], d.hemType),
+              length: len("Length", d.length),
+              gap: len("Gap distance", d.gap),
+              hemRadius: len("Radius", d.hemRadius),
+              hemAngle: number("Angle (°)", d.hemAngle, 181, 359),
+            })
+          : group("Flange Length", {
+              length: len("Length", d.length),
+              measure: select("Measured from", ["Outer Virtual Sharp", "Inner Virtual Sharp", "End of bend"], d.measure),
+            }),
+        ...(!hem ? [group("Flange Position", { position: select("Position", ["Material Inside", "Material Outside", "Bend Outside"], d.position) })] : []),
+        group("Width and Relief", limited),
       ],
       onSelect: { edge: (i) => ({ ...defaults(i), remove: false }) },
+      visible: (v) => ({
+        bendRadius: !!v.ownRadius,
+        length: !hem || v.hemType < 2,
+        gap: v.hemType === 1,
+        hemRadius: v.hemType > 1,
+        hemAngle: v.hemType > 1,
+        reliefType: v.startOffset > 0 || v.endOffset > 0,
+        relief: (v.startOffset > 0 || v.endOffset > 0) && v.reliefType === 0,
+      }),
       plan: (v) => {
-        const bends = item.bends.slice();
-        if (v.remove && !bends[v.edge])
+        const i = choices[v.edge];
+        const bends = Array.from({ length: Math.max(item.bends.length, i + 1) }, (_, k) => item.bends[k] ?? null);
+        if (v.remove && !bends[i])
           throw Error("Choose an existing flange to remove.");
-        bends[v.edge] = v.remove
+        const width = {
+          ...(v.startOffset ? { startOffset: v.startOffset } : {}),
+          ...(v.endOffset ? { endOffset: v.endOffset } : {}),
+          ...(v.startOffset || v.endOffset ? { relief: v.relief, reliefType: v.reliefType ? 2 : 0 } : {}),
+          reverse: v.reverse,
+        };
+        const type = hemTypes[v.hemType];
+        if (hem && type === "teardrop") requirePart(v.hemAngle <= 270, "Use an angle up to 270° for a tear drop hem.");
+        bends[i] = v.remove
           ? null
-          : {
-              length: v.length,
-              angle: hem ? 180 : v.angle,
-              reverse: v.reverse,
-            };
+          : hem
+            ? {
+                hem: type,
+                length: v.length,
+                angle: v.hemType > 1 ? v.hemAngle : 180,
+                ...(v.hemType === 1 ? { gap: v.gap } : {}),
+                ...(v.hemType > 1 ? { hemRadius: v.hemRadius } : {}),
+                position: v.position ? "bend" : "inside",
+                ...width,
+              }
+            : {
+                length: v.length,
+                angle: v.angle,
+                measure: measures[v.measure],
+                position: positions[v.position],
+                ...(v.ownRadius ? { radius: v.bendRadius } : {}),
+                ...width,
+              };
         return { replace: true, items: [{ ...item, bends }] };
       },
     };
@@ -196,14 +276,45 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
         !item.shell,
       "Select a plain rectangular block to convert.",
     );
+    const faces = ["Right (+X)", "Left (−X)", "Top (+Y)", "Bottom (−Y)", "Front (+Z)", "Back (−Z)"];
+    let start = 3;
+    if (face?.support) {
+      const n = new V().setFromMatrixColumn(new T.Matrix4().fromArray(face.support.matrix), 2)
+        .transformDirection(profileFrame(item).invert());
+      const k = [0, 1, 2].findIndex((i) => Math.abs(n.getComponent(i)) > 0.9);
+      if (k >= 0) start = 2 * k + (n.getComponent(k) < 0 ? 1 : 0);
+    }
     const dims = [item.width, item.height, item.depth];
-    const short = dims.indexOf(Math.min(...dims));
-    thickness = dims[short];
-    width = short === 0 ? item.depth : item.width;
-    depth = short === 1 ? item.depth : item.height;
-    frame = profileFrame(item)
-      .multiply(profileFrame({ plane: ["Right", "Top", "Front"][short] }))
-      .toArray();
+    return {
+      info: "The fixed face stays where it is. Each checked edge becomes a bend, the other corners are ripped and the sides not bent are left open.",
+      groups: [
+        group("Sheet Metal Parameters", {
+          fixedFace: select("Fixed face", faces, start),
+          thickness: len("Sheet thickness", 1.5),
+          radius: len("Default bend radius", 2),
+          kFactor: number("K-factor", 0.5, 0, 1),
+        }),
+        group("Bend Edges", Object.fromEntries([0, 1, 2, 3].map((i) => ["edge" + i, flag("Edge " + (i + 1), true)]))),
+      ],
+      plan: (v) => {
+        const k = v.fixedFace >> 1, sign = v.fixedFace % 2 ? -1 : 1;
+        const z = new V().setComponent(k, -sign), x = new V().setComponent((k + 1) % 3, 1);
+        const y = z.clone().cross(x);
+        const origin = new V().setComponent(k, (sign * dims[k]) / 2);
+        const along = (d) => dims[[0, 1, 2].find((i) => Math.abs(d.getComponent(i)) > 0.5)];
+        return {
+          items: [{
+            type: "SheetMetal", command: "Base Flange/Tab",
+            width: along(x), depth: along(y),
+            frame: profileFrame(item).multiply(new T.Matrix4().makeBasis(x, y, z).setPosition(origin)).toArray(),
+            side: 1, flat: false, thickness: v.thickness, radius: v.radius, kFactor: v.kFactor,
+            bends: [0, 1, 2, 3].map((i) => v["edge" + i]
+              ? { length: dims[k], angle: 90, reverse: false, measure: "outer", position: "inside" } : null),
+          }],
+          hide: [item],
+        };
+      },
+    };
   } else if (sk) {
     const [r] = sk.entities.filter((e) => e.kind !== "centerline");
     if (
@@ -224,10 +335,35 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
         .toArray();
     } else profile = sk;
   }
+  // An open chain of lines makes a bent profile with a depth, as on the desktop.
+  const open = sk && profile && openProfile(sk, 50, false);
+  if (open) {
+    return {
+      info: "Extrudes the open profile. Corners get the bend radius.",
+      groups: [
+        group("Direction 1", { depth: len("Depth", 50), flip: flag("Reverse direction") }),
+        group("Sheet Metal Parameters", {
+          thickness: len("Thickness", 1.5),
+          side: flag("Thickness on the other side"),
+          radius: len("Bend radius", 2),
+        }),
+        bendAllowance(base),
+      ],
+      visible: allowanceFields,
+      plan: (v) => {
+        const made = openProfile(sk, v.flip ? -v.depth : v.depth, v.side);
+        return {
+          items: [{ type: "SheetMetal", command: "Base Flange/Tab", ...made, depth: v.depth, side: 1, flat: false,
+            thickness: v.thickness, radius: v.radius, ...allowanceValues(v) }],
+          hide: [sk],
+        };
+      },
+    };
+  }
   return {
     info: profile
-      ? "Uses the closed sketch as a flat blank. Edge flanges require a rectangular blank."
-      : "The base spans the straight web between bend tangencies. Its midplane stays fixed.",
+      ? "Uses the closed sketch as a flat blank. Any straight edge can take a flange."
+      : "Or preselect a sketch. A closed profile makes a flat tab, and an open one makes a bent profile.",
     groups: [
       ...(!profile
         ? [
@@ -246,13 +382,15 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
             }),
           ]
         : []),
-      group("Sheet metal parameters", {
+      group("Sheet Metal Parameters", {
         thickness: len("Thickness", thickness),
-        radius: len("Inside radius", base.radius ?? 2),
-        kFactor: number("K-factor", base.kFactor ?? 0.42, 0, 1),
+        side: select("Direction", ["One side", "Reverse", ...(edit && !base.side ? ["Centered"] : [])], edit && !base.side ? 2 : base.side === -1 ? 1 : 0),
+        radius: len("Bend radius", base.radius ?? 2),
       }),
+      bendAllowance(base),
     ],
-    plan: (v) => ({
+    visible: allowanceFields,
+    plan: ({ allowanceType, allowanceValue, kFactor, side, ...v }) => ({
       items: [
         {
           ...base,
@@ -263,12 +401,26 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
           bends: base.bends ?? [null, null, null, null],
           flat: base.flat ?? false,
           ...v,
+          side: [1, -1, 0][side],
+          ...allowanceValues({ allowanceType, allowanceValue, kFactor }),
         },
       ],
-      hide: sk || convert ? [item] : [],
+      hide: sk ? [item] : [],
     }),
   };
 }
+const bendAllowance = (base) =>
+  group("Bend Allowance", {
+    allowanceType: select("Type", ["K-Factor", "Bend Allowance", "Bend Deduction"], base.allowanceType ?? 0),
+    kFactor: number("K-factor", base.kFactor ?? 0.5, 0, 1),
+    allowanceValue: len("Value", base.allowanceValue ?? 3),
+  });
+const allowanceFields = (v) => ({ kFactor: v.allowanceType === 0, allowanceValue: v.allowanceType > 0 });
+const allowanceValues = (v) => ({
+  kFactor: v.kFactor,
+  allowanceType: v.allowanceType || undefined,
+  allowanceValue: v.allowanceType ? v.allowanceValue : undefined,
+});
 
 function surfacePanel(cmd, { item, face, edit, items, orientation }) {
   const base = edit

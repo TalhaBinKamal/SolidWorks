@@ -207,6 +207,7 @@ export function openWorkshop(cmd, ctx) {
         visible("reverse", !!raw.ribPath);
         visible("width", !raw.ribPath);
       }
+      for (const [k, on] of Object.entries(panel.visible?.(raw) || {})) visible(k, on);
       if (raw.profileIndex != null) visible("radius", !raw.profileIndex);
       if (raw.helix != null) {
         for (const k of ["coil", "turns", "pitch", "clockwise"])
@@ -415,7 +416,8 @@ export function openWorkshop(cmd, ctx) {
       const point = world.clone().applyMatrix4(inverse);
 
       const e = form.elements.edge;
-      e.value = nearestEdge(item, point);
+      const edge = nearestEdge(item, point);
+      e.value = panel.edges ? panel.edges.indexOf(edge) : edge;
       e.dispatchEvent(new Event("input", { bubbles: true }));
     });
   }
