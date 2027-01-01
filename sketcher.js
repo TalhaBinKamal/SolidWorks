@@ -1,5 +1,6 @@
 import {
   offsetSpline,
+  offsetChain,
   construct,
   sketchTools,
   trace,
@@ -894,8 +895,71 @@ export function extractSketchShapes(f) {
   return items.filter((it) => !it.isHole).map((it) => it.shape);
 }
 
+// Walls on one or both sides of a contour. Connected segments make one wall
+// with mitered corners. `thinType` is 0 one side, 1 centered, 2 both sides.
+export function extractThinFeatureShapes(f, thickness = f.thinWall || 3) {
+  ensureSketchEntities(f);
+  const list = f.entities.filter((e) => !e.construction);
+  const open = list.filter((e) => ["line", "arc", "spline"].includes(e.kind) && !e.closed);
+  const ends = open.flatMap((e) => {
+    const p = trace(e);
+    return [p[0], p.at(-1)];
+  });
+  const joined = ends.some(
+    (p, i) => ends.some((q, j) => i >> 1 !== j >> 1 && dist(p, q) < 1e-5),
+  );
+  if (f.thinType == null && !joined && open.every((e) => e.kind === "line") &&
+      list.every((e) => ["line", "circle", "rect"].includes(e.kind)))
+    return centeredThinShapes(f, thickness);
+  const [out, inner] =
+    f.thinType === 0
+      ? f.thinReverse ? [0, thickness] : [thickness, 0]
+      : f.thinType === 2
+        ? [thickness, f.thinWall2 ?? thickness]
+        : [thickness / 2, thickness / 2];
+  const wall = (pts, closed) => {
+    const at = (d) => (Math.abs(d) < 1e-9 ? pts : offsetChain(pts, d, closed)).map((p) => new T.Vector2(...p));
+    const a = at(out), b = at(-inner);
+    if (!closed) return new T.Shape([...a, ...b.reverse()]);
+    const s = new T.Shape(a);
+    s.holes.push(new T.Path(b.reverse()));
+    return s;
+  };
+  const clean = (pts) => pts.filter((p, i) => !i || dist(p, pts[i - 1]) > 1e-6);
+  const shapes = [];
+  const chains = open.map((e) => clean(trace(e)));
+  while (chains.length) {
+    let chain = chains.shift();
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (let i = 0; i < chains.length; i++) {
+        const c = chains[i];
+        const near = (p, q) => dist(p, q) < 1e-5;
+        if (near(chain.at(-1), c[0])) chain = [...chain, ...c.slice(1)];
+        else if (near(chain.at(-1), c.at(-1))) chain = [...chain, ...c.slice(0, -1).reverse()];
+        else if (near(chain[0], c.at(-1))) chain = [...c.slice(0, -1), ...chain];
+        else if (near(chain[0], c[0])) chain = [...c.slice(1).reverse(), ...chain];
+        else continue;
+        chains.splice(i, 1);
+        grew = true;
+        break;
+      }
+    }
+    const closed = chain.length > 3 && dist(chain[0], chain.at(-1)) < 1e-5;
+    if (closed) chain = chain.slice(0, -1);
+    if (chain.length > 1) shapes.push(wall(chain, closed));
+  }
+  for (const e of list)
+    if (!open.includes(e) && e.kind !== "point" && e.kind !== "centerline") {
+      const pts = clean(wirePoints(e));
+      if (pts.length > 3 && dist(pts[0], pts.at(-1)) < 1e-5) pts.pop();
+      shapes.push(wall(pts, true));
+    }
+  return shapes;
+}
+
 // Build a thin-wall closed ribbon shape around open lines/contours for SolidWorks Thin Feature!
-export function extractThinFeatureShapes(f, thickness = 3) {
+function centeredThinShapes(f, thickness = 3) {
   ensureSketchEntities(f);
   const shapes = [];
   const half = Math.max(0.25, thickness / 2);

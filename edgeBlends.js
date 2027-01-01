@@ -1,6 +1,7 @@
 import * as T from "three";
-import { Brush, Evaluator, SUBTRACTION, ADDITION } from "three-bvh-csg";
+import { SUBTRACTION, ADDITION } from "three-bvh-csg";
 import { meshTriangles, outlines } from "./faces";
+import { csg } from "./solidOps";
 
 const V = T.Vector3;
 const delta = (a, b) => a.clone().sub(b);
@@ -145,31 +146,42 @@ function rebuildCap(seed, replacements, incident, visited, out) {
 
 // Split each rim into the two tangent circles and bridge them with a revolved
 // quarter section. The other end of the cylinder stays exactly where it was.
-function roundRims(triangles, rings, size, round) {
+function roundRims(triangles, rings, size, round, other = size) {
   const replacements = new Map(),
     out = [],
     blendFaces = [];
   let faceId = triangles.reduce((n, t) => Math.max(n, t.blend || 0), 0);
   for (const {
     segments,
-    ring: { center, normal, radius },
+    outward,
+    ring: { center, normal, radius } = {},
+    normal: capNormal,
   } of rings) {
     faceId++;
+    if (outward) {
+      addBand(segments, capNormal, (p) => outward.get(p));
+      continue;
+    }
     const side = segments[0].faces.find((t) => t.normal.dot(normal) < 0.99);
     if (!side || Math.abs(side.normal.dot(normal)) > 0.001)
       throw Error("Select the rim of a straight cylinder.");
     const sign = Math.sign(delta(segments[0].a, center).dot(side.normal));
     requireFit(sign < 0 || radius > size + eps);
+    addBand(segments, normal, (p) =>
+      delta(p, center).normalize().multiplyScalar(sign),
+    );
+  }
+  function addBand(segments, normal, away) {
     const steps = round ? 16 : 1;
     function band(p) {
       if (replacements.has(p)) return replacements.get(p).points;
-      const radial = delta(p, center).normalize().multiplyScalar(sign);
+      const radial = away(p);
       const points = Array.from({ length: steps + 1 }, (_, k) => {
         const theta = (k * Math.PI) / (2 * steps);
         return p
           .clone()
           .addScaledVector(radial, size * (Math.sin(theta) - 1))
-          .addScaledVector(normal, size * (Math.cos(theta) - 1));
+          .addScaledVector(normal, other * (Math.cos(theta) - 1));
       });
       replacements.set(p, { points, normal });
       return points;
@@ -201,7 +213,7 @@ function roundRims(triangles, rings, size, round) {
     if (
       verts.some((p) => replacements.get(p)?.normal.dot(normal) > 0.9999999) ||
       (tri.edges.some((e) => e.faces.length === 1) &&
-        rings.some((e) => Math.abs(e.ring.normal.dot(normal)) > 0.9999999))
+        rings.some((e) => Math.abs((e.ring?.normal || e.normal).dot(normal)) > 0.9999999))
     ) {
       rebuildCap(tri, replacements, incident, visited, out);
     }
@@ -224,17 +236,18 @@ function roundRims(triangles, rings, size, round) {
   return mesh(out, blendFaces);
 }
 
-function edgeSection(target, size, round) {
+// Tangent points and section of one straight edge. `size` is the radius of a
+// fillet or the setback on the first face. `other` is the second setback.
+function edgeSection(target, size, round, other = size) {
   const { a, b, segments } = target;
   const [left, right] = segments[0].faces;
   const n = left.normal,
     m = right.normal;
   const dot = T.MathUtils.clamp(n.dot(m), -1, 1),
     phi = Math.acos(dot);
-  const inside = left.verts.find(
-    (p) => p !== segments[0].a && p !== segments[0].b,
-  );
-  const sign = delta(inside, a).dot(m) < 0 ? 1 : -1;
+  const third = (t) =>
+    t.verts.find((p) => p !== segments[0].a && p !== segments[0].b);
+  const sign = delta(third(left), a).dot(m) < 0 ? 1 : -1;
   const trim = round ? size * Math.tan(phi / 2) : size;
   const radius = trim / Math.tan(phi / 2);
   requireFit(dot > -0.99999 && trim > eps);
@@ -251,7 +264,15 @@ function edgeSection(target, size, round) {
         sign * radius,
       ),
   );
-  return { a, b, n, m, axis, arc, sign, trim };
+  if (!round && Math.abs(other - size) > eps) {
+    const line = direction(target);
+    const into = (t) => {
+      const d = delta(third(t), a);
+      return d.addScaledVector(line, -d.dot(line)).normalize();
+    };
+    arc[1] = a.clone().addScaledVector(into(right), other);
+  }
+  return { a, b, n, m, axis, arc, sign, trim: Math.max(trim, round ? 0 : other) };
 }
 
 // Clip supporting edges with the planes of the sampled circular section.
@@ -335,17 +356,6 @@ function clipSolid(triangles, sections) {
 // Restrict the tool to the selected span for re-entrant corners or parts
 // with other lobes beyond the adjacent faces.
 function localBlend(g, sections) {
-  const ev = new Evaluator();
-  ev.useCDTClipping = true;
-  ev.useGroups = false;
-  if (!g.attributes.uv)
-    g.setAttribute(
-      "uv",
-      new T.BufferAttribute(
-        new Float32Array(g.attributes.position.count * 2),
-        2,
-      ),
-    );
   for (const { a, b, arc, n, m, sign, trim } of sections) {
     const z = delta(b, a).normalize(),
       x = n,
@@ -371,15 +381,173 @@ function localBlend(g, sections) {
         .makeBasis(x, y, z)
         .setPosition(a.clone().addScaledVector(z, -pad)),
     );
-    g = ev.evaluate(
-      new Brush(g),
-      new Brush(cutter),
-      sign > 0 ? SUBTRACTION : ADDITION,
-    ).geometry;
+    g = csg(g, cutter, sign > 0 ? SUBTRACTION : ADDITION);
     cutter.dispose();
     requireFit(g.attributes.position.count);
   }
   return g;
+}
+
+// Skin a cutter between the sections at both ends of an edge.
+function variableBlend(g, first, last) {
+  const { a, b, n, m, sign } = first;
+  const z = delta(b, a),
+    length = z.length();
+  z.normalize();
+  const pad = 0.01,
+    grow = pad / length;
+  const ring = (s, at) => {
+    const edge = at.clone();
+    const rim = Math.min(s.trim * 0.05, 0.01);
+    return [
+      ...s.arc.map((p) => p.clone().sub(s.a).add(at)),
+      edge
+        .clone()
+        .add(delta(s.arc.at(-1), s.a))
+        .addScaledVector(m, sign * rim),
+      edge.clone().addScaledVector(n.clone().add(m), sign * rim),
+      edge.clone().add(delta(s.arc[0], s.a)).addScaledVector(n, sign * rim),
+    ];
+  };
+  const x = ring(first, a),
+    y = ring(last, b);
+  const low = x.map((p, i) => p.clone().lerp(y[i], -grow)),
+    high = x.map((p, i) => p.clone().lerp(y[i], 1 + grow));
+  const u = n,
+    v = z.clone().cross(n).normalize();
+  const project = (p) => new T.Vector2(p.dot(u), p.dot(v));
+  // Both ends run counterclockwise about the edge, so every side faces out.
+  if (T.ShapeUtils.isClockWise(low.map(project))) {
+    low.reverse();
+    high.reverse();
+  }
+  const out = [];
+  for (let i = 0; i < low.length; i++) {
+    const j = (i + 1) % low.length;
+    out.push(low[i], low[j], high[j], low[i], high[j], high[i]);
+  }
+  const cap = (ring, top) => {
+    for (const t of T.ShapeUtils.triangulateShape(ring.map(project), [])) {
+      const [p, q, r] = t.map((i) => ring[i]);
+      const up = delta(q, p).cross(delta(r, p)).dot(z) > 0;
+      out.push(p, ...(up === top ? [q, r] : [r, q]));
+    }
+  };
+  cap(low, false);
+  cap(high, true);
+  return csg(g, mesh(out, []), sign > 0 ? SUBTRACTION : ADDITION);
+}
+
+// Corner cut set by a distance along each of the three edges that meet there.
+function cornerChamfer(g, selected, sizes) {
+  const corner = [selected[0].a, selected[0].b].find((p) =>
+    selected.every((e) => e.a === p || e.b === p),
+  );
+  if (selected.length !== 3 || !corner || selected.some((e) => !e.straight))
+    throw Error("Select the three straight edges that meet at one corner.");
+  const dirs = selected.map((e) =>
+    delta(e.a === corner ? e.b : e.a, corner).normalize(),
+  );
+  selected.forEach((e, i) => requireFit(e.a.distanceTo(e.b) > sizes[i] + eps));
+  const pts = dirs.map((d, i) => corner.clone().addScaledVector(d, sizes[i]));
+  const c = mean(pts);
+  const apex = corner.clone().add(delta(corner, c).multiplyScalar(0.2));
+  // Every side of the tool clears the faces. Only its base touches the part.
+  const base = pts.map((p) => c.clone().add(delta(p, c).multiplyScalar(3)));
+  const k = Math.max(...pts.map((p) => p.distanceTo(c)));
+  apex.addScaledVector(delta(corner, c).normalize(), 6 * k);
+  const tool = new T.BufferGeometry();
+  const tri = [];
+  const face = (p, q, r) => {
+    const n = T.Triangle.getNormal(p, q, r, new V());
+    const inside = mean([...base, apex]);
+    tri.push(...(n.dot(delta(inside, p)) > 0 ? [p, r, q] : [p, q, r]));
+  };
+  face(...base);
+  for (let i = 0; i < 3; i++) face(base[i], base[(i + 1) % 3], apex);
+  tool.setFromPoints(tri);
+  tool.computeVertexNormals();
+  return csg(g, tool, SUBTRACTION);
+}
+
+// Match loops to the vertices of a mesh that an earlier rim rebuilt.
+function relocate(g, loops) {
+  const verts = new Map();
+  const key = (p) => p.toArray().map((x) => Math.round(x * 1e4)).join();
+  const edges = new Map();
+  for (const t of meshTriangles(g)) {
+    for (const p of t.verts) verts.set(key(p), p);
+    for (const e of t.edges) edges.set(key(e.a) + "|" + key(e.b), e);
+  }
+  return loops.map((l) => ({
+    ...l,
+    segments: l.segments.map((s) => {
+      const e =
+        edges.get(key(s.a) + "|" + key(s.b)) ||
+        edges.get(key(s.b) + "|" + key(s.a));
+      requireFit(e);
+      return e;
+    }),
+    outward: new Map([...l.outward].map(([p, v]) => [verts.get(key(p)), v])),
+  }));
+}
+
+// A closed outline of a flat cap whose walls are square to it. This covers
+// rounded plates, slots and spline profiles, where edges blend as one chain.
+function capLoops(selected) {
+  const owners = new Map();
+  for (const target of selected)
+    for (const s of target.segments) owners.set(s, target);
+  const left = new Set(owners.keys()),
+    loops = [];
+  const at = new Map();
+  for (const s of left)
+    for (const p of [s.a, s.b]) {
+      if (!at.has(p)) at.set(p, []);
+      at.get(p).push(s);
+    }
+  for (const first of left) {
+    for (const cap of first.faces) {
+      const normal = cap.normal;
+      const wall = (s) => {
+        const c = s.faces.find((t) => t.normal.dot(normal) > 0.9999999);
+        const w = s.faces.find((t) => t !== c);
+        return c && w && Math.abs(w.normal.dot(normal)) < 1e-3 ? w.normal : null;
+      };
+      const chain = [first],
+        points = [first.a];
+      let p = first.b,
+        ok = !!wall(first);
+      while (ok && p !== first.a) {
+        const next = at
+          .get(p)
+          .find((s) => left.has(s) && !chain.includes(s) && wall(s));
+        if (!next || chain.length > 5000) ok = false;
+        else {
+          points.push(p);
+          chain.push(next);
+          p = next.a === p ? next.b : next.a;
+        }
+      }
+      if (!ok || chain.length < 3) continue;
+      const outward = new Map();
+      points.forEach((q, i) => {
+        const u = wall(chain.at(i - 1)),
+          v = wall(chain[i]);
+        outward.set(
+          q,
+          u.clone().add(v).divideScalar(1 + u.dot(v)),
+        );
+      });
+      loops.push({ segments: chain, normal, outward });
+      chain.forEach((s) => left.delete(s));
+      break;
+    }
+  }
+  const used = new Set(loops.flatMap((l) => l.segments.map((s) => owners.get(s))));
+  // A target is handled only when all of its segments belong to a loop.
+  for (const s of left) if (used.has(owners.get(s))) return { loops: [], used: new Set() };
+  return { loops, used };
 }
 
 export function applyBlend(g, op) {
@@ -388,12 +556,47 @@ export function applyBlend(g, op) {
   const selected = targets.filter((e) => ids.has(e.id));
   if (!selected.length || selected.length !== op.edges.length)
     throw Error("The original edges have changed. Select the edges again.");
-  if (selected.some((e) => !e.straight && !e.ring))
-    throw Error("Choose straight edges or complete circular rims.");
+  if (op.corner) return cornerChamfer(g, selected, op.corner);
+  const sizeOf = (e) => op.sizes?.[e.id] ?? op.size;
+  const second = (size) =>
+    op.size2 == null ? size : (op.size2 * size) / op.size;
+  if (op.full) {
+    const [e, f] = selected;
+    if (selected.length !== 2 || !e.straight || !f.straight)
+      throw Error("Pick a flat strip between two parallel edges.");
+    const line = direction(e);
+    const gap = delta(f.a, e.a);
+    gap.addScaledVector(line, -gap.dot(line));
+    if (Math.abs(line.dot(direction(f))) < 0.99999)
+      throw Error("Pick a flat strip between two parallel edges.");
+    op = { ...op, size: (gap.length() / 2) * (1 - 1e-5), sizes: null };
+  }
+  const plain = selected.filter((e) => !e.straight || op.sizes == null);
+  let chained = { loops: [], used: new Set() };
+  if (selected.some((e) => !e.straight && !e.ring)) {
+    chained = capLoops(plain.filter((e) => !e.ring));
+    if (selected.some((e) => !e.straight && !e.ring && !chained.used.has(e)))
+      throw Error(
+        "Choose straight edges, complete rims, or a whole outline of a flat face. Tangent propagation selects the outline.",
+      );
+  }
+  if (op.variable) {
+    if (selected.some((e) => !e.straight))
+      throw Error("A variable radius needs straight edges.");
+    const ends = selected.map((e) => [e.a.clone(), e.b.clone()]);
+    return selected.reduce((result, e, i) => {
+      requireFit(ends[i][0].distanceTo(ends[i][1]) > eps);
+      return variableBlend(
+        result,
+        edgeSection(e, op.size, true),
+        edgeSection(e, op.size2, true),
+      );
+    }, g);
+  }
   const rings = selected.filter((e) => e.ring);
   const sections = selected
-    .filter((e) => e.straight)
-    .map((e) => edgeSection(e, op.size, op.round));
+    .filter((e) => e.straight && !chained.used.has(e))
+    .map((e) => edgeSection(e, sizeOf(e), op.round, second(sizeOf(e))));
   const trims = new Map();
   for (const { a, b, axis, trim } of sections) {
     for (const e of targets) {
@@ -411,10 +614,34 @@ export function applyBlend(g, op) {
       );
     }
   }
-  if (rings.length) g = roundRims(meshTriangles(g), rings, op.size, op.round);
+  for (const size of new Set(rings.map(sizeOf))) {
+    const list = rings.filter((e) => sizeOf(e) === size);
+    // Blending a rim rebuilds the mesh, so find the next group by position.
+    const current = blendTargets(g).targets;
+    const same = list.map(
+      (e) =>
+        current.find(
+          (t) =>
+            t.ring &&
+            t.ring.center.distanceTo(e.ring.center) < 1e-4 &&
+            Math.abs(t.ring.radius - e.ring.radius) < 1e-4,
+        ) || e,
+    );
+    g = roundRims(meshTriangles(g), same, size, op.round, second(size));
+  }
+  if (chained.loops.length) {
+    requireFit(!rings.length || !sections.length);
+    g = roundRims(
+      meshTriangles(g),
+      rings.length ? relocate(g, chained.loops) : chained.loops,
+      op.size,
+      op.round,
+      second(op.size),
+    );
+  }
   if (!sections.length) return g;
   const tris = meshTriangles(g);
-  const convex = sections.every(
+  const convex = op.size2 == null && sections.every(
     ({ a, n, m, sign }) =>
       sign > 0 &&
       tris.every((t) =>

@@ -1,15 +1,29 @@
 import * as T from "three";
 import {
-  Brush,
-  Evaluator,
   SUBTRACTION,
   ADDITION,
   INTERSECTION,
 } from "three-bvh-csg";
-import { extractSketchShapes, wirePoints } from "./sketcher";
+import {
+  extractSketchShapes,
+  extractThinFeatureShapes,
+  wirePoints,
+} from "./sketcher";
 import { profileFrame } from "./extrusion";
+import { loftSolid, shapeRings, sweepSolid } from "./pathSolids";
+import {
+  applyTools,
+  boundsOf,
+  draftWalls,
+  pickedFace,
+  planeCut,
+  pieces,
+  csg,
+  trianglesIn,
+} from "./solidOps";
+import { supportFromHit } from "./faces";
 import { meshOf, triangles } from "./surfaces";
-import { distance } from "./sketchCurves";
+import { distance, offsetChain } from "./sketchCurves";
 
 const V = T.Vector3,
   P = T.Vector2,
@@ -24,20 +38,7 @@ function boolean(a, b, mode) {
     bounds(a).intersectsBox(bounds(b)),
     "The feature does not intersect the target.",
   );
-  const ev = new Evaluator();
-  ev.useCDTClipping = true;
-  ev.useGroups = false;
-  for (const g of [a, b]) {
-    if (!g.attributes.uv)
-      g.setAttribute(
-        "uv",
-        new T.BufferAttribute(
-          new Float32Array(g.attributes.position.count * 2),
-          2,
-        ),
-      );
-  }
-  const g = ev.evaluate(new Brush(a), new Brush(b), mode).geometry;
+  const g = csg(a, b, mode);
   requireShape(g.attributes.position.count, "The feature leaves no solid.");
   return g;
 }
@@ -81,102 +82,49 @@ function profile(sk, kind, size) {
     return [new P(-a, -a), new P(a, -a), new P(a, a), new P(-a, a)];
   return loop(new T.Shape().absarc(0, 0, a, 0, Math.PI * 2));
 }
-// Use every original vertex as a station so corners survive resampling.
-function stations(ring) {
-  const cumulative = [0];
-  ring.forEach((p, i) =>
-    cumulative.push(cumulative[i] + p.distanceTo(ring[(i + 1) % ring.length])),
-  );
-  const params = cumulative.map((x) => x / cumulative.at(-1));
+function section(sk, kind, size, frame) {
+  const normal = new V().setFromMatrixColumn(frame, 2);
+  if (sk) {
+    const dots = sk.entities.filter((e) => !e.construction);
+    if (dots.length === 1 && dots[0].kind === "point")
+      return {
+        points: [new V(dots[0].cx, dots[0].cy, 0).applyMatrix4(frame)],
+        normal,
+      };
+  }
   return {
-    params,
-    at(t) {
-      const i = params.findIndex((x) => x > t) - 1;
-      return ring[i]
-        .clone()
-        .lerp(
-          ring[(i + 1) % ring.length],
-          (t - params[i]) / (params[i + 1] - params[i]),
-        );
-    },
+    points: profile(sk, kind, size).map((p) =>
+      new V(p.x, p.y, 0).applyMatrix4(frame),
+    ),
+    normal,
   };
 }
 function loft(f) {
-  const first = f.sections?.[0],
-    second = f.sections?.[1];
-  const a = profile(first, f.bottomKind, f.bottomSize);
-  const b = profile(second || first, f.topKind, f.topSize);
-  const m = profileFrame(first || { plane: "Top" }),
-    n = second
-      ? profileFrame(second)
-      : m.clone().multiply(new T.Matrix4().makeTranslation(0, 0, f.height));
-  const normal = new V().setFromMatrixColumn(m, 2);
-  const orient = normal.dot(new V().setFromMatrixColumn(n, 2));
-  requireShape(
-    Math.abs(orient) > 0.99999,
-    "Use parallel sketch planes for the two sections.",
-  );
-  const displacement = new V()
-    .setFromMatrixPosition(n)
-    .sub(new V().setFromMatrixPosition(m))
-    .dot(normal);
-  requireShape(
-    Math.abs(displacement) > 1e-5,
-    "Move the second sketch to an offset plane.",
-  );
-  if (orient < 0) b.reverse();
-  const toSpace = (pts, frame) =>
-    pts.map((p) => new V(p.x, p.y, 0).applyMatrix4(frame));
-  const p = toSpace(a, m),
-    q = toSpace(b, n);
-  const c = center(p),
-    d = center(q);
-  const ref = p[0].clone().sub(c).normalize();
-  const scores = q.map((x) => x.clone().sub(d).normalize().dot(ref));
-  const start = scores.indexOf(Math.max(...scores));
-  b.push(...b.splice(0, start));
-  const x = stations(a),
-    y = stations(b);
-  const params = [...x.params, ...y.params]
-    .sort((i, j) => i - j)
-    .filter((t, i, arr) => t < 1 - 1e-7 && (!i || t - arr[i - 1] > 1e-7));
-  const aa = params.map(x.at),
-    bb = params.map(y.at);
-  const bottom = toSpace(aa, m),
-    top = toSpace(bb, n);
-  const out = [];
-  cap(out, bottom, aa, true);
-  const height = d.clone().sub(c),
-    axis = normal.clone().multiplyScalar(displacement);
-  const steps = f.smooth || f.twist ? 24 : 1;
-  let prev = bottom;
-  for (let k = 1; k <= steps; k++) {
-    const t = k / steps,
-      u = f.smooth ? t * t * (3 - 2 * t) : t;
-    const mid = c
-      .clone()
-      .addScaledVector(height, u)
-      .addScaledVector(axis, t - u);
-    const next = bottom.map((v, i) =>
-      v
-        .clone()
-        .sub(c)
-        .lerp(
-          top[i]
-            .clone()
-            .sub(d)
-            .multiplyScalar(f.endScale ?? 1),
-          u,
-        )
-        .applyAxisAngle(normal, t * rad(f.twist || 0))
-        .add(mid),
+  const list = f.sections || [];
+  const base = profileFrame(list[0] || { plane: "Top" });
+  const sections = list.length
+    ? list.map((sk) => section(sk, null, 0, profileFrame(sk)))
+    : [section(null, f.bottomKind, f.bottomSize, base)];
+  const made = list.length < 2;
+  if (made)
+    sections.push(
+      section(
+        list[0],
+        f.topKind,
+        f.topSize,
+        base.clone().multiply(new T.Matrix4().makeTranslation(0, 0, f.height)),
+      ),
     );
-    bridge(out, prev, next);
-    prev = next;
-  }
-  cap(out, prev, bb, false);
-  if (displacement < 0) out.reverse();
-  return meshOf(out);
+  return loftSolid(sections, {
+    startNormal: f.smooth || f.startNormal,
+    endNormal: f.smooth || f.endNormal,
+    startLength: f.startLength,
+    endLength: f.endLength,
+    twist: f.twist,
+    endScale: made ? f.endScale : 1,
+    closed: f.closedLoft && !made,
+    guides: (f.guides || []).map(pathPoints),
+  });
 }
 export function pathPoints(sk) {
   const list = sk.entities
@@ -184,25 +132,42 @@ export function pathPoints(sk) {
       (e) => !e.construction && ["line", "arc", "spline"].includes(e.kind),
     )
     .map(wirePoints);
+  const loops = sk.entities.filter(
+    (e) =>
+      !e.construction &&
+      ["circle", "ellipse", "rect", "slot", "polygon"].includes(e.kind),
+  );
+  if (!list.length && loops.length === 1) list.push(wirePoints(loops[0]));
   requireShape(list.length, "Select a connected line, arc or spline path.");
-  const pts = list.shift();
+  const pts = list.shift().slice();
+  const near = (a, b) => distance(a, b) < 1e-5;
   while (list.length) {
-    const ix = list.findIndex(
-      (arr) =>
-        distance(arr[0], pts.at(-1)) < 1e-5 ||
-        distance(arr.at(-1), pts.at(-1)) < 1e-5,
+    const ix = list.findIndex((arr) =>
+      [arr[0], arr.at(-1)].some((p) => near(p, pts.at(-1)) || near(p, pts[0])),
     );
-    requireShape(
-      ix >= 0,
-      "Use one continuous path, starting at the first segment.",
-    );
-    const next = list.splice(ix, 1)[0];
-    if (distance(next[0], pts.at(-1)) > 1e-5) next.reverse();
-    pts.push(...next.slice(1));
+    requireShape(ix >= 0, "Use one continuous path without gaps.");
+    const next = list.splice(ix, 1)[0].slice();
+    if ([next[0], next.at(-1)].some((p) => near(p, pts.at(-1)))) {
+      if (!near(next[0], pts.at(-1))) next.reverse();
+      pts.push(...next.slice(1));
+    } else {
+      if (!near(next.at(-1), pts[0])) next.reverse();
+      pts.unshift(...next.slice(0, -1));
+    }
   }
   const frame = profileFrame(sk);
   return pts.map((p) => new V(...p, 0).applyMatrix4(frame));
 }
+const thinOrSolid = (sk, f) =>
+  f.thin
+    ? extractThinFeatureShapes({ ...sk, ...thinFields(f) })
+    : extractSketchShapes(sk);
+const thinFields = ({ thinWall, thinWall2, thinType, thinReverse }) => ({
+  thinWall,
+  thinWall2,
+  thinType,
+  thinReverse,
+});
 function sweep(f) {
   const points = f.path
     ? pathPoints(f.path)
@@ -224,6 +189,34 @@ function sweep(f) {
           new V(f.span * 0.5, f.height * 0.85, 0),
           new V(f.span, f.height, 0),
         ];
+  if (f.orient != null) {
+    const circle = (r) => new T.Path().absarc(0, 0, r, 0, 2 * Math.PI, true);
+    const round = new T.Shape().absarc(0, 0, f.radius, 0, 2 * Math.PI);
+    if (!f.profile && f.thin && f.thinWall < f.radius)
+      round.holes.push(circle(f.radius - f.thinWall));
+    const shapes = f.profile ? thinOrSolid(f.profile, f) : [round];
+    requireShape(shapes.length, "Choose a closed sweep profile.");
+    const frame = profileFrame(f.profile || { plane: "Front" });
+    const z = new V().setFromMatrixColumn(frame, 2),
+      o = new V().setFromMatrixPosition(frame);
+    const off = (p) => Math.abs(p.clone().sub(o).dot(z));
+    let path = points;
+    // Start at the end of the path that touches the profile plane.
+    if (f.profile && off(path.at(-1)) < off(path[0]) - 1e-5)
+      path = [...path].reverse();
+    const first = path[1].clone().sub(path[0]).normalize();
+    const centered =
+      !f.profile || f.centered || Math.abs(first.dot(z)) < 0.02;
+    const made = shapes.map((shape) =>
+      sweepSolid(shape, frame, path, {
+        twist: f.twist,
+        keepNormal: f.orient === 1 && !centered,
+        centered,
+        guide: f.guide && pathPoints(f.guide),
+      }),
+    );
+    return made.length === 1 ? made[0] : applyTools(made[0], made.slice(1), ADDITION);
+  }
   const s = f.profile
     ? extractSketchShapes(f.profile)
     : [new T.Shape().absarc(0, 0, f.radius, 0, 2 * Math.PI)];
@@ -261,32 +254,40 @@ function sweep(f) {
 }
 function draft(f, build) {
   const g = build(f.source),
-    box = bounds(g),
-    c = box.getCenter(new V()),
-    sz = box.getSize(new V());
-  const axis = "xyz"[f.axis],
-    neutral = f.reverse ? box.max[axis] : box.min[axis];
-  const p = g.attributes.position,
-    v = new V();
-  for (let i = 0; i < p.count; i++) {
-    v.fromBufferAttribute(p, i);
-    const shrink = Math.abs(v[axis] - neutral) * Math.tan(rad(f.angle));
-    for (const k of "xyz")
-      if (k !== axis) {
-        const factor = 1 - (2 * shrink) / sz[k];
-        requireShape(
-          factor > 0.001,
-          "Reduce the draft angle to avoid crossing sides.",
-        );
-        v[k] = c[k] + (v[k] - c[k]) * factor;
-      }
-    p.setXYZ(i, v.x, v.y, v.z);
+    box = boundsOf(g);
+  let pull, origin;
+  if (f.neutral) {
+    const patch = pickedFace(g, f.neutral);
+    pull = patch.normal.clone();
+    origin = patch.vertices[0].clone();
+    // A picked end face is the start of the taper. Material lies behind it.
+    pull.negate();
+  } else {
+    pull = new V().setComponent(f.axis, 1);
+    origin = (f.reverse ? box.max : box.min).clone();
   }
-  g.computeVertexNormals();
-  return g;
+  const select = f.faces?.length
+    ? new Set(f.faces.flatMap((ref) => trianglesIn(g, pickedFace(g, ref))))
+    : null;
+  return draftWalls(g, {
+    origin,
+    pull,
+    select,
+    angle: f.angle * (f.outward ? -1 : 1),
+  });
 }
-function dome(f) {
-  const profile = f.face.loops;
+function domeFace(g, ref) {
+  const patch = pickedFace(g, ref);
+  requireShape(!patch.curved, "Pick a planar face for the dome.");
+  const support = supportFromHit(
+    { object: new T.Mesh(g), rayDirection: patch.normal.clone().negate() },
+    patch,
+  );
+  return support;
+}
+function dome(f, body) {
+  const face = f.faceRef && body ? domeFace(body, f.faceRef) : f.face;
+  const profile = face.loops;
   requireShape(profile.length === 1, "Pick a face without inner loops.");
   const a = loop(new T.Shape(profile[0].map((p) => new P(...p))));
   const base = a.map((p) => new V(p.x, p.y, 0));
@@ -294,27 +295,37 @@ function dome(f) {
     out = [];
   for (let i = 0; i < a.length; i++) {
     const p = a[i],
-      q = a[(i + 1) % a.length];
+      q = a[(i + 1) % a.length],
+      o = new P(c.x, c.y);
     requireShape(
-      q
-        .clone()
-        .sub(p)
-        .cross(a[(i + 2) % a.length].clone().sub(q)) >= -1e-5,
-      "Pick a convex planar face.",
+      p.clone().sub(o).cross(q.clone().sub(o)) > 1e-7,
+      "Pick a face whose whole outline is visible from its center.",
     );
   }
   const height = f.height * (f.reverse ? -1 : 1);
+  const span = base.reduce((n, p) => n + p.distanceTo(c), 0) / base.length;
+  // A continuous dome is a spherical cap. It meets the face at an angle.
+  const round = f.elliptical === false && f.height < span;
+  const R = (span ** 2 + f.height ** 2) / (2 * f.height),
+    full = Math.asin(Math.min(1, span / R));
+  const at = (t) =>
+    round
+      ? [
+          Math.sin(full * (1 - t)) / Math.sin(full),
+          (Math.cos(full * (1 - t)) * R - (R - f.height)) / f.height,
+        ]
+      : [Math.cos((t * Math.PI) / 2), Math.sin((t * Math.PI) / 2)];
   let prev = base.map((p) => p.clone().setZ(-Math.sign(height) * 0.005));
   cap(out, prev, a, true);
   for (let i = 1; i < 20; i++) {
-    const t = (i * Math.PI) / 40;
+    const [scale, rise] = at(i / 20);
     const next = base.map((p) =>
       p
         .clone()
         .sub(c)
-        .multiplyScalar(Math.cos(t))
+        .multiplyScalar(scale)
         .add(c)
-        .setZ(height * Math.sin(t)),
+        .setZ(height * rise),
     );
     bridge(out, prev, next);
     prev = next;
@@ -322,9 +333,92 @@ function dome(f) {
   c.z = height;
   prev.forEach((p, i) => out.push(p, prev[(i + 1) % prev.length], c));
   if (f.reverse) out.reverse();
-  return meshOf(out).applyMatrix4(new T.Matrix4().fromArray(f.face.matrix));
+  return meshOf(out).applyMatrix4(new T.Matrix4().fromArray(face.matrix));
 }
-function rib(f) {
+// Grow a web from an open sketch until it meets the body on every side.
+function ribToBody(f, body) {
+  const frame = profileFrame(f.path),
+    inverse = frame.clone().invert();
+  const flat = pathPoints(f.path).map((p) => p.applyMatrix4(inverse));
+  const pts = flat.map((p) => new P(p.x, p.y));
+  const box = boundsOf(body).applyMatrix4(inverse);
+  const reach = box.getSize(new V()).length() * 2 + 20;
+  const extend = (p, q) =>
+    p.clone().add(p.clone().sub(q).setLength(reach));
+  const line = [extend(pts[0], pts[1]), ...pts, extend(pts.at(-1), pts.at(-2))];
+  const t = f.thickness,
+    [low, high] = [
+      [-t / 2, t / 2],
+      [0, t],
+      [-t, 0],
+    ][f.side || 0];
+  let tool, direction;
+  if (f.direction === 1) {
+    // Normal to the sketch: a ribbon that drops onto the body.
+    const wall = (d) => offsetChain(line.map((p) => p.toArray()), d, false);
+    const shape = new T.Shape(
+      [...wall(high), ...wall(low).reverse()].map((p) => new P(...p)),
+    );
+    tool = new T.ExtrudeGeometry(shape, { depth: reach, bevelEnabled: false });
+    if (f.reverse) tool.translate(0, 0, -reach);
+    direction = new V(0, 0, f.reverse ? -1 : 1);
+  } else {
+    const chord = pts.at(-1).clone().sub(pts[0]).normalize();
+    const side = new P(-chord.y, chord.x).multiplyScalar(f.reverse ? -1 : 1);
+    direction = new V(side.x, side.y, 0);
+    const shape = new T.Shape([
+      ...line,
+      ...line
+        .map((p) => p.clone().addScaledVector(side, reach))
+        .reverse(),
+    ]);
+    tool = new T.ExtrudeGeometry(shape, {
+      depth: high - low,
+      bevelEnabled: false,
+    }).translate(0, 0, low);
+  }
+  tool.applyMatrix4(frame);
+  requireShape(
+    boundsOf(tool).intersectsBox(boundsOf(body)),
+    "The rib does not reach the body. Flip the material side.",
+  );
+  const rest = pieces(csg(tool, body, SUBTRACTION));
+  // Keep the piece that contains the middle of the sketched line.
+  const half = Math.floor((pts.length - 1) / 2);
+  const mid = pts[half].clone().lerp(pts[half + 1], 0.5);
+  const across = pts[half + 1].clone().sub(pts[half]).normalize();
+  const probe =
+    f.direction === 1
+      ? new V(
+          mid.x - (across.y * (low + high)) / 2,
+          mid.y + (across.x * (low + high)) / 2,
+          0,
+        )
+      : new V(mid.x, mid.y, (low + high) / 2);
+  probe.applyMatrix4(frame);
+  const q = new V();
+  const web = rest.find((points) => {
+    for (let i = 0; i < points.length; i += 3)
+      if (
+        new T.Triangle(points[i], points[i + 1], points[i + 2])
+          .closestPointToPoint(probe, q)
+          .distanceTo(probe) < 2e-3
+      )
+        return true;
+  });
+  requireShape(
+    web,
+    "The sketched line lies inside the body. Draw the rib in open space.",
+  );
+  const limit = boundsOf(body).expandByScalar(Math.max(t, 1e-3) + 1e-3);
+  requireShape(
+    web.every((p) => limit.containsPoint(p)),
+    "The body does not bound the rib. Flip the material side or extend the sketch toward the walls.",
+  );
+  return meshOf(web);
+}
+function rib(f, body) {
+  if (f.path && body && f.upToBody) return ribToBody(f, body);
   const shape = new T.Shape();
   if (f.path) {
     const points = pathPoints(f.path);
@@ -421,37 +515,60 @@ function wrapped(f, build) {
   return boolean(build(cyl), tool, f.cut ? SUBTRACTION : ADDITION);
 }
 
+function splitPlane(f, g) {
+  if (f.trimPlane) {
+    const m = new T.Matrix4().fromArray(f.trimPlane.matrix);
+    return {
+      normal: new V().setFromMatrixColumn(m, 2),
+      origin: new V()
+        .setFromMatrixPosition(m)
+        .addScaledVector(new V().setFromMatrixColumn(m, 2), f.offset || 0),
+    };
+  }
+  const normal = new V().setComponent(f.axis, 1);
+  return {
+    normal,
+    origin: bounds(g)
+      .getCenter(new V())
+      .addScaledVector(normal, f.offset),
+  };
+}
+
 export function formGeometry(f, build) {
   if (f.command === "Wrap") return wrapped(f, build);
   if (f.command === "Draft") return draft(f, build);
-  if (f.command === "Intersect")
-    return boolean(build(f.source), build(f.other), INTERSECTION);
-  if (f.command === "Split") {
-    const source = build(f.source),
-      box = bounds(source).expandByScalar(1),
-      axis = "xyz"[f.axis];
-    const h = box.getCenter(new V())[axis] + f.offset;
-    requireShape(
-      h > box.min[axis] + 1 && h < box.max[axis] - 1,
-      "Move the split plane inside the body.",
+  if (f.command === "Intersect") {
+    const a = build(f.source),
+      b = build(f.other);
+    // Regions: 0 common, 1 first only, 2 second only.
+    const regions = f.regions || [0];
+    requireShape(regions.length, "Choose at least one region to keep.");
+    const parts = regions.map((r) =>
+      r === 0
+        ? boolean(a, b, INTERSECTION)
+        : r === 1
+          ? boolean(a, b, SUBTRACTION)
+          : boolean(b, a, SUBTRACTION),
     );
-    (f.upper ? box.min : box.max)[axis] = h;
-    const tool = new T.BoxGeometry(...box.getSize(new V()).toArray()).translate(
-      ...box.getCenter(new V()).toArray(),
-    );
-    return boolean(source, tool, INTERSECTION);
+    return parts.length === 3
+      ? boolean(a, b, ADDITION)
+      : parts.slice(1).reduce((g, part) => csg(g, part, ADDITION), parts[0]);
   }
+  if (f.command === "Split") {
+    const source = build(f.source);
+    const { normal, origin } = splitPlane(f, source);
+    return planeCut(source, normal, origin, f.upper);
+  }
+  const body = f.source && build(f.source);
   const g =
     f.command === "Dome"
-      ? dome(f)
+      ? dome(f, body)
       : f.command === "Rib"
-        ? rib(f)
+        ? rib(f, body)
         : f.command.startsWith("Swept")
           ? sweep(f)
           : loft(f);
-  return f.source
-    ? boolean(build(f.source), g, f.cut ? SUBTRACTION : ADDITION)
-    : g;
+  return body ? boolean(body, g, f.cut ? SUBTRACTION : ADDITION) : g;
 }
 
 export const formCommands = [
@@ -885,9 +1002,12 @@ export function revolveGeometry(shapes, f) {
   );
   const u = new P(v.y, -v.x),
     out = [];
-  const angle = rad(f.angle),
-    start = f.midTurn ? -angle / 2 : f.reverse ? -angle : 0;
-  const count = Math.ceil(f.angle / 4);
+  const second = f.midTurn ? 0 : f.angle2 || 0,
+    turn = f.angle + second;
+  requireShape(turn < 360 + 1e-9, "The two directions exceed a full turn.");
+  const angle = rad(turn),
+    start = f.midTurn ? -angle / 2 : -rad(f.reverse ? f.angle : second);
+  const count = Math.ceil(turn / 4);
   for (const shape of shapes) {
     const rings = [shape, ...shape.holes].map(loop);
     const radial = rings[0].map((p) => p.clone().sub(o).dot(u));
@@ -920,7 +1040,7 @@ export function revolveGeometry(shapes, f) {
         prev = next;
       }
     }
-    if (f.angle < 360) {
+    if (turn < 360) {
       const faces = T.ShapeUtils.triangulateShape(local[0], local.slice(1)),
         pts = local.flat();
       for (const tri of faces) {
