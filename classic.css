@@ -2615,3 +2615,14 @@ input:disabled + .pm-formula {
 
 #sheet2d .sw-dim[data-dim-idx] { cursor: pointer; }
 #sheet2d .sw-dim[data-dim-idx]:hover rect { fill: #fff2bb; }
+
+.tree-row.feature-error .tree-btn {
+  color: #b3261e;
+}
+.pm-info.invalid {
+  color: #922805;
+}
+.pick-list button.off {
+  opacity: 0.45;
+  text-decoration: line-through;
+}

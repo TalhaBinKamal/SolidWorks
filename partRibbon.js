@@ -101,6 +101,7 @@ export const flyouts = {
     "Circular Pattern",
     "Curve Driven Pattern",
     "Sketch Driven Pattern",
+    "Fill Pattern",
     "Mirror",
   ],
   Combine: ["Combine", "Subtract", "Intersect"],

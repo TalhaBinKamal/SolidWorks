@@ -52,11 +52,12 @@ function stitch(rings, points) {
 }
 
 // Pair half-edges and propagate winding through each connected shell.
-export function shells({ vertices, triangles, intent }) {
+export function shells({ vertices, triangles, intent, nested }) {
   const points = vertices.map((v) => new Vector3(...v));
   const edges = new Map();
-  const faces = stitch(triangles, points).map((ring) => ({
+  const faces = stitch(triangles, points).map((ring, source) => ({
     ring,
+    source,
     neighbors: [],
   }));
   for (const face of faces)
@@ -114,6 +115,7 @@ export function shells({ vertices, triangles, intent }) {
     for (const f of group)
       for (const i of f.ring) bounds.expandByPoint(points[i]);
     for (const prior of result) {
+      if (nested) break;
       if (
         (bounds.containsBox(prior.bounds) &&
           encloses(group, points, prior.origin)) ||
@@ -193,7 +195,8 @@ function mergePlanes(group, points) {
       });
     const links = new Map(boundary.values());
     if (!links.size || links.size !== boundary.size) {
-      for (const f of patch) out.push({ normal: f.normal, rings: [f.ring] });
+      for (const f of patch)
+        out.push({ normal: f.normal, rings: [f.ring], source: f.source });
       continue;
     }
     const rings = [];
@@ -213,7 +216,7 @@ function mergePlanes(group, points) {
       if (area > 0) rings.unshift(ring);
       else rings.push(ring);
     }
-    out.push({ normal, rings });
+    out.push({ normal, rings, source: seed.source });
   }
   return out;
 }

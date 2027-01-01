@@ -47,6 +47,7 @@ export function modelEdges(g) {
   const u = new T.Vector3(),
     v = new T.Vector3();
   let face = 0;
+  const slivers = new Map();
   for (let i = 0; i < (index?.count ?? p.count); i += 3) {
     if (ends && i / 3 === ends[face]) face++;
     if (legacy) face = legacy(vertex(i));
@@ -60,17 +61,33 @@ export function modelEdges(g) {
     const area = normal.length();
     if (!area || new Set(tri).size !== 3) continue;
     normal.divideScalar(area);
+    // A boolean can leave a sliver whose normal is mostly rounding error.
+    const long = Math.max(
+      ...tri.map((a, j) =>
+        u.fromBufferAttribute(p, a).distanceTo(v.fromBufferAttribute(p, tri[(j + 1) % 3])),
+      ),
+    );
+    const sliver = !ends && !legacy && area < 1e-3 * long && { long };
     for (let j = 0; j < 3; j++) {
       const a = tri[j],
         b = tri[(j + 1) % 3];
       const key = Math.min(a, b) * p.count + Math.max(a, b);
       const other = pending.get(key);
       if (!other) {
-        pending.set(key, { a, b, face, normal, area });
+        pending.set(key, { a, b, face, normal, area, sliver });
         continue;
       }
       pending.delete(key);
       const dot = normal.dot(other.normal);
+      if (dot < crease && face === other.face && !sliver !== !other.sliver) {
+        const id = sliver || other.sliver;
+        const length = u.fromBufferAttribute(p, a).distanceTo(v.fromBufferAttribute(p, b));
+        if (length > id.long / 2) {
+          if (!slivers.has(id)) slivers.set(id, []);
+          slivers.get(id).push({ a, b, normal: sliver ? other.normal : normal });
+          continue;
+        }
+      }
       // Without CAD metadata, a long extruded flat meets a sampled arc
       // at a sudden change in strip width. The common edge is their base.
       const tangent =
@@ -93,6 +110,10 @@ export function modelEdges(g) {
     }
   }
   for (const { a, b } of pending.values()) lines.push(a, b);
+  // The faces on both sides of a sliver decide whether it lies on an edge.
+  for (const [first, ...rest] of slivers.values())
+    if (!rest.length || rest.some((e) => e.normal.dot(first.normal) < crease))
+      lines.push(first.a, first.b);
   const result = new T.BufferGeometry();
   result.setAttribute("position", p.clone());
   const array = new Uint32Array(lines.length + candidates.length / 4);

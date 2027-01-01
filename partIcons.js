@@ -90,6 +90,9 @@ export const partIcons = {
       path("M7 19Q15 24 23 19M19 16 24 19 21 24"),
   ),
   "Sketch Driven Pattern": grid + dot(15, 15),
+  "Fill Pattern":
+    path("M4 7 20 3 27 14 21 26 6 25Z", "#1759c3") + ring(11, 11, 2) + ring(18, 10, 2) +
+    ring(14, 17, 2) + ring(21, 17, 2) + ring(11, 22, 2),
   "Curve Driven Pattern":
     arc + ring(8, 13, 3) + ring(15, 7, 3) + ring(22, 13, 3),
   "Reference Axis": path("M3 25 27 4") + dot(8, 21) + dot(22, 8),

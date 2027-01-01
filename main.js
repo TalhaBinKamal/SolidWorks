@@ -4,9 +4,11 @@ import { blendTargets } from "./edgeBlends";
 import { solidPicker } from "./blendPicker";
 import { openBlendPanel, selectionBox } from "./blendPanel";
 import { sketchPicker } from "./sketchCorners";
-import { patternPanel, modifierPanel, placementPanel } from "./modifiers";
 import { propertyInputs } from "./propertyInputs";
-import { featureId, independentCopy, linkInstance, updateFeatures, inputSketches } from "./featureLinks";
+import { featureId, independentCopy, linkInstance, inputSketches } from "./featureLinks";
+import { attach, attachPlane, propagate, numberOperations, extrudeEnds, planeFrom, planeKinds, planeFrame } from "./featureRefs";
+import { editHistory, dependents } from "./featureHistory";
+import { featureIssues } from "./featureErrors";
 import { windowSelection, entityEditor, sketchIssues } from "./sketchInteraction";
 import { evaluateReport } from "./evaluationReports";
 import { partTabs, partRibbon, flyouts } from "./partRibbon";
@@ -20,6 +22,8 @@ import {
 import { edits, editPanel, replaceEdges, toggleConstruction } from "./sketchEdits";
 import { specialtyTabs, specialtyCommands, isSurface } from "./workshop";
 import { openWorkshop, decorations } from "./workshopUI";
+import { patternCommand, shellCommand } from "./featurePanels";
+import { holeTypes, sizeNames, pipeNames, screwSizes, holeSize, holeOps, holeProblem, holeLabel } from "./holeWizard";
 import { modelEdges, updateSilhouette } from "./modelEdges";
 import { legacyXT } from "./parasolid";
 import { openIges } from "./iges";
@@ -41,10 +45,13 @@ import { sectionEditorControls } from "./sectionEditor";
 import { profileFrame, throughDepth, createHandle, contourControls } from "./extrusion";
 import {
   facePatch,
+  meshTriangles,
   supportFromHit,
   faceOverlay,
   faceSnaps,
   profileFromLoop,
+  cylinderAxis,
+  axisFrame,
 } from "./faces";
 import "./style.css";
 import "./classic.css";
@@ -60,7 +67,10 @@ import {
   presets,
   geometry,
   massProperties,
+  evaluate,
+  toolMesh,
 } from "./model";
+import { isBodyFeature } from "./bodyFeatures";
 import { drawing } from "./sheet";
 import {
   SHEET_FORMATS,
@@ -703,6 +713,7 @@ function editDatum(axis, index = -1) {
     direction: axis ? [v.v0, v.v1, v.v2] : null,
     hidden: v.hidden,
   });
+  let link = null;
   const clear = () => {
     previewGroup.children.forEach((o) => {
       o.geometry.dispose();
@@ -718,7 +729,16 @@ function editDatum(axis, index = -1) {
       change(() => {
         doc.datums ??= [];
         if (v.remove) doc.datums.splice(index, 1);
-        else doc.datums[index < 0 ? doc.datums.length : index] = value(v);
+        else {
+          const made = value(v);
+          // Typed coordinates win over the picked geometry.
+          const same = (a, b) => !a || a.every((x, i) => Math.abs(x - b[i]) < 1e-4);
+          if (link && same(made.center, link.center) && same(made.direction, link.direction))
+            made.support = attach(doc, link.where, link.item, axis ? "axis" : link.kind);
+          else if (prev?.support && same(made.center, prev.center) && same(made.direction, prev.direction))
+            made.support = prev.support;
+          doc.datums[index < 0 ? doc.datums.length : index] = made;
+        }
       }),
     {
       icon: name,
@@ -735,8 +755,9 @@ function editDatum(axis, index = -1) {
       },
     },
   );
-  setReferencePicker(({hit, edge, support}) => {
-    let point = hit.point, direction = support?.matrix.slice(8, 11);
+  setReferencePicker(({hit, edge, support, vertex, patch, item}) => {
+    let point = hit.point, direction = support?.matrix.slice(8, 11), kind = "plane";
+    const cylinder = cylinderAxis(patch);
     if (edge?.ring) {
       point = edge.ring.center;
       direction = edge.ring.normal.toArray();
@@ -745,7 +766,14 @@ function editDatum(axis, index = -1) {
       direction = b.clone().sub(a).normalize().toArray();
       point = [a,b].find(p => p.distanceTo(hit.point) * camera.zoom < 10) ||
         new T.Line3(a,b).closestPointToPoint(hit.point, true, new T.Vector3());
+    } else if (cylinder) {
+      point = cylinder.center;
+      direction = cylinder.axis.toArray();
     }
+    if (edge?.ring || cylinder) kind = "axis";
+    if (vertex && !axis) [point, kind] = [vertex, "point"];
+    const frame = direction ? axisFrame(new T.Vector3(...direction), point) : new T.Matrix4().setPosition(point);
+    link = { item, kind, center: point.toArray(), direction, where: { matrix: frame.toArray() } };
     if (axis && !direction) return notice("Select a straight edge, circular rim or flat face.");
     point.toArray().forEach((x,i) => {
       propForm.elements["p"+i].value = +(x * unit.factor).toPrecision(8);
@@ -755,60 +783,121 @@ function editDatum(axis, index = -1) {
   });
 }
 
-function createReferencePlane() {
+// What a pick in the graphics area can stand for in a reference.
+function pickedReference({ hit, support, edge, vertex, patch, item }, want) {
+  const at = (m, kind) => ({ where: { matrix: m.toArray() }, kind, item });
+  const cylinder = cylinderAxis(patch);
+  if (want === "point") {
+    const p = vertex || edge?.ring?.center || cylinder?.center || null;
+    return p && at(new T.Matrix4().makeTranslation(p.x, p.y, p.z), vertex ? "point" : "axis");
+  }
+  if (want === "axis") {
+    if (edge?.straight) return at(axisFrame(edge.b.clone().sub(edge.a), edge.a), "axis");
+    if (edge?.ring) return at(axisFrame(edge.ring.normal, edge.ring.center), "axis");
+    if (cylinder) return at(axisFrame(cylinder.axis, cylinder.center), "axis");
+    return null;
+  }
+  return support && { where: { matrix: support.matrix, size: support.size }, kind: "plane", item, planeName: support.planeName };
+}
+// Store a pick so that it follows its body or reference plane.
+function linkPick({ where, item, kind, planeName, kept }) {
+  if (kept) return where;
+  const cp = planeName && doc.planes?.find((p) => p.name === planeName);
+  if (cp) return attachPlane(doc, where, cp);
+  return attach(doc, where, item, kind);
+}
+function createReferencePlane(index = -1) {
   const unit = activeUnit();
+  const prev = doc.planes?.[index];
   const bases = ["Front", "Top", "Right", "Selected face"];
-  let reference = selectedFace?.support || (selectedPlane?.matrix ? selectedPlane : null);
+  const start = !prev && (selectedFace?.support || (selectedPlane?.matrix ? selectedPlane : null));
+  const picked = [prev?.ref1, prev?.ref2, prev?.ref3].map((ref) => ref && { where: ref, kept: true });
+  if (start) picked[0] = { where: { matrix: start.matrix, size: start.size }, kind: "plane", planeName: start.planeName, item: start === selectedPlane ? null : item() };
+  else if (prev?.support && !prev.how) picked[0] = { where: { matrix: prev.support.face || prev.support.matrix, size: prev.support.size }, kind: "plane", item: null };
+  // What each way of building a plane needs, in the order of picking.
+  const wants = {
+    Offset: ["plane"],
+    "Parallel through point": ["plane", "point"],
+    "At angle through edge": ["plane", "axis"],
+    "Three points": ["point", "point", "point"],
+    "Normal to edge": ["axis"],
+    "Mid plane": ["plane", "plane"],
+  };
+  const words = { plane: "a flat face", point: "a vertex or center", axis: "a straight edge, rim or cylinder" };
   const extent = new T.Box3().setFromObject(model).getSize(new T.Vector3());
   const span = Math.max(95, extent.length() * 1.1);
-  const config = (v) => {
-    const base = bases[v.base], offset = (v.reverse ? -1 : 1) * v.offset / unit.factor;
-    if (v.base !== 3) return { base, offset };
-    if (!reference) throw Error("Pick a flat face to define the plane.");
-    const matrix = new T.Matrix4().fromArray(reference.matrix)
-      .multiply(new T.Matrix4().makeTranslation(0, 0, offset));
-    return { base: "Face", offset, support: {
-      matrix: matrix.toArray(), size: reference.size, loops: [],
-    }};
+  const baseFrame = (k) => profileFrame({ plane: bases[k] });
+  const config = (v, link = false) => {
+    const how = planeKinds[v.how], offset = (v.reverse ? -1 : 1) * v.offset / unit.factor;
+    if (how === "Offset" && v.base !== 3) return { base: bases[v.base], offset };
+    const plan = { base: "Face", how, offset, angle: v.angle };
+    wants[how].forEach((want, i) => {
+      let ref = picked[i];
+      if (!i && want === "plane" && v.base !== 3)
+        ref = { where: { matrix: baseFrame(v.base).toArray() }, kind: "plane" };
+      if (!ref) return;
+      plan["ref" + (i + 1)] = link ? linkPick(ref) : ref.where;
+    });
+    if (!plan.ref1) throw Error("Pick " + words[wants[how][0]] + " to define the plane.");
+    plan.support = { matrix: planeFrom(plan), size: plan.ref1.size || [100, 100], loops: [] };
+    return plan;
   };
   const clear = () => {
     previewGroup.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
     previewGroup.clear();
   };
-  openPropertyManager("Plane", [{
-    title: "First Reference",
+  openPropertyManager(prev ? "Edit " + prev.name : "Plane", [{
+    title: "References",
     fields: {
-      base: { label: "Base plane", options: bases, value: reference ? 3 : Math.max(0, bases.indexOf(plane)) },
-      offset: { label: "Offset (" + unit.len + ")", value: +(25 * unit.factor).toPrecision(8) },
-      reverse: { label: "Flip offset", type: "checkbox", value: false },
+      how: { label: "Type", options: planeKinds, value: Math.max(0, planeKinds.indexOf(prev?.how)) },
+      base: { label: "First plane", options: bases, value: picked[0] ? 3 : Math.max(0, bases.indexOf(prev?.base || plane)) },
+      offset: { label: "Offset (" + unit.len + ")", value: +(Math.abs(prev ? prev.offset || 0 : 25) * unit.factor).toPrecision(8) },
+      reverse: { label: "Flip offset", type: "checkbox", value: prev?.offset < 0 },
+      angle: { label: "Angle (°)", value: prev?.angle ?? 45, min: -360, max: 360 },
     },
-  }], (v) => {
-    const cp = { name: "Plane" + ((doc.planes?.length || 0) + 1), ...config(v) };
+  }, ...(prev ? [{ title: "Options", fields: {
+    name: { label: "Name", value: prev.name },
+    remove: { label: "Delete plane", type: "checkbox", value: false },
+  } }] : [])], (v) => {
+    if (v.remove) return change(() => { doc.planes.splice(index, 1); });
     change(() => {
-      (doc.planes ??= []).push(cp);
+      const cp = config(v, true);
+      doc.planes ??= [];
+      if (prev) doc.planes[index] = { id: prev.id, name: v.name.trim() || prev.name, ...cp };
+      else {
+        let k = doc.planes.length + 1;
+        while (doc.planes.some((p) => p.name === "Plane" + k)) k++;
+        doc.planes.push({ name: "Plane" + k, ...cp });
+      }
       showPlanes = true;
-      plane = cp.base;
-      planeOffset = cp.support ? 0 : cp.offset;
-      selectedPlane = cp.support || true;
+      const made = doc.planes.at(prev ? index : -1);
+      plane = made.base;
+      planeOffset = 0;
+      selectedPlane = { matrix: planeFrame(made).toArray(), size: [100, 100], loops: [], planeName: made.name };
     });
   }, {
     icon: "Reference Plane", status: true,
-    info: "Click a flat face or choose a base plane, then set the offset.",
+    info: "Click a flat face or choose a base plane. Other types also take edges, vertices and cylinders.",
     onCleanup() { clear(); setReferencePicker(null); render(); },
     onPreview(v) {
       clear();
       const status = propForm.querySelector(".work-status");
       const ok = propForm.querySelector(".pm-ok");
+      const need = wants[planeKinds[v.how]];
+      const show = (k, on) => { propForm.elements[k].closest(".pm-row").hidden = !on; propForm.elements[k].disabled = !on; };
+      show("base", need[0] === "plane");
+      show("angle", planeKinds[v.how] === "At angle through edge");
       try {
+        if (v.remove) { status.textContent = "The plane will be deleted."; ok.disabled = false; return render(); }
         const cp = config(v);
-        const frame = profileFrame({ plane: cp.base, planeOffset: cp.offset, support: cp.support });
+        const frame = planeFrame(cp);
         const g = new T.PlaneGeometry(span,span * 0.78).applyMatrix4(frame);
         const sheet = new T.Mesh(g, new T.MeshBasicMaterial({
           side: T.DoubleSide, color: 0xffc332, transparent: true, opacity: 0.26, depthWrite: false,
         }));
         sheet.add(new T.LineSegments(new T.EdgesGeometry(g), new T.LineBasicMaterial({color:0x985300})));
         previewGroup.add(sheet);
-        status.textContent = bases[v.base] + " · " + fmtLen(cp.offset) + " " + unit.len;
+        status.textContent = (cp.how && cp.how !== "Offset" ? cp.how : bases[v.base]) + " · " + fmtLen(cp.offset) + " " + unit.len;
         ok.disabled = !propForm.checkValidity();
       } catch (error) {
         ok.disabled = true;
@@ -818,10 +907,23 @@ function createReferencePlane() {
       render();
     },
   });
-  setReferencePicker(({support}) => {
-    if (!support) return notice("Choose a flat face.");
-    reference = support;
-    propForm.elements.base.value = 3;
+  let turn = prev || !picked[0] ? 0 : 1;
+  propForm.elements.how.addEventListener("change", () => {
+    const need = wants[planeKinds[+propForm.elements.how.value]];
+    // Keep a face that was picked first. Other references start over.
+    if (need[0] !== "plane" || picked[0]?.kind !== "plane") picked[0] = null;
+    picked[1] = picked[2] = null;
+    turn = picked[0] || (need[0] === "plane" && +propForm.elements.base.value !== 3) ? 1 : 0;
+    propForm.oninput();
+  });
+  setReferencePicker((ref) => {
+    const need = wants[planeKinds[+propForm.elements.how.value]];
+    const slot = turn % need.length;
+    const found = pickedReference(ref, need[slot]) ;
+    if (!found) return notice("Choose " + words[need[slot]] + ".");
+    picked[slot] = found;
+    turn = slot + 1;
+    if (!slot && need[0] === "plane") propForm.elements.base.value = 3;
     propForm.oninput();
   }, true);
 }
@@ -915,9 +1017,13 @@ function rebuildHelpers() {
 
 }
 
+// Problems found in the last rebuild, by body.
+let bodyIssues = [];
+const errorCount = () => bodyIssues.reduce((n, list) => n + (list?.length || 0), 0);
 function rebuild() {
   const tRebuildStart = performance.now();
   rebuildTimings = [];
+  bodyIssues = [];
   clearEvalOverlay();
   stopMeasure();
   clearFace();
@@ -979,7 +1085,9 @@ function rebuild() {
     if (line(f) && !showSketches) return;
 
     const tItem0 = performance.now();
-    const g = geometry(f);
+    const made = evaluate(f);
+    const g = made.geometry;
+    bodyIssues[i] = featureIssues(f, made.issues);
     const tItemMs = performance.now() - tItem0;
     const triCount = line(f)
       ? 0
@@ -1476,11 +1584,14 @@ function autosave() {
 
 function change(fn, zoom = false) {
   const priorDoc = doc;
+  numberOperations(doc);
   const prev = snapshotDoc(doc);
   try {
     fn();
-    if (doc === priorDoc) updateFeatures(doc, prev);
+    if (doc === priorDoc) propagate(doc, prev);
+    const known = errorCount();
     rebuild();
+    if (errorCount() > known) notice("A feature has a problem. Right-click it in the tree and choose What's Wrong?");
     if (zoom) fit();
     autosave();
     undo.push(prev);
@@ -2047,6 +2158,8 @@ function tree() {
       twistyId = "",
       dpIndex = -1,
       hoverP = "",
+      feature = "",
+      title = "",
     } = {},
   ) => {
     const f = dpIndex >= 0 ? doc.items[dpIndex] : null;
@@ -2059,7 +2172,7 @@ function tree() {
             <button type="button" data-dp-trans="${dpIndex}" title="Transparency">${f.transparent ? "◌" : "●"}</button>
           </div>`
         : "";
-    return `<div class="tree-row ${cls} ${indent ? "indent-" + indent : ""}" ${hoverP ? `data-hover-plane="${hoverP}"` : ""} ${dpIndex >= 0 ? `data-item-idx="${dpIndex}"` : ""}>
+    return `<div class="tree-row ${cls} ${indent ? "indent-" + indent : ""}" ${hoverP ? `data-hover-plane="${hoverP}"` : ""} ${dpIndex >= 0 ? `data-item-idx="${dpIndex}"` : ""} ${feature ? `data-feature="${feature}"` : ""} ${title ? `title="${escape(title)}"` : ""}>
       ${twistyId ? `<button type="button" class="twisty" data-twisty="${twistyId}">${twisty}</button>` : `<span class="twisty">${twisty}</span>`}
       <button type="button" class="tree-btn" data-act="${escape(actName)}">${ico(iconName)}<span>${escape(label)}</span></button>
       ${dpHtml}
@@ -2157,7 +2270,9 @@ function tree() {
     }
     for (const cp of doc.planes || []) {
       html += makeRow(
-        `${cp.name} (${cp.base} ${cp.offset < 0 ? "" : "+"}${fmtLen(cp.offset)} ${activeUnit().len})`,
+        ((cp.support?.lost || cp.ref1?.lost || cp.ref2?.lost || cp.ref3?.lost) ? "⚠ " : "") +
+          (cp.how && cp.how !== "Offset" ? `${cp.name} (${cp.how})`
+            : `${cp.name} (${cp.base} ${cp.offset < 0 ? "" : "+"}${fmtLen(cp.offset)} ${activeUnit().len})`),
         "Plane",
         "plane:" + cp.name,
         { indent: 1, hoverP: cp.name },
@@ -2177,18 +2292,31 @@ function tree() {
 
     doc.items.forEach((f, i) => {
       if (q && !f.name.toLowerCase().includes(q)) return;
-      const suppressed = i >= limit;
+      const suppressed = i >= limit || f.suppressed;
+      const issues = bodyIssues[i] || [];
+      const featureRow = (kind, k) => {
+        const part = kind === "op" ? f.ops[k] : f.edgeBlends[k];
+        const issue = issues.find((x) => x[kind] === k);
+        return {
+          indent: 2,
+          feature: i + ":" + kind + ":" + k,
+          cls: (part.suppressed ? "suppressed " : "") + (issue ? "feature-error" : ""),
+          title: issue?.message || "",
+          mark: issue ? "⚠ " : "",
+        };
+      };
       const inputs=inputSketches(f,doc.items);
       const hasKids = !line(f) && (inputs.length || f.shell>0 || f.sketchName || f.ops?.length || f.edgeBlends?.length || f.type==="SheetMetal" || f.analysis);
       const kidKey = "feat-" + i;
       const kidsOpen = expandedNodes.has(kidKey);
       html += makeRow(
-        (f.hidden ? "(Hidden) " : "") + f.name + (f.instance?" · "+f.instance.command:""),
+        (issues.length ? "⚠ " : "") + (f.hidden && !f.suppressed ? "(Hidden) " : "") + f.name + (f.instance?" · "+f.instance.command:""),
         featureIconName(f),
         "id" + i,
         {
           indent: 1,
-          cls: (sel === i ? "active " : "") + (suppressed ? "suppressed" : ""),
+          cls: (sel === i ? "active " : "") + (suppressed ? "suppressed " : "") + (issues.length ? "feature-error" : ""),
+          title: issues.map((x) => x.name + ": " + x.message).join("\n"),
           twisty: hasKids ? (kidsOpen ? "▾" : "▸") : "",
           twistyId: hasKids ? kidKey : "",
           dpIndex: i,
@@ -2235,8 +2363,9 @@ function tree() {
           (f.edgeBlends || []).forEach((op, k) => {
             if (op.after !== after) return;
             const name = op.round ? "Fillet" : "Chamfer";
-            html += makeRow(name + (k + 1) + " (" + fmtLen(op.size) + " " + activeUnit().len + ")",
-              name, "blend:" + i + ":" + k, { indent: 2 });
+            const row = featureRow("blend", k);
+            html += makeRow(row.mark + (op.name || name + (k + 1)) + " (" + (op.full ? "full round" : op.corner ? "vertex" : fmtLen(op.size) + " " + activeUnit().len) + ")",
+              name, "blend:" + i + ":" + k, row);
           });
         };
         edgeFeatures(0);
@@ -2246,23 +2375,28 @@ function tree() {
           if(op.holeSpec){
             const spec=op.holeSpec;
             holeEnd=oi+spec.count;
-            html+=makeRow(op.item.name+" ("+(1+spec.positions.length)+" × Ø"+fmtLen(op.item.radius*2)+" "+activeUnit().len+")","Hole Wizard","hole:"+i+":"+oi,{indent:2});
+            const row=featureRow("op",oi);
+            html+=makeRow(row.mark+op.item.name+" ("+(spec.label||(1+spec.positions.length)+" × Ø"+fmtLen(op.item.radius*2)+" "+activeUnit().len)+")","Hole Wizard","hole:"+i+":"+oi,row);
             edgeFeatures(oi+1);
             return;
           }
+          const bodyFeature = isBodyFeature(op.item);
           const editable =
             op.item.type === "Sketch" && (op.item.depth || op.item.revolve);
+          const row = featureRow("op", oi);
           html += makeRow(
-            op.item.name || (op.cut ? "Cut-Extrude" : "Combine") + (oi + 1),
-            op.item.revolve
+            row.mark + (op.item.name || (op.cut ? "Cut-Extrude" : "Combine") + (oi + 1)),
+            bodyFeature
+              ? op.item.command || "Shell"
+              : op.item.revolve
               ? op.cut
                 ? "Revolved Cut"
                 : "Revolved Boss/Base"
               : op.cut
                 ? "Extruded Cut"
                 : "Combine",
-            editable ? "operation:" + i + ":" + oi : "id" + i,
-            { indent: 2 },
+            editable || bodyFeature ? "operation:" + i + ":" + oi : "id" + i,
+            row,
           );
           if (editable)
             html += makeRow(
@@ -2952,6 +3086,115 @@ function showShortcutBar() {
 }
 
 // Right-Click Context Toolbar + Context Menu (Viewport & FeatureManager Tree)
+function showFeatureMenu(e, key) {
+  e.preventDefault();
+  closePopups();
+  const [i, kind, k] = key.split(":");
+  const f = doc.items[i],
+    part = kind === "op" ? f.ops[k] : f.edgeBlends[k];
+  sel = +i;
+  rebuild();
+  const edit = e.target.closest("[data-feature]").querySelector(".tree-btn").dataset.act;
+  const rows = [
+    ...(/^(operation|hole|blend):/.test(edit) ? [["Edit Feature", "Edit Feature", edit]] : []),
+    ...(part.item?.support && part.item.type === "Sketch"
+      ? [["Edit Sketch Plane", "Plane", "feature:" + key + ":plane"]] : []),
+    "|",
+    part.suppressed
+      ? ["Unsuppress", "Hide/Show", "feature:" + key + ":unsuppress"]
+      : ["Suppress", "Hide/Show", "feature:" + key + ":suppress"],
+    ["Rename", "Annotation", "feature:" + key + ":rename"],
+    ...(kind === "op"
+      ? [["Move up", "Undo", "feature:" + key + ":up"], ["Move down", "Redo", "feature:" + key + ":down"]]
+      : []),
+    ["What's Wrong?", "Check Geometry", "What's Wrong?"],
+    "|",
+    ["Delete", "Delete", "feature:" + key + ":delete"],
+  ];
+  const el = document.createElement("div");
+  el.id = "ctx-menu";
+  el.innerHTML = rows
+    .map((row) => row === "|" ? "<hr/>"
+      : `<button type="button" data-act="${escape(row[2])}">${ico(row[1])}<span>${escape(row[0])}</span></button>`)
+    .join("");
+  document.body.append(el);
+  el.style.left = Math.min(window.innerWidth - el.offsetWidth - 8, e.clientX) + "px";
+  el.style.top = Math.min(window.innerHeight - el.offsetHeight - 8, e.clientY) + "px";
+}
+function featureAction(key) {
+  if (propOpen || inSketchMode) return notice("Finish or cancel the current command first.");
+  const [, i, kind, k, action] = key.split(":");
+  const f = doc.items[i],
+    part = kind === "op" ? f?.ops?.[k] : f?.edgeBlends?.[k];
+  if (!part) return;
+  sel = +i;
+  if (action === "plane") return editSketchPlane(part.item, f);
+  const name = part.item?.name || part.name || (part.round ? "Fillet" : "Chamfer") + (+k + 1);
+  if (action === "rename")
+    return openPropertyManager("Rename", [{ title: "Feature name", fields: { name: { label: "Name", value: name } } }],
+      (v) => change(() => {
+        const text = v.name.trim();
+        if (text) (part.item || part).name = text;
+      }), { icon: "Edit Feature" });
+  const orphans = kind === "op" && action === "delete" ? dependents(f, +k) : [];
+  change(() => {
+    if (editHistory(f, kind, +k, action) === -1) notice("This feature is already " + (action === "up" ? "first." : "last."));
+  });
+  if (orphans.length) notice(orphans.join(", ") + " used this feature. Edit or delete it next.");
+}
+function showIssues() {
+  const list = bodyIssues.flatMap((issues, i) => (issues || []).map((x) => ({ body: doc.items[i].name, ...x })));
+  return openModal(
+    "What's Wrong",
+    list.length
+      ? '<table class="mp-table"><tr><th>Type</th><th>Feature</th><th>Body</th><th>Description</th></tr>' +
+        list.map((x) => "<tr>" + [x.error ? "Error" : "Warning", x.name, x.body, x.message]
+          .map((t) => "<td>" + escape(t) + "</td>").join("") + "</tr>").join("") + "</table>"
+      : "<p>No errors or warnings in this part.</p>",
+    null, { okText: "Close", cancelText: "", wide: true },
+  );
+}
+// Move a sketch, with the feature made from it, onto another face or plane.
+function editSketchPlane(sk, home) {
+  let target = null;
+  const name = sk.support?.planeId
+    ? doc.planes?.find((p) => p.id === sk.support.planeId)?.name || "Plane"
+    : sk.support ? "Face" : (sk.plane || "Front") + " Plane";
+  openPropertyManager("Sketch Plane", [{ title: "Sketch Plane / Face", fields: {
+    plane: { label: "Plane", options: [name + " (current)", "Front Plane", "Top Plane", "Right Plane",
+      ...(doc.planes || []).map((p) => p.name), "Picked face"], value: 0 },
+  } }], (v) => {
+    if (!v.plane) return;
+    change(() => {
+      delete sk.support;
+      sk.planeOffset = 0;
+      for (const k of ["x", "y", "z", "rx", "ry", "rz"]) delete sk[k];
+      if (v.plane <= 3) sk.plane = ["Front", "Top", "Right"][v.plane - 1];
+      else {
+        const cp = doc.planes?.[v.plane - 4];
+        sk.plane = "Face";
+        sk.support = cp
+          ? attachPlane(doc, { matrix: profileFrame({ plane: cp.base, planeOffset: cp.offset, support: cp.support }).toArray(), loops: [], size: [100, 100] }, cp)
+          : attach(doc, target.support, target.item);
+      }
+    });
+  }, {
+    icon: "Reference Plane", info: "Pick a flat face or choose a plane for this sketch.",
+    onPreview(v) {
+      propForm.querySelector(".pm-ok").disabled = v.plane === 4 + (doc.planes?.length || 0) && !target;
+    },
+    onCleanup() { setReferencePicker(null); },
+  });
+  setReferencePicker(({ support, item }) => {
+    if (!support) return notice("Choose a flat face.");
+    if (item === home && sk === home)
+      return notice("Pick a face of another body.");
+    target = { support, item };
+    propForm.elements.plane.value = 4 + (doc.planes?.length || 0);
+    propForm.oninput();
+  });
+}
+
 function showContextMenu(e, itemIdx = -1) {
   e.preventDefault();
   closePopups();
@@ -2985,8 +3228,11 @@ function showContextMenu(e, itemIdx = -1) {
           : []),
         "Edit Feature",
         "Edit Sketch",
+        ...(item().type === "Sketch" ? ["Edit Sketch Plane"] : []),
         "Smart Dimension",
         "|",
+        item().suppressed ? "Unsuppress" : "Suppress",
+        ...(bodyIssues[sel]?.length ? ["What's Wrong?"] : []),
         "Hide/Show",
         "Edit Material",
         "Appearance",
@@ -3029,6 +3275,14 @@ $("#tree").addEventListener("contextmenu", (e) => {
     e.preventDefault();
     return act("Edit Material");
   }
+  const cp = e.target.closest("[data-hover-plane]")?.dataset.hoverPlane;
+  const planeIndex = doc.planes?.findIndex((p) => p.name === cp) ?? -1;
+  if (planeIndex >= 0) {
+    e.preventDefault();
+    return act("edit-plane:" + planeIndex);
+  }
+  const child = e.target.closest("[data-feature]");
+  if (child) return showFeatureMenu(e, child.dataset.feature);
   const row = e.target.closest("[data-item-idx]");
   showContextMenu(e, row ? +row.dataset.itemIdx : -1);
 });
@@ -3050,7 +3304,17 @@ function closePropertyManager() {
   ui();
 }
 
+// Double-clicking a feature opens its panel on the first click. The second
+// click lands on the panel, where it must not change anything.
+let propOpenedAt = 0;
+for (const type of ["mousedown", "click"])
+  propForm.addEventListener(type, (e) => {
+    if (e.detail < 2 || performance.now() - propOpenedAt > 500) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
 function openPropertyManager(title, groups, cb, opts = {}) {
+  propOpenedAt = performance.now();
   closePropertyManager();
   propOpen = true;
   mgrTab = "PropertyManager";
@@ -3222,6 +3486,14 @@ function nextFeatureName(prefix) {
   while (names.has(prefix + i)) i++;
   return prefix + i;
 }
+// A new sketch follows the face or reference plane it was started on.
+function linkedSupport() {
+  if (!sketchSupport) return undefined;
+  const { planeName, ...support } = sketchSupport;
+  const cp = planeName && doc.planes?.find((p) => p.name === planeName);
+  if (cp) return attachPlane(doc, support, cp);
+  return attach(doc, support, doc.items[support.bodyIndex]);
+}
 function getOrCreateActiveSketch() {
   if (activeSketchIdx >= 0 && doc.items[activeSketchIdx]) {
     const sk = activeSketch();
@@ -3234,7 +3506,7 @@ function getOrCreateActiveSketch() {
     kind: "Rectangle",
     plane,
     planeOffset,
-    support: sketchSupport || undefined,
+    support: linkedSupport(),
     closed: false,
     points: [],
     entities: [],
@@ -3251,6 +3523,7 @@ function enterSketchMode(existingIdx = -1, initialTool = "", opIndex = -1) {
   if (inSketchMode) return;
   if (propOpen) closePropertyManager();
   closeModifyDim();
+  numberOperations(doc);
   sketchStart = {
     doc: snapshotDoc(doc),
     sel,
@@ -3366,7 +3639,7 @@ function endSketch(discardEmpty = true, cancel = false) {
     if (doc.items[activeSketchIdx]?.cadId) {
       const draftState = snapshotDoc(doc);
       try {
-        for (const child of updateFeatures(doc, before)) {
+        for (const child of propagate(doc, before)) {
           const g = geometry(child);
           const empty = !g.attributes.position?.count;
           g.dispose();
@@ -5870,7 +6143,8 @@ function removeItem(index) {
 function combine(target, source, cut, profile = doc.items[source]) {
   change(() => {
     const f = doc.items[target];
-    (f.ops ??= []).push({ item: profile, cut });
+    const item = typeof profile === "function" ? profile() : profile;
+    (f.ops ??= []).push({ item, cut });
     removeItem(source);
     sel = doc.items.indexOf(f);
   }, true);
@@ -5928,7 +6202,10 @@ function editSection() {
   next.active = true;
   const first = next.planes[0];
   if (face) Object.assign(first, { ref: 3, face: face.matrix, offset: 0 });
-  else if (selectedPlane && !sectionState.active) {
+  else if (selectedPlane?.matrix && !sectionState.active) {
+    Object.assign(first, { ref: 3, face: selectedPlane.matrix, offset: 0 });
+    selectedPlane = false;
+  } else if (selectedPlane && !sectionState.active) {
     const ref = ["Front", "Top", "Right"].indexOf(plane);
     Object.assign(first, { ref: Math.max(0, ref), offset: planeOffset });
     selectedPlane = false;
@@ -6012,6 +6289,16 @@ function setReferencePicker(callback, treePick = false) {
       const ref = {
         hit, patch, item: doc.items[hit.object.userData.id],
         support: supportFromHit(hit, patch),
+        get vertex() {
+          if (!patch) return;
+          let best, limit = tolerance / camera.zoom;
+          for (const { a, b } of patch.boundary)
+            for (const p of [a, b]) {
+              const d = ray.ray.distanceToPoint(p);
+              if (d < limit) [best, limit] = [p, d];
+            }
+          return best;
+        },
         get edge() {
           if (!patch) return;
           const { bySegment } = blendTargets(hit.object.geometry);
@@ -6210,13 +6497,17 @@ function pickPlane(name) {
   presentFace({}, null, null);
   plane = custom?.base || name;
   planeOffset = custom?.support ? 0 : custom?.offset || 0;
-  selectedPlane = custom?.support || true;
+  const frame = custom && profileFrame({ plane: custom.base, planeOffset: custom.offset, support: custom.support });
+  selectedPlane = custom
+    ? { matrix: frame.toArray(), size: custom.support?.size || [100, 100], loops: [], planeName: custom.name }
+    : true;
+  if (custom) planeOffset = 0;
   if (pickingPlane) {
     stopPicking();
     enterSketchMode();
     pendingFeature = pending;
   } else {
-    if (custom?.support) normalView(custom.support);
+    if (custom) normalView(selectedPlane);
     else fit(plane);
     tree();
     notice(name + " Plane selected · Select Sketch to begin");
@@ -7309,8 +7600,9 @@ function showStartupPicker() {
 // ============================================================================
 function pickFeatureTarget(targets, contours, endFace) {
   if (!propForm.elements.target && !contours && !endFace) return;
-  setReferencePicker(({item, support, hit}) => {
-    if (endFace?.(support,hit)) return;
+  setReferencePicker((ref) => {
+    const { item } = ref;
+    if (endFace?.(ref)) return;
     if (!propForm.elements.target) return;
     const index = targets.indexOf(doc.items.indexOf(item));
     if (index < 0) return notice("Pick a target solid.");
@@ -7342,24 +7634,27 @@ function editRevolve(f, cut, editing = false, opIndex = -1) {
     return notice("Create a target body for the revolved cut.");
   const box = getSketchBoundsX(f);
   if (!box) return notice("Select a closed sketch to revolve.");
-  const axes = f.entities.filter((e) => e.kind === "centerline");
+  const axes = [...f.entities.filter((e) => e.kind === "centerline"), ...f.entities.filter((e) => e.kind === "line")];
   const contours = contourControls(f, extractSketchShapes(f), profileFrame(f));
   const u = activeUnit(),
     axisX = editing ? f.axisX : box.minX - 10;
   const canMerge = !editing && !cut && targets.length;
+  const owner = targets.findIndex((i) => doc.items[i].cadId && doc.items[i].cadId === f.support?.body);
+  const open = !extractSketchShapes(f).length;
   const fields = {
     axis: {
       label: "Axis",
       options: [
         "Vertical",
         "Horizontal",
-        ...axes.map((e, i) => "Centerline " + (i + 1)),
+        ...axes.map((e, i) => (e.kind === "line" ? "Line " : "Centerline ") +
+          (i + 1 - (e.kind === "line" ? axes.findIndex((a) => a.kind === "line") : 0))),
       ],
       value: editing
         ? f.axisKind === 2
-          ? 2 + f.axisIndex
+          ? 2 + (f.axisId ? Math.max(0, axes.findIndex((e) => e.id === f.axisId)) : f.axisIndex)
           : f.axisKind || 0
-        : axes.length
+        : axes[0]?.kind === "centerline"
           ? 2
           : 0,
     },
@@ -7368,6 +7663,7 @@ function editRevolve(f, cut, editing = false, opIndex = -1) {
       value: +(axisX * u.factor).toFixed(6),
     },
     angle: { label: "Angle (°)", value: f.angle || 360, min: 0.1, max: 360 },
+    angle2: { label: "Direction 2 angle (°)", value: f.angle2 || 0, min: 0, max: 359.9 },
     reverse: {
       label: "Reverse direction",
       type: "checkbox",
@@ -7375,14 +7671,14 @@ function editRevolve(f, cut, editing = false, opIndex = -1) {
     },
     midTurn: { label: "Mid plane", type: "checkbox", value: !!f.midTurn },
     ...(canMerge
-      ? { merge: { label: "Merge result", type: "checkbox", value: false } }
+      ? { merge: { label: "Merge result", type: "checkbox", value: owner >= 0 } }
       : {}),
     ...(!editing && targets.length
       ? {
           target: {
             label: "Target body",
             options: targets.map((i) => doc.items[i].name),
-            value: 0,
+            value: Math.max(0, owner),
           },
         }
       : {}),
@@ -7393,7 +7689,11 @@ function editRevolve(f, cut, editing = false, opIndex = -1) {
     axisX: v.axisX / u.factor,
     axisKind: Math.min(v.axis, 2),
     axisIndex: Math.max(0, v.axis - 2),
+    axisId: v.axis >= 2 ? axes[v.axis - 2].id : undefined,
     angle: v.angle,
+    angle2: v.midTurn || v.angle >= 360 ? 0 : v.angle2,
+    thin: v.thin,
+    ...thinValues(v),
     reverse: v.reverse,
     midTurn: v.midTurn,
   });
@@ -7413,7 +7713,9 @@ function editRevolve(f, cut, editing = false, opIndex = -1) {
   };
   openPropertyManager(
     cut ? "Cut-Revolve" : "Revolve",
-    [{ title: "Axis of Revolution and Direction", fields }, ...(contours ? [contours.group] : [])],
+    [{ title: "Axis of Revolution and Direction", fields },
+      { title: "Thin Feature", fields: { thin: { label: "Thin Feature", type: "checkbox", value: f.revolve ? !!f.thin : open }, ...thinFields(f) } },
+      ...(contours ? [contours.group] : [])],
     (v) => {
       const values = params(v);
       if (editing) change(() => Object.assign(f, values), true);
@@ -7440,6 +7742,9 @@ function editRevolve(f, cut, editing = false, opIndex = -1) {
           ok = propForm.querySelector(".pm-ok");
         propForm.elements.axisX.disabled = v.axis >= 2;
         propForm.elements.reverse.disabled = v.midTurn;
+        propForm.elements.angle2.disabled = v.midTurn || v.angle >= 360;
+        showThin(propForm.elements, v, v.thin);
+        if (contours) propForm.elements.pickContours.closest(".pm-group").hidden = v.thin;
         if (canMerge) propForm.elements.target.disabled = !v.merge;
         try {
           if (!propForm.checkValidity())
@@ -7449,7 +7754,7 @@ function editRevolve(f, cut, editing = false, opIndex = -1) {
           );
           ok.disabled = false;
           msg.textContent =
-            v.angle +
+            (v.angle + (v.midTurn ? 0 : v.angle2)) +
             "° · " +
             (v.angle === 360 ? "Full revolution" : "Closed end faces");
         } catch (e) {
@@ -7525,22 +7830,42 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
     previewGroup.traverse((o) => o.geometry?.dispose());
     previewGroup.clear();
   };
-  const conditions = cut
-    ? ["Blind", "Mid Plane", "Through All", "Through All - Both"]
-    : ["Blind", "Mid Plane"];
-  conditions.push("Up to Surface", "Offset from Surface");
+  const conditions = ["Blind", "Through All", "Through All - Both", "Up to Next", "Up to Vertex",
+    "Up to Surface", "Offset from Surface", "Up to Body", "Mid Plane"];
+  const starts = ["Sketch Plane", "Surface/Face/Plane", "Vertex", "Offset"];
   const contours = contourControls(f, extractSketchShapes(f), frame);
-  let endZ = f.endZ;
   const isSurfaceEnd = (condition) =>
     condition === "Up to Surface" || condition === "Offset from Surface";
+  const keep = (ref) => ref && { where: ref, kept: true };
+  let startPick = keep(f.startRef), endPick = keep(f.endRef);
+  // The body as it was when this feature was added.
+  const earlier = embedded
+    ? { ...doc.items[sourceIndex], ops: doc.items[sourceIndex].ops.slice(0, opIndex),
+        edgeBlends: (doc.items[sourceIndex].edgeBlends || []).filter((e) => e.after <= opIndex) }
+    : null;
+  const around = new Map();
+  const bodyMesh = (index) => {
+    if (!around.has(index)) {
+      const part = embedded ? earlier : doc.items[index];
+      around.set(index, part ? { geometry: evaluate(part).geometry, matrixWorld: new T.Matrix4() } : null);
+    }
+    return around.get(index);
+  };
+  const ends = doc.items.filter((v, i) => i !== sourceIndex && !v.hidden && !line(v) && !isSurface(v));
+  const endBodies = f.until && !ends.some((v) => v.cadId === f.until.cadId) ? [f.until, ...ends] : ends;
   const groups = [
     {
       title: "From",
       fields: {
+        from: {
+          label: "Start",
+          options: starts,
+          value: f.startRef ? (f.startRef.kind ? 2 : 1) : f.faceOffset ? 3 : 0,
+        },
         offset: {
           internalLength: true,
           label: "Offset",
-          value: f.faceOffset || 0,
+          value: f.startRef ? 0 : f.faceOffset || 0,
         },
       },
     },
@@ -7556,19 +7881,25 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
           internalLength: true,
           label: "Depth D1",
           value: f.depth || 25,
-          min: 0.1,
+          min: 0.001,
         },
         clearance: {
           internalLength: true,
-          label: "Clearance",
+          label: "Offset distance",
           value: f.clearance || 0,
         },
+        ...(endBodies.length
+          ? { endBody: { label: "End body", options: endBodies.map((v) => v.name),
+              value: Math.max(0, endBodies.findIndex((v) => v.cadId && v.cadId === f.until?.cadId)) } }
+          : {}),
         reverse: {
           label: "Reverse Direction",
           type: "checkbox",
           value: editing ? !!f.reverse : !!(cut && f.support),
         },
-        draft: { label: "Draft (°)", value: f.draft || 0, min: -45, max: 45 },
+        ...(cut ? { flipSide: { label: "Flip side to cut", type: "checkbox", value: !!f.flipSide } } : {}),
+        draft: { label: "Draft (°)", value: f.draft || 0, min: -80, max: 80 },
+        draftOut: { label: "Draft outward", type: "checkbox", value: !!f.draftOut },
         ...(canMerge
           ? {
               merge: {
@@ -7590,90 +7921,130 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
       },
     },
     {
-      title: "Direction 2 & Thin Feature",
+      title: "Direction 2",
       fields: {
+        end2: { label: "End Condition", options: ["Blind", "Through All"], value: f.end2 === "Through All" ? 1 : 0 },
         depth2: {
           internalLength: true,
-          label: "D2",
-          value: f.endCondition === "Through All - Both" ? 0 : f.depth2 || 0,
+          label: "Depth D2",
+          value: f.endCondition === "Through All - Both" || f.end2 ? 0 : f.depth2 || 0,
           min: 0,
         },
+        draft2: { label: "Draft (°)", value: f.draft2 ?? f.draft ?? 0, min: -80, max: 80 },
+        draft2Out: { label: "Draft outward", type: "checkbox", value: !!(f.draft2 == null ? f.draftOut : f.draft2Out) },
+      },
+    },
+    {
+      title: "Thin Feature",
+      fields: {
         thin: {
           label: "Thin Feature",
           type: "checkbox",
           value: f.thin ?? !f.closed,
         },
-        thinWall: {
-          internalLength: true,
-          label: "Thickness",
-          value: f.thinWall || 3,
-          min: 0.05,
-        },
+        ...thinFields(f, editing),
       },
     },
   ];
   if (contours) groups.push(contours.group);
-  const parameters = (v) => {
+  const parameters = (v, link = false) => {
     const target = editing ? sourceIndex : targets[v.target];
     const endCondition = conditions[v.endCondition];
-    const mesh = model.children.find((o) => o.userData.id === target);
+    const through = endCondition.startsWith("Through All");
     const both = endCondition === "Through All - Both";
-    const surface = isSurfaceEnd(endCondition);
-    const depth = surface
-      ? endZ == null
-        ? 0
-        : Math.abs(endZ - v.offset) -
-          (endCondition === "Offset from Surface" ? v.clearance : 0)
-      : both
-        ? Math.max(
-            throughDepth(mesh, frame, false, v.offset),
-            throughDepth(mesh, frame, true, v.offset),
-          )
-        : endCondition === "Through All"
-          ? throughDepth(mesh, frame, v.reverse, v.offset)
-          : v.depth;
-    return {
+    const surface = isSurfaceEnd(endCondition), vertex = endCondition === "Up to Vertex";
+    const store = (pick) => pick && (link ? linkPick(pick)
+      : pick.kind && pick.kind !== "plane" ? { ...pick.where, kind: pick.kind } : pick.where);
+    const mid = endCondition === "Mid Plane";
+    const params = {
       endCondition,
       contours: contours?.indices(v),
-      endZ: surface ? endZ : undefined,
-      clearance:
-        endCondition === "Offset from Surface" ? v.clearance : undefined,
-      depth,
-      depth2: both ? depth : v.depth2,
+      clearance: endCondition === "Offset from Surface" ? v.clearance : undefined,
+      flipSide: v.flipSide || undefined,
+      depth: v.depth,
+      depth2: mid ? 0 : v.depth2,
+      end2: v.end2 && !both && !mid ? "Through All" : undefined,
       draft: v.draft,
+      draftOut: v.draftOut || undefined,
+      draft2: !mid && (v.draft2 !== v.draft || v.draft2Out !== v.draftOut) ? v.draft2 : undefined,
+      draft2Out: v.draft2Out || undefined,
       thin: v.thin,
-      thinWall: v.thinWall,
-      reverse: surface ? endZ < v.offset : v.reverse,
-      faceOffset: v.offset,
+      ...thinValues(v),
+      reverse: v.reverse,
+      faceOffset: v.from === 3 ? v.offset : 0,
+      startRef: undefined, endRef: undefined, endPlane: undefined, endZ: undefined, until: undefined,
     };
+    if (v.from === 1 || v.from === 2) {
+      if (!startPick || (v.from === 2) !== (startPick.kind === "point" || startPick.kind === "axis" || !!startPick.where.kind))
+        throw Error(v.from === 1 ? "Pick the face where the extrusion starts." : "Pick the vertex where the extrusion starts.");
+      params.startRef = store(startPick);
+      Object.assign(params, extrudeEnds({ ...f, ...params }));
+    }
+    if (surface || vertex) {
+      const point = endPick && (endPick.kind ? endPick.kind !== "plane" : !!endPick.where.kind);
+      if (!endPick || point !== vertex) {
+        // Files saved before end faces were stored keep their measured end.
+        if (!surface || f.endZ == null || endPick)
+          throw Error(vertex ? "Pick an end vertex." : "Pick an end face in the graphics area.");
+        params.endZ = f.endZ;
+        params.reverse = f.endZ < params.faceOffset;
+        params.depth = Math.abs(f.endZ - params.faceOffset) - (params.clearance || 0);
+      } else {
+        params.endRef = store(endPick);
+        Object.assign(params, extrudeEnds({ ...f, ...params }));
+      }
+    }
+    if (through || params.end2) {
+      const mesh = editing && !embedded ? null : bodyMesh(target);
+      if (!mesh) throw Error("Through All needs another body. Choose another end condition.");
+      const reach = (reverse) => throughDepth(mesh, frame, reverse, params.faceOffset);
+      if (both) params.depth = params.depth2 = Math.max(reach(false), reach(true));
+      else if (through) params.depth = reach(v.reverse);
+      if (params.end2) params.depth2 = reach(!params.reverse);
+    }
+    if (endCondition === "Up to Next" && !embedded && !(cut || v.merge)) {
+      const body = editing ? f.until : doc.items[target];
+      if (!body) throw Error("Up to Next needs another body. Choose another end condition.");
+      if (link && !editing) featureId(doc, body);
+      params.until = structuredClone(body);
+    }
+    if (endCondition === "Up to Body") {
+      const body = endBodies[v.endBody];
+      if (!body) throw Error("Up to Body needs another body. Choose another end condition.");
+      if (!editing && (cut || v.merge) && body === doc.items[target])
+        throw Error("Pick an end body other than the target body.");
+      if (link && doc.items.includes(body)) featureId(doc, body);
+      params.until = structuredClone(body);
+    }
+    return params;
   };
   if (!editing) fit("Isometric");
   const name = cut ? "Cut-Extrude" : "Boss-Extrude";
   const sourceMesh = model.children.find((o) => o.userData.id === sourceIndex);
   if (editing && !embedded && sourceMesh) sourceMesh.visible = false;
   const fields = propForm.elements;
+  const targetOf = (v) => (editing ? sourceIndex : targets[v.target]);
   openPropertyManager(
     name,
     groups,
     (v) => {
-      const params = parameters(v);
       if (editing) {
         change(() => {
-          Object.assign(f, params);
+          Object.assign(f, parameters(v, true));
           sel = -1;
         });
       } else {
-        const feature = {
+        const build = () => ({
           ...f,
-          ...params,
+          ...parameters(v, true),
           sketchName: f.name,
           name: nextFeatureName(name),
-        };
+        });
         if (cut || v.merge) {
-          combine(targets[v.target], sourceIndex, cut, feature);
+          combine(targets[v.target], sourceIndex, cut, build);
           expandedNodes.add("feat-" + sel);
           presentFace({}, null, null);
-        } else change(() => Object.assign(f, feature), true);
+        } else change(() => Object.assign(f, build()), true);
       }
       tab = "Features";
       ui();
@@ -7684,21 +8055,38 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
       info: "Drag the arrow to set depth. Click it to reverse.",
       onPreview: (v) => {
         clear();
-        const params = parameters(v);
-        const both = params.endCondition === "Through All - Both";
-        const through = both || params.endCondition === "Through All";
-        fields.depth2.disabled = both;
-        const mid = params.endCondition === "Mid Plane";
-        const surface = isSurfaceEnd(params.endCondition);
-        fields.clearance.closest(".pm-row").hidden =
-          params.endCondition !== "Offset from Surface";
-        fields.clearance.disabled =
-          params.endCondition !== "Offset from Surface";
+        const info = propForm.querySelector(".pm-info"), ok = propForm.querySelector(".pm-ok");
+        const condition = conditions[v.endCondition];
+        const both = condition === "Through All - Both";
+        const through = both || condition === "Through All";
+        const mid = condition === "Mid Plane";
+        const surface = isSurfaceEnd(condition) || condition === "Up to Vertex";
+        const grown = condition === "Up to Next" || condition === "Up to Body";
+        const show = (key, on) => {
+          if (!fields[key]) return;
+          fields[key].closest(".pm-row").hidden = !on;
+          fields[key].disabled = !on;
+        };
+        show("offset", v.from === 3);
+        show("clearance", condition === "Offset from Surface");
+        show("endBody", condition === "Up to Body");
+        show("draftOut", !!v.draft);
+        show("end2", !mid && !both);
+        show("depth2", !mid && !both && !v.end2);
+        const second = !mid && (both || v.end2 || v.depth2 > 0);
+        show("draft2", second);
+        show("draft2Out", second && !!v.draft2);
+        showThin(fields, v, v.thin);
         if (contours) fields.pickContours.closest(".pm-group").hidden = v.thin;
-        fields.depth.disabled = through || surface;
-        fields.thinWall.disabled = !v.thin;
+        fields.depth.disabled = through || surface || grown;
         fields.reverse.disabled = mid || both || surface;
-        if (canMerge) fields.target.disabled = !v.merge;
+        if (canMerge) fields.target.disabled = !v.merge && !through && !v.end2 && condition !== "Up to Next";
+        let params, problem = "";
+        try {
+          params = parameters(v);
+        } catch (error) {
+          problem = error.message;
+        }
         if (!depthHandle)
           depthHandle = createHandle(
             $("#depth-handle"),
@@ -7707,57 +8095,32 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
             fields.reverse,
             activeUnit(),
           );
-        const delta = mid ? (params.depth + params.depth2) / 2 : params.depth;
-        const dir = z.clone().multiplyScalar(!mid && params.reverse ? -1 : 1);
+        const depth = params && !grown ? params.depth - (params.endPlane ? 1 : 0) : 0;
         depthHandle.update(
-          center.clone().addScaledVector(z, v.offset),
-          dir,
-          Math.max(0, delta),
-          surface ? fmtLen(params.depth) + " " + activeUnit().len : through,
+          center.clone().addScaledVector(z, params?.faceOffset || 0),
+          z.clone().multiplyScalar(!mid && (params || v).reverse ? -1 : 1),
+          Math.max(0, mid ? depth / 2 : depth),
+          grown || (surface && !params) ? condition
+            : surface ? fmtLen(depth) + " " + activeUnit().len : through,
         );
-        const valid =
-          propForm.checkValidity() &&
-          params.depth > 0 &&
-          (v.thin
-            ? extractThinFeatureShapes(f, v.thinWall)
-            : extractSketchShapes(f)
-          ).length > 0;
-        propForm.querySelector(".pm-ok").disabled = !valid;
-        propForm.querySelector(".pm-info").textContent = !valid
-          ? params.depth > 0
-            ? "Select a closed contour or an open line with Thin Feature."
-            : "No depth in this direction. Reverse the arrow or change the offset."
-          : through
-            ? both
-              ? "Through All in both directions."
-              : "Through All · Click the arrow to reverse."
-            : "Drag the arrow to set depth. Click it to reverse.";
-        if (surface)
-          propForm.querySelector(".pm-info").textContent = valid
-            ? "Pick another parallel face to change the end. Depth " +
-              fmtLen(params.depth) +
-              " " +
-              activeUnit().len
-            : "Pick a parallel end face and check that the clearance leaves positive depth.";
-        if (valid) {
+        if (!problem && !propForm.checkValidity()) problem = "Enter a valid value in each highlighted field.";
+        if (!problem && !(params.depth > 0))
+          problem = "No depth in this direction. Reverse the arrow or change the offset.";
+        if (!problem && !(v.thin ? extractThinFeatureShapes({ ...f, ...params }) : extractSketchShapes(f)).length)
+          problem = "Select a closed contour or an open line with Thin Feature.";
+        if (!problem) {
           let g;
           try {
-            g = geometry({
-              ...f,
-              ...params,
-              ops: editing && !embedded ? f.ops : [],
+            const joined = cut || embedded || v.merge;
+            const body = (joined || v.flipSide) && bodyMesh(targetOf(v))?.geometry;
+            g = toolMesh(body || null, {
+              cut,
+              item: { ...f, ...params, ops: editing && !embedded ? f.ops : [] },
             });
             if (cut && !editing) {
-              const target = model.children.find(
-                (o) => o.userData.id === targets[v.target],
-              );
               const overlap = new T.Box3()
                 .setFromBufferAttribute(g.attributes.position)
-                .intersect(
-                  new T.Box3().setFromBufferAttribute(
-                    target.geometry.attributes.position,
-                  ),
-                );
+                .intersect(new T.Box3().setFromBufferAttribute(body.attributes.position));
               if (
                 overlap.isEmpty() ||
                 Math.min(...overlap.getSize(new T.Vector3()).toArray()) < 1e-7
@@ -7769,16 +8132,24 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
               }
             }
           } catch (error) {
-            propForm.querySelector(".pm-ok").disabled = true;
-            propForm.querySelector(".pm-info").textContent = error.message;
-            return render();
+            problem = error.message;
           }
-          const mesh = new T.Mesh(g, previewMat);
-          mesh.renderOrder = 3;
-          const lines = new T.LineSegments(modelEdges(g), edgeMat);
-          lines.renderOrder = 4;
-          previewGroup.add(mesh, lines);
+          if (!problem) {
+            const mesh = new T.Mesh(g, previewMat);
+            mesh.renderOrder = 3;
+            const lines = new T.LineSegments(modelEdges(g), edgeMat);
+            lines.renderOrder = 4;
+            previewGroup.add(mesh, lines);
+          }
         }
+        ok.disabled = !!problem;
+        info.classList.toggle("invalid", !!problem);
+        info.textContent = problem || (surface
+          ? "Pick another end to change it. Depth " + fmtLen(depth) + " " + activeUnit().len
+          : through
+            ? both ? "Through All in both directions." : "Through All · Click the arrow to reverse."
+            : grown ? condition + " · Click the arrow to reverse."
+              : "Drag the arrow to set depth. Click it to reverse.");
         render();
       },
       onCleanup: () => {
@@ -7788,26 +8159,67 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
         previewMat.dispose();
         depthHandle?.dispose();
         depthHandle = null;
+        for (const mesh of around.values()) mesh?.geometry.dispose();
         if (sourceMesh) sourceMesh.visible = true;
         render();
       },
     },
   );
-  pickFeatureTarget(targets, contours, (support, hit) => {
-    if (!isSurfaceEnd(conditions[+fields.endCondition.value])) return false;
-    if (
-      !support ||
-      Math.abs(new T.Vector3().fromArray(support.matrix, 8).dot(z)) < 0.999999
-    ) {
-      notice("Choose a flat face parallel to the sketch.");
+  pickFeatureTarget(targets, contours, (ref) => {
+    const condition = conditions[+fields.endCondition.value],
+      from = +fields.from.value;
+    const ends = isSurfaceEnd(condition) ? "plane" : condition === "Up to Vertex" ? "point" : "";
+    const begins = from === 1 ? "plane" : from === 2 ? "point" : "";
+    if (condition === "Up to Body" && !(begins && !startPick)) {
+      const index = endBodies.indexOf(ref.item);
+      if (index < 0) return false;
+      fields.endBody.value = index;
+      propForm.oninput();
       return true;
     }
-    endZ = hit.point.clone().applyMatrix4(frame.clone().invert()).z;
+    // A missing start is picked first, then every pick sets the end.
+    const first = begins && (!ends || !startPick || startPick.kept && endPick && !endPick.kept);
+    const want = first ? begins : ends;
+    if (!want) return false;
+    const found = pickedReference(ref, want);
+    if (!found) {
+      notice(want === "point" ? "Choose a vertex or a circular edge." : "Choose a flat face.");
+      return true;
+    }
+    if (want === "plane" && Math.abs(new T.Vector3().fromArray(found.where.matrix, 8).dot(z)) < 0.02) {
+      notice("Choose a face that crosses the extrusion direction.");
+      return true;
+    }
+    if (first) startPick = found;
+    else endPick = found;
     propForm.oninput();
     return true;
   });
-  fields.depth.focus();
-  fields.depth.select();
+  if (!fields.depth.disabled) {
+    fields.depth.focus();
+    fields.depth.select();
+  }
+}
+// Shared by extrusions, revolves and sweeps.
+const thinTypes = ["One-Direction", "Mid-Plane", "Two-Direction"];
+function thinFields(f, editing) {
+  return {
+    thinType: { label: "Type", options: thinTypes, value: f.thinType ?? 1 },
+    thinWall: { internalLength: true, label: "Thickness", value: f.thinWall || 3, min: 0.001 },
+    thinWall2: { internalLength: true, label: "Thickness 2", value: f.thinWall2 || f.thinWall || 3, min: 0.001 },
+    thinReverse: { label: "Reverse wall side", type: "checkbox", value: !!f.thinReverse },
+  };
+}
+const thinValues = (v) => v.thin
+  ? { thinType: v.thinType, thinWall: v.thinWall, thinWall2: v.thinType === 2 ? v.thinWall2 : undefined,
+      thinReverse: (!v.thinType && v.thinReverse) || undefined }
+  : { thinWall: v.thinWall };
+function showThin(fields, v, on) {
+  for (const [key, used] of [["thinType", on], ["thinWall", on], ["thinWall2", on && v.thinType === 2],
+    ["thinReverse", on && !v.thinType]]) {
+    fields[key].closest(".pm-row").hidden = !used;
+    fields[key].disabled = !used;
+  }
 }
 
 function refreshSensors() {
@@ -8044,6 +8456,136 @@ function editBodyAppearance() {
   fields.color.onchange = () => propForm.oninput?.();
 }
 
+// Everything a PropertyManager built by openWorkshop needs from the app.
+const patternNames = ["Linear Pattern", "Circular Pattern", "Curve Driven Pattern",
+  "Sketch Driven Pattern", "Fill Pattern", "Mirror"];
+function workshopContext(command, f, index, edit) {
+  const limit = rollbackIdx ?? doc.items.length;
+  const pattern = patternNames.includes(command);
+  return {
+        doc,
+        limit,
+        orientation: selectedPlane
+          ? Math.max(0, ["Top", "Front", "Right"].indexOf(plane))
+          : 0,
+        unit: activeUnit(),
+        camera,
+        orbit,
+        model,
+        previewGroup,
+        render,
+        form: propForm,
+        setReferencePicker,
+        setFacePicker(fn) {
+          setReferencePicker(fn && (({support, item}) => {
+            if (!support || item !== f) return notice("Select a flat face on the active solid.");
+            fn(support);
+          }));
+        },
+        setEdgePicker: (fn) => {
+          pickSheetEdge = fn;
+        },
+        fitPreview: () => {
+          if (!pattern) return fit(undefined, previewGroup);
+          const group = new T.Group();
+          group.children = [
+            ...previewGroup.children,
+            ...model.children.filter((o) => o.visible),
+          ];
+          fit(undefined, group);
+        },
+        openPropertyManager,
+        openModal,
+        download,
+        notice,
+        clearFace,
+        change,
+        commit(result) {
+          change(() => {
+            rollbackIdx = null;
+            // Connect picked faces, axes and sketches now that the edit is real.
+            for (const { target, key, pick, sketch } of result.links || [])
+              if (sketch) target[key].cadId = featureId(doc, sketch);
+              else target[key] = linkPick(pick);
+            if (result.inspect) {
+              f.analysis = result.inspect;
+              sel = index;
+              expandedNodes.add("feat-" + sel);
+            } else if (result.replaceBody) {
+              doc.items[doc.items.indexOf(result.replaceBody)] = result.items[0];
+              for (const used of [result.consume, ...(result.consumeMore || [])])
+                if (used) removeItem(doc.items.indexOf(used));
+              sel = doc.items.indexOf(result.items[0]);
+            } else if (result.copies) {
+              for (const part of result.items) {
+                if(pattern) linkInstance(doc,f,part,command);
+                else independentCopy(part);
+                sel = doc.items.push(part) - 1;
+              }
+            } else if (edit || result.replace) {
+              doc.items[index] = result.items[0];
+              sel = index;
+              if (result.items[0].ops?.length) expandedNodes.add("feat-" + index);
+              if (f.type === "SheetMetal") expandedNodes.add("feat-" + sel);
+            } else {
+              if(result.items[0]?.type==="Form")
+                for(const parent of result.hide||[])featureId(doc,parent);
+              const added = structuredClone(result.items);
+              for (const source of result.hide || []) source.hidden = true;
+              for (const part of added) {
+                const prefix =
+                  part.command === "Tooling Split"
+                    ? part.upper
+                      ? "Cavity"
+                      : "Core"
+                    : part.command === "Base Flange/Tab"
+                      ? "Base-Flange"
+                      : part.command.replace("/Base", "").replaceAll(" ", "-");
+                part.name = nextFeatureName(prefix);
+                if (isSurface(part)) part.color = "#87c5dc";
+                if (part.upper) part.color = "#96bbce";
+                sel = doc.items.push(part) - 1;
+                if (part.type === "SheetMetal")
+                  expandedNodes.add("feat-" + sel);
+              }
+            }
+          }, !result.inspect);
+          if (result.inspect)
+            notice(
+              command +
+                " active · Choose Clear Analysis to return to normal shading.",
+            );
+        },
+        };
+}
+// Patterns and shells, both new and already in the tree of a body.
+function openFeaturePanel(command, opIndex = -1) {
+  const index = sel, f = item();
+  numberOperations(doc);
+  const limit = rollbackIdx ?? doc.items.length;
+  const editing = opIndex >= 0;
+  const before = editing
+    ? evaluate({ ...f, ops: f.ops.slice(0, opIndex),
+        edgeBlends: (f.edgeBlends || []).filter((e) => e.after <= opIndex) }).geometry
+    : null;
+  const prefix = { "Linear Pattern": "LPattern", "Circular Pattern": "CirPattern", "Curve Driven Pattern": "CrvPattern",
+    "Sketch Driven Pattern": "Sketch-Pattern", "Fill Pattern": "Fill Pattern", Mirror: "Mirror", Shell: "Shell" }[command];
+  const name = nextFeatureName(prefix);
+  try {
+    const panel = command === "Shell"
+      ? shellCommand(f, selectedFace, { opIndex, name, unit: activeUnit() })
+      : patternCommand(command, f, { size: size(f), box: bounds(f), datums: doc.datums, opIndex, name,
+          sketches: doc.items.slice(0, limit).filter((s) => line(s) && !s.hidden) });
+    return openWorkshop(command, {
+      ...workshopContext(command, f, index, false), panel, before, item: f,
+      items: doc.items.slice(0, limit), edit: false, face: selectedFace,
+    });
+  } catch (error) {
+    before?.dispose();
+    return notice(error.message);
+  }
+}
+
 function act(n) {
   if (modal.open) return;
   if (isDrawingDoc() && sheetLabelDrag) return;
@@ -8069,6 +8611,14 @@ function act(n) {
     const navigation = ["Zoom to Fit", "Zoom In", "Zoom Out", "Previous View",
       "NormalTo", "View", "Evaluate", "Isometric", "Front", "Top", "Right", "Back", "Left", "Bottom"];
     if (!navigation.includes(n) || (n === "View" && inSketchMode)) toggleMeasure();
+  }
+  if (n.startsWith("feature:")) {
+    closePopups();
+    return featureAction(n);
+  }
+  if (n === "What's Wrong?") {
+    closePopups();
+    return showIssues();
   }
   if (n.startsWith("sensor:")) {
     const i = +n.slice(7);
@@ -8276,6 +8826,11 @@ function act(n) {
     sel = +idx;
     if (kind === "profile") return enterSketchMode(sel, "", +k);
     const op = item().ops[+k];
+    if (isBodyFeature(op.item)) {
+      if (item().hidden) return notice("Show the body before editing the feature.");
+      clearFace();
+      return openFeaturePanel(op.item.command || "Shell", +k);
+    }
     if (op.item.revolve) return editRevolve(op.item, op.cut, true, +k);
     return editExtrusion(op.item, op.cut, true, +k);
   }
@@ -8299,8 +8854,13 @@ function act(n) {
     const index = +n.split(":")[1];
     const cp = doc.planes?.[index - 3] || {base: ["Front", "Top", "Right"][index]};
     const frame = profileFrame({plane:cp.base,planeOffset:cp.offset,support:cp.support});
-    const support = {matrix:frame.toArray(),loops:[],size:[100,100]};
+    const support = {matrix:frame.toArray(),loops:[],size:[100,100],planeName:cp.name};
     return solidSelection.tree(null, {support, hit:{point:new T.Vector3().setFromMatrixPosition(frame)}});
+  }
+  if (n.startsWith("edit-plane:")) {
+    closePopups();
+    if (propOpen || inSketchMode) return notice("Finish or cancel the current command first.");
+    return createReferencePlane(+n.slice(11));
   }
   if (n.startsWith("plane:")) {
     const cp = (doc.planes || []).find((p) => p.name === n.slice(6));
@@ -8611,7 +9171,7 @@ function act(n) {
   let f = item();
   if ((!f || line(f) || f.hidden || isSurface(f)) && [
     "Shell", "Draft", "Dome", "Hole Wizard", "Linear Pattern", "Circular Pattern",
-    "Sketch Driven Pattern", "Curve Driven Pattern", "Mirror", "Split", "Intersect",
+    "Sketch Driven Pattern", "Curve Driven Pattern", "Fill Pattern", "Mirror", "Split", "Intersect",
   ].includes(n)) {
     if (propOpen) return notice("Finish or cancel the current command first.");
     const solids = model.children.filter(o => o.visible && o.isMesh && !o.geometry.userData.surface);
@@ -8633,11 +9193,7 @@ function act(n) {
     ].includes(n)
   )
     return notice("Thicken the surface before applying a solid feature.");
-  const placement = ["Sketch Driven Pattern", "Curve Driven Pattern"].includes(
-    n,
-  );
-  const pattern =
-    placement || ["Linear Pattern", "Circular Pattern", "Mirror"].includes(n);
+  const pattern = patternNames.includes(n);
   if (n === "Fillet" || n === "Chamfer") {
     if (propOpen) return notice("Accept or cancel the current command first.");
     if (exploded) return notice("Collapse the exploded view first.");
@@ -8679,107 +9235,19 @@ function act(n) {
     const limit = rollbackIdx ?? doc.items.length;
     const index = sel;
     try {
+      if (modifier || pattern) return openFeaturePanel(n);
+      const before = edit && f.source && ["Draft", "Dome", "Split", "Rib"].includes(f.command)
+        ? evaluate(f.source).geometry : null;
       return openWorkshop(command, {
         panel: bodyCommands.has(command)
           ? bodyPanel(command, doc.items.slice(0, limit), f, bounds,edit)
-          : placement
-          ? placementPanel(n, f, doc.items.slice(0, limit), bounds(f))
-          : modifier
-            ? modifierPanel(n, f, selectedFace)
-            : pattern
-              ? patternPanel(n, f, size(f), doc.datums)
-              : null,
+          : null,
+        before,
         item: f,
         items: doc.items.slice(0, limit),
-        doc,
-        limit,
         edit,
         face: selectedFace,
-        orientation: selectedPlane
-          ? Math.max(0, ["Top", "Front", "Right"].indexOf(plane))
-          : 0,
-        unit: activeUnit(),
-        camera,
-        orbit,
-        model,
-        previewGroup,
-        render,
-        form: propForm,
-        setReferencePicker,
-        setFacePicker(fn) {
-          setReferencePicker(fn && (({support, item}) => {
-            if (!support || item !== f) return notice("Select a flat face on the active solid.");
-            fn(support);
-          }));
-        },
-        setEdgePicker: (fn) => {
-          pickSheetEdge = fn;
-        },
-        fitPreview: () => {
-          if (!pattern) return fit(undefined, previewGroup);
-          const group = new T.Group();
-          group.children = [
-            ...previewGroup.children,
-            ...model.children.filter((o) => o.visible),
-          ];
-          fit(undefined, group);
-        },
-        openPropertyManager,
-        openModal,
-        download,
-        notice,
-        clearFace,
-        change,
-        commit(result) {
-          change(() => {
-            rollbackIdx = null;
-            if (result.inspect) {
-              f.analysis = result.inspect;
-              sel = index;
-              expandedNodes.add("feat-" + sel);
-            } else if (result.replaceBody) {
-              doc.items[doc.items.indexOf(result.replaceBody)] = result.items[0];
-              if (result.consume) removeItem(doc.items.indexOf(result.consume));
-              sel = doc.items.indexOf(result.items[0]);
-            } else if (result.copies) {
-              for (const part of result.items) {
-                if(pattern) linkInstance(doc,f,part,command);
-                else independentCopy(part);
-                sel = doc.items.push(part) - 1;
-              }
-            } else if (edit || result.replace) {
-              doc.items[index] = result.items[0];
-              sel = index;
-              if (f.type === "SheetMetal") expandedNodes.add("feat-" + sel);
-            } else {
-              if(result.items[0]?.type==="Form")
-                for(const parent of result.hide||[])featureId(doc,parent);
-              const added = structuredClone(result.items);
-              for (const source of result.hide || []) source.hidden = true;
-              for (const part of added) {
-                const prefix =
-                  part.command === "Tooling Split"
-                    ? part.upper
-                      ? "Cavity"
-                      : "Core"
-                    : part.command === "Base Flange/Tab"
-                      ? "Base-Flange"
-                      : part.command.replace("/Base", "").replaceAll(" ", "-");
-                part.name = nextFeatureName(prefix);
-                if (isSurface(part)) part.color = "#87c5dc";
-                if (part.upper) part.color = "#96bbce";
-                sel = doc.items.push(part) - 1;
-                if (part.type === "SheetMetal")
-                  expandedNodes.add("feat-" + sel);
-              }
-            }
-          }, !result.inspect);
-          if (result.inspect)
-            notice(
-              command +
-                " active · Choose Clear Analysis to return to normal shading.",
-            );
-        },
+        ...workshopContext(command, f, index, edit),
       });
     } catch (error) {
       return notice(error.message);
@@ -9209,33 +9677,21 @@ function act(n) {
       const box = bounds(f);
       const c = box.getCenter(new T.Vector3());
       const sz = size(f);
-      const ISO_SIZES = [
-        ["Custom", null, null, null],
-        ["M4 (Ø4.5 / CB Ø8)", 4.5, 8, 4.4],
-        ["M5 (Ø5.5 / CB Ø10)", 5.5, 10, 5.4],
-        ["M6 (Ø6.6 / CB Ø11)", 6.6, 11, 6.4],
-        ["M8 (Ø9.0 / CB Ø15)", 9.0, 15, 8.6],
-        ["M10 (Ø11.0 / CB Ø18)", 11.0, 18, 10.6],
-        ["M12 (Ø13.5 / CB Ø20)", 13.5, 20, 12.6],
-        ["M16 (Ø17.5 / CB Ø26)", 17.5, 26, 16.6],
-      ];
       const previewMat = new T.MeshPhongMaterial({
         color: 0xffc824,
         transparent: true,
         opacity: 0.6,
         side: T.DoubleSide,
       });
-      const resolveHoleDims = (v) => {
-        const preset = ISO_SIZES[v.isoSize] || ISO_SIZES[0];
-        return {
-          dia: preset[1] ?? v.diameter,
-          cbDia: preset[2] ?? v.cboreDia,
-          cbDepth:
-            v.holeType === 3 ? v.cboreDepth : (preset[3] ?? v.cboreDepth),
-        };
-      };
       const saved=editHole==null?null:f.ops[editHole].holeSpec;
-      const defaults=saved?.values||{};
+      let defaults=saved?.values||{};
+      // Holes saved before the size tables used another list of sizes.
+      if(saved&&!saved.tables&&defaults.isoSize){
+        const old=f.ops[editHole],head=f.ops[editHole+1]?.item;
+        defaults={...defaults,isoSize:0,diameter:old.item.radius*2,
+          ...(head&&saved.count>1?{cboreDia:2*(head.radiusTop?head.radiusTop-0.01*Math.tan(T.MathUtils.degToRad(defaults.sinkAngle/2)):head.radius),
+            ...(head.radiusTop?{}:{cboreDepth:head.height-0.01})}:{})};
+      }
       const unit=activeUnit();
       const showLength=n=>+(n*unit.factor).toPrecision(10);
       let host = saved?.host||selectedFace?.support;
@@ -9266,21 +9722,8 @@ function act(n) {
         return locations.flatMap((pt) => holeAt({ ...v, ...pt }));
       }
       function holeAt(v) {
-        const { dia, cbDia, cbDepth } = resolveHoleDims(v);
-        const make = (name, diameter, depth, flared = false) => {
-          // Cylinders run along local Y. Map it onto the picked face normal,
-          // with the top just clear of the surface for a clean subtraction.
-          const lift = 0.01;
-          const height = depth + lift;
-          const y = lift - height / 2;
-          const obj = { type: "Cylinder", name, height, radius: diameter / 2 };
-          if (flared)
-            Object.assign(obj, {
-              radiusTop:
-                cbDia / 2 +
-                lift * Math.tan(T.MathUtils.degToRad(v.sinkAngle / 2)),
-              radiusBottom: dia / 2,
-            });
+        // Cylinders run along local Y. Map it onto the picked face normal.
+        return holeOps(v, extent, (obj, y) => {
           if (host) {
             const m = new T.Matrix4()
               .fromArray(host.matrix)
@@ -9288,33 +9731,23 @@ function act(n) {
               .multiply(new T.Matrix4().makeRotationX(Math.PI / 2));
             obj.support = { matrix: m.toArray() };
           } else Object.assign(obj, { x: v.x, y: box.max.y + y, z: v.z });
-          return { cut: true, item: obj };
-        };
-        const tools = [
-          make(
-            ["Through Hole", "CBore Hole", "CSink Hole", "Blind Hole"][
-              v.holeType
-            ],
-            dia,
-            v.holeType === 3 ? cbDepth : extent,
-          ),
-        ];
-        if(v.holeType!==3)tools[0].item.throughHole=true;
-        if (v.holeType === 1)
-          tools.push(make("Counterbore Head", Math.max(cbDia, dia), cbDepth));
-        if (v.holeType === 2)
-          tools.push(
-            make(
-              "Countersink Cone",
-              dia,
-              (cbDia - dia) /
-                (2 * Math.tan(T.MathUtils.degToRad(v.sinkAngle / 2))),
-              true,
-            ),
-          );
-        return tools;
+          return obj;
+        });
       }
-      const placeHole = ({hit, support, patch, item}) => {
+      // Without a picked face the holes sit on the top of the body.
+      const topFace = () => {
+        const g = model.children.find((o) => o.userData.id === sel)?.geometry;
+        return g && meshTriangles(g).some((t) => t.normal.y > 0.99999 && Math.abs(t.verts[0].y - box.max.y) < 1e-3)
+          ? new T.Matrix4().makeRotationX(-Math.PI / 2).setPosition(c.x, box.max.y, c.z).toArray() : null;
+      };
+      const link = (ops) => {
+        const face = host?.matrix || topFace();
+        if (face)
+          for (const op of ops)
+            op.item.support = attach(doc, { matrix: op.item.support?.matrix || new T.Matrix4().toArray(), face }, f);
+        return ops;
+      };
+      const placeHole = ({hit, support, patch, item, edge}) => {
         if (!support || item !== f) return notice("Pick a flat face on the active solid.");
         const controls = propForm.elements;
         if (hostPatch !== patch && !(host && support.matrix.every((x,i)=>Math.abs(x-host.matrix[i])<1e-5))) {
@@ -9334,7 +9767,8 @@ function act(n) {
           if (positions.length >= 31) return notice("Accept these positions before adding more holes.");
           positions.push({ x: +controls.x.value/unit.factor, z: +controls.z.value/unit.factor });
         }
-        const p = hit.point.clone().applyMatrix4(local);
+        // Clicking a circular edge centers the hole on it.
+        const p = (edge?.ring?.center || hit.point).clone().applyMatrix4(local);
         controls.x.value = showLength(p.x);
         controls.z.value = showLength(p.y);
         propForm.oninput();
@@ -9343,23 +9777,12 @@ function act(n) {
         "Hole Specification",
         [
           {
-            title: "Hole type and metric presets",
+            title: "Hole Specifications",
             fields: {
-              holeType: {
-                label: "Type",
-                options: [
-                  "Simple Through Hole",
-                  "Counterbore",
-                  "Countersink",
-                  "Blind Hole",
-                ],
-                value: defaults.holeType??0,
-              },
-              isoSize: {
-                label: "Standard Size",
-                options: ISO_SIZES.map((s) => s[0]),
-                value: defaults.isoSize??0,
-              },
+              holeType: { label: "Type", options: holeTypes, value: defaults.holeType??0 },
+              isoSize: { label: "Size", options: sizeNames, value: defaults.isoSize??0 },
+              pipeSize: { label: "Size", options: pipeNames, value: defaults.pipeSize??0 },
+              fit: { label: "Fit", options: ["Close", "Normal", "Loose"], value: defaults.fit??1 },
               diameter: { internalLength:true, label: "Diameter", value: defaults.diameter??10, min: 0.01 },
               sinkAngle: {
                 label: "Included angle (°)",
@@ -9369,6 +9792,15 @@ function act(n) {
               },
               cboreDia: { internalLength:true,label: "Head diameter", value: defaults.cboreDia??16, min: 0.01 },
               cboreDepth: { internalLength:true,label: "Head / Blind Depth", value: defaults.cboreDepth??6, min: 0.01 },
+            },
+          },
+          {
+            title: "End Condition",
+            fields: {
+              end: { label: "End", options: ["Through All", "Blind"], value: defaults.end??0 },
+              depth: { internalLength:true,label: "Hole depth", value: defaults.depth??20, min: 0.01 },
+              tip: { label: "Drill tip (°)", value: defaults.tip??(saved?180:118), min: 30, max: 180 },
+              threadDepth: { internalLength:true,label: "Thread depth", value: defaults.threadDepth??15, min: 0.01 },
             },
           },
           {
@@ -9390,10 +9822,16 @@ function act(n) {
         ],
         (v) =>
           change(() => {
-            const ops=holeTools(v);
-            ops[0].holeSpec={values:v,positions:v.multi?positions:[],count:ops.length,
+            const ops=link(holeTools(v));
+            ops[0].holeSpec={values:v,tables:true,label:holeLabel(v,1+(v.multi?positions.length:0)),positions:v.multi?positions:[],count:ops.length,
               host:host?{matrix:host.matrix}:null,toolFrame:profileFrame(ops[0].item).toArray()};
             if(saved){
+              // Patterns find the edited hole by the same numbers.
+              const old=f.ops.slice(editHole,editHole+saved.count);
+              ops.forEach((op,i)=>{if(old[i]?.item.fid)op.item.fid=old[i].item.fid;});
+              for(const op of f.ops)if(op.item.seeds?.includes(old[0].item.fid))
+                op.item.seeds=op.item.seeds.filter(id=>!old.slice(ops.length).some(o=>o.item.fid===id));
+              if(old[0].item.name&&!/ Hole$/.test(old[0].item.name))ops[0].item.name=old[0].item.name;
               f.ops.splice(editHole,saved.count,...ops);
               for(const blend of f.edgeBlends||[])
                 if(blend.after>=editHole+saved.count)blend.after+=ops.length-saved.count;
@@ -9408,14 +9846,23 @@ function act(n) {
             previewGroup.traverse((o) => o.geometry?.dispose());
             previewGroup.clear();
             const controls = propForm.elements;
-            const { dia, cbDia, cbDepth } = resolveHoleDims(v);
-            const sink = v.holeType === 2,
-              head = sink || v.holeType === 1;
-            controls.diameter.disabled = !!v.isoSize;
-            controls.cboreDia.disabled = !!v.isoSize || !head;
-            controls.cboreDepth.disabled =
-              v.holeType !== 3 && (v.holeType !== 1 || !!v.isoSize);
-            controls.sinkAngle.disabled = !sink;
+            const type = v.holeType, preset = !!v.isoSize;
+            const show = (key, on, locked = false) => {
+              controls[key].closest(".pm-row").hidden = !on;
+              controls[key].disabled = !on || locked;
+            };
+            const size = holeSize(v);
+            show("isoSize", type !== 5);
+            show("pipeSize", type === 5);
+            show("fit", type < 4 && preset);
+            show("diameter", type < 4 && !preset);
+            show("cboreDia", (type === 1 || type === 2) && !preset);
+            show("cboreDepth", type === 3 || (type === 1 && !preset));
+            show("sinkAngle", type === 2);
+            show("end", type !== 0 && type !== 3);
+            show("depth", !size.through && type !== 3);
+            show("tip", !size.through);
+            show("threadDepth", type === 4 && !size.through);
             const msg = propForm.querySelector(".work-status");
             let list=propForm.querySelector(".hole-list");
             if(!list){
@@ -9431,23 +9878,21 @@ function act(n) {
               return row;
             }));
             const duplicate=v.multi&&positions.some(p=>Math.hypot(p.x-v.x,p.z-v.z)<1e-6);
-            const valid = !duplicate && propForm.checkValidity() && (!head || cbDia > dia);
+            const problem = duplicate ? "Select a different hole position."
+              : propForm.checkValidity() ? holeProblem(v) : "Enter a valid value in each highlighted field.";
+            const valid = !problem;
             propForm.querySelector(".pm-ok").disabled = !valid;
             msg.classList.toggle("invalid", !valid);
             if (!valid) {
-              msg.textContent = duplicate?"Select a different hole position.":
-                "Check dimensions. The head must be wider than the bore.";
+              msg.textContent = problem;
               return render();
             }
+            const number = (v.multi ? positions.length : 0) + 1;
             msg.textContent =
-              (v.multi ? positions.length : 0) +
-              1 +
-              " × Ø" +
-              showLength(dia)+" "+unit.len +
-              (head ? " · head Ø" + showLength(cbDia)+" "+unit.len : "") +
-              (v.holeType === 1 || v.holeType === 3
-                ? " · depth " + showLength(cbDepth)+" "+unit.len
-                : "");
+              number + " × " + (size.thread ? size.thread.thread + " · tap drill " : "") + "Ø" +
+              showLength(size.dia) + " " + unit.len +
+              (type === 1 || type === 2 ? " · head Ø" + showLength(size.headDia) + " " + unit.len : "") +
+              (size.through ? " · through" : " · depth " + showLength(size.depth) + " " + unit.len);
             previewMat.depthTest = false;
             previewMat.opacity = 0.48;
             for (const op of holeTools(v)) {
@@ -9469,6 +9914,11 @@ function act(n) {
         },
       );
       setReferencePicker(placeHole);
+      propForm.elements.isoSize.addEventListener("change", (e) => {
+        const spec = screwSizes[+e.target.value - 1];
+        if (spec) propForm.elements.sinkAngle.value = spec.angle;
+        propForm.oninput();
+      });
       return;
     }
 
@@ -9501,8 +9951,23 @@ function act(n) {
         removeItem(sel);
         sel = -1;
       });
+    case "Edit Sketch Plane":
+      if (f?.type !== "Sketch") return notice("Select a sketch or an extruded feature.");
+      return editSketchPlane(f, f);
+    case "Suppress":
+    case "Unsuppress":
+      if (!f) return notice("Select a feature first.");
+      // A suppressed body leaves the model the way a hidden one does.
+      return change(() => {
+        f.hidden = n === "Suppress";
+        if (f.hidden) f.suppressed = true;
+        else delete f.suppressed;
+      });
     case "Hide/Show":
-      return change(() => (f.hidden = !f.hidden));
+      return change(() => {
+        f.hidden = !f.hidden;
+        if (!f.hidden) delete f.suppressed;
+      });
 
     case "Edit Feature":
     case "Smart Dimension": {

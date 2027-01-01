@@ -23,7 +23,7 @@ Use Node.js 22.13+ or 24+. Run `npm ci` and `npm run dev`. Run `npm test` to bui
 - **Docked PropertyManager & Flyout Tree**: Non-modal left-pane PropertyManager with classic blue group headers, live translucent yellow 3D previews, Confirmation Corner (`✔` / `✖`), and transparent Flyout FeatureManager tree.
 - **Heads-Up View Toolbar & View Selector Cube**: Zoom to Fit (`F`), interactive Zoom to Area box drag, Previous View, multi-plane **Section View**, View Orientation + **Spacebar View Selector Cube**, 5 **Display Styles** (Shaded With Edges, Shaded, Hidden Lines Removed, Hidden Lines Visible, Wireframe), Hide/Show Items (3D Planes, Origin, Sketches), Appearances, Studio Scenes (`3 Point Faded`, `Plain White`, `Studio Room`, `Soft Spotlight`, `Dark Gradient`), and View Settings (RealView, Floor Shadows, Zebra Stripes).
 - **Parametric 2D Sketcher & Smart Dimension**: Persistent multi-entity **Edit Sketch Mode** (`Line`, `Centerline`, `Rectangle`, `Center Rectangle`, `Straight Slot`, `Circle`, `3 Point Arc`, `Polygon`, `Sketch Fillet`, Power `Trim Entities`, `Offset Entities`, `Mirror Entities`, `Add Relation`) with red 2D Origin, `H`/`V`/`●` snap inference badges, green geometric relation icons, live entity dragging, **Blue (`Under Defined`) / Black (`Fully Defined`)** status solving, and clickable **Smart Dimensions** with the floating **SolidWorks `Modify` box** (math expressions & units like `60+10`, `2in`, plus thumbwheel slider).
-- **3D Modeling & Evaluation**: Multi-contour `Extruded Boss/Base` & `Extruded Cut` (auto-punched inner holes, Blind / Mid Plane / Through All, Reverse, Draft, Direction 2, **Thin Feature**), `Revolved Boss/Base` & `Revolved Cut` (auto-Centerline axis, custom angle, live preview), `Swept Boss/Base`, `Lofted Boss/Base`, `Hole Wizard` (ANSI Metric `M4–M16` presets, Simple / Counterbore / Countersink / Blind + live preview), `Fillet`, `Chamfer`, `Shell`, `Linear & Circular Patterns`, `Mirror`, `Reference Planes`, `Edit Sketch` on existing features, `Combine/Subtract`, Assembly `Mate` & `Exploded View`, **Material Library** with exact mesh **Mass Properties**, STL export, and ANSI/ISO A3 Engineering Drawings.
+- **3D Modeling & Evaluation**: Multi-contour `Extruded Boss/Base` & `Extruded Cut` (auto-punched inner holes, nine end conditions, start offsets, draft, a second direction and **Thin Feature**), `Revolved Boss/Base` & `Revolved Cut` (auto-Centerline axis, custom angle, live preview), `Swept Boss/Base`, `Lofted Boss/Base`, `Hole Wizard` (metric `M1.6–M36` and inch `#4–1"` sizes, clearance fits, counterbore, countersink, tapped and pipe tap holes), `Fillet`, `Chamfer`, `Shell`, `Linear & Circular Patterns`, `Mirror`, `Reference Planes`, `Edit Sketch` on existing features, `Combine/Subtract`, Assembly `Mate` & `Exploded View`, **Material Library** with exact mesh **Mass Properties**, STL export, and ANSI/ISO A3 Engineering Drawings.
 - **Task Pane, S-Key Shortcut Bar & Context Menu**: Slide-out right Task Pane (Resources & Sample Parts, Design Library, File Explorer, View Palette, Appearances/Scenes, Custom Properties), `S` key contextual Shortcut Bar, right-click Context Toolbar + Menu, bottom `Model / 3D Views / Motion Study 1` strip, live `X/Y/Z` coordinates, and clickable `MMGS / IPS / CGS / MKS` unit switcher.
 
 ## Part modeling in Features and Sketch
@@ -47,6 +47,13 @@ The part CommandManager uses stacked tools and split buttons. Click the small ar
 - Open **Add Relation** and click lines, curves, endpoints, centers, rectangle sides or the origin. Select two items and a centerline for **Symmetric**. Equal, Parallel, Collinear, Concentric and Coradial accept several items. The list updates with compatible relations. Choose one to preview the change, then accept or cancel. **Display/Delete Relations** manages existing constraints. **Check Sketch for Feature** reports contours, holes, open endpoints, branches, crossings and overlaps. It checks sampled geometry and can miss small intersections or constraint conflicts.
 
 ### Features workflows
+
+- **Extruded Boss/Base** and **Extruded Cut** start from the sketch plane, a face, a vertex or an offset. End conditions are Blind, Through All, Through All - Both, Up to Next, Up to Vertex, Up to Surface, Offset from Surface, Up to Body and Mid Plane. Sketches, holes, planes and picked ends stay attached to their face when it moves.
+- Right-click a feature in the tree to edit, suppress, rename, move or delete it. A feature that cannot rebuild keeps the rest of the part and shows a warning. **What's Wrong?** lists each problem.
+- Patterns and **Mirror** repeat selected features or the whole body. Click an instance in the list to skip it. **Fill Pattern** fills a closed sketch.
+- **Fillet** has constant, multiple radius, variable and full round types. **Chamfer** has angle distance, distance distance and vertex types. Both follow tangent edges.
+- **Shell** accepts several removed faces and separate wall thicknesses. **Draft** works from a neutral plane.
+- **Combine** adds, subtracts or keeps the common volume of several bodies.
 
 - Press **=** in a numeric PropertyManager field or click the adjacent **=** button to calculate a value. Length fields accept expressions such as `(5+1)cm`. The field stores the evaluated result.
 - Edit a primitive, shell or grouped Hole Wizard positions from the feature tree. New through cuts adjust to changes in body depth. Review the preview and accept or cancel the edit.
@@ -75,7 +82,7 @@ This is a mesh-based implementation. Save a `.scadweb` project to keep editable 
 
 Open a **Part** and use the CommandManager tabs above the viewport. For worked examples, choose **SOLIDWORKS Resources → Sample Parts Library** on the right and open **Sheet Metal Tray**, **Lofted Surface**, **Split Mold** or **Welded Frame**. Save your current work before opening a sample.
 
-The PropertyManager previews changes before you accept them. Use **Esc** to cancel, **Ctrl+Z** to undo, and **Edit Feature** to change parameters. Save a `.scadweb` project to reopen editable features. Derived features store copies of their inputs at creation time. Editing the original sketch or member later does not automatically regenerate its dependent features.
+The PropertyManager previews changes before you accept them. Use **Esc** to cancel, **Ctrl+Z** to undo, and **Edit Feature** to change parameters. Save a `.scadweb` project to reopen editable features. Features in the Features tab follow their source sketches and bodies. Features in other tabs can still store copies of their inputs.
 
 ### Sheet Metal
 
@@ -163,7 +170,7 @@ The sketch solver closes all dimensions and relations together. A new dimension 
 
 In 3D, hold the left mouse or trackpad button and drag over the model or background to rotate. Click without dragging to select. You can also use the middle button to rotate, Ctrl + middle button to pan, and the wheel to zoom around the pointer. In a sketch, middle-drag pans. L, C, R and D pick Line, Circle, Rectangle and Smart Dimension. Ctrl+Z and Ctrl+Y work within the sketch. The red X discards changes back to sketch entry.
 
-The app stores editable projects as .scadweb JSON. The document type labels describe the workspace. Native part and assembly files have limited display import support. Face sketches record the selected plane and projected edges at creation. They do not automatically reattach to a different surface after a parent feature changes. Curved surfaces require a separate sketch plane. Check geometry before fabrication.
+The app stores editable projects as .scadweb JSON. The document type labels describe the workspace. Native part and assembly files have limited display import support. Face sketches record the selected plane and projected edges at creation. They follow that face when its body changes. If the face disappears, the tree shows a warning. Use **Edit Sketch Plane** from the right-click menu to pick another. Curved surfaces require a separate sketch plane. Check geometry before fabrication.
 
 ## Automated checks
 

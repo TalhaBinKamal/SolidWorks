@@ -2,7 +2,7 @@ import * as T from "three";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
-import { blendTargets } from "./edgeBlends";
+import { blendTargets, tangentChain } from "./edgeBlends";
 import { facePatch } from "./faces";
 import { geometry } from "./model";
 import { modelEdges } from "./modelEdges";
@@ -91,6 +91,10 @@ export function solidPicker({
     marks = new T.Group(),
     hover = new T.Group(),
     preview = new T.Group();
+  // Radii of single edges, and the edges the radius box edits now.
+  const sizes = new Map();
+  let active = new Set(),
+    many = false;
   const originalBody = body;
   const source = () => doc.items[body.userData.id];
   const round = name === "Fillet";
@@ -115,7 +119,10 @@ export function solidPicker({
       ),
     );
     for (const target of blendTargets(base).targets)
-      if (previous.edges.includes(target.id)) selected.add(target);
+      if (previous.edges.includes(target.id)) {
+        selected.add(target);
+        if (previous.sizes) sizes.set(target, previous.sizes[target.id]);
+      }
     pickObjects = model.children.map((o) => (o === originalBody ? proxy : o));
     bodies = [proxy];
     body = proxy;
@@ -154,10 +161,18 @@ export function solidPicker({
       return "Clear selections to switch bodies.";
     unset();
     body = hit.body;
-    const remove = hit.targets.every((t) => selected.has(t));
-    for (const t of hit.targets)
-      if (remove) selected.delete(t);
-      else selected.add(t);
+    let targets = hit.targets;
+    if (form.elements.tangent?.checked ?? true) {
+      const all = blendTargets(body.geometry).targets;
+      targets = [...new Set(targets.flatMap((t) => tangentChain(all, t)))];
+    }
+    const remove = targets.every((t) => selected.has(t));
+    active = new Set(remove ? [] : targets);
+    for (const t of targets)
+      if (remove) {
+        selected.delete(t);
+        sizes.delete(t);
+      } else selected.add(t);
   }
   if (selectedFace && bodies.includes(selectedFace.object)) {
     const dir = camera.getWorldDirection(new T.Vector3());
@@ -173,9 +188,11 @@ export function solidPicker({
   previewGroup.add(preview, marks, hover);
   const clear = () => {
     selected.clear();
+    sizes.clear();
+    active.clear();
     unset();
   };
-  function update(size, enabled) {
+  function update(size, enabled, options = {}) {
     reset(preview);
     reset(hover);
     hovered = [];
@@ -184,6 +201,10 @@ export function solidPicker({
     result = null;
     try {
       if (!size) return;
+      many = !!options.many;
+      if (many)
+        for (const t of selected)
+          if (active.has(t) || !sizes.has(t)) sizes.set(t, size);
       if (preset != null)
         result = legacy.plan({ radius: size, edgeIndex: preset }).items[0];
       else {
@@ -195,13 +216,18 @@ export function solidPicker({
           size,
           after: item.ops?.length || 0,
         };
+        if (options.fields) Object.assign(op, options.fields);
+        if (many) op.sizes = Object.fromEntries([...selected].map((t) => [t.id, sizes.get(t)]));
         if (!op.after && item.shell > 0 && item.opening != null)
           op.shelled = true;
         const edgeBlends = [...(item.edgeBlends || [])];
         if (previous)
-          edgeBlends[editBlend] = { ...previous, size, edges: op.edges };
+          edgeBlends[editBlend] = {
+            ...op, after: previous.after,
+            ...(previous.shelled ? { shelled: true } : {}), ...(previous.name ? { name: previous.name } : {}),
+          };
         else edgeBlends.push(op);
-        result = { ...item, edgeBlends };
+        result = { ...item, ...(item.edgeBlends?.length ? {} : { mesh: 1 }), edgeBlends };
       }
       const g = geometry(result);
       if (!enabled) {
@@ -232,6 +258,7 @@ export function solidPicker({
   }
   return {
     size: previous?.size,
+    previous,
     title: "Items to " + name,
     info: "Select edges or click inside a face for its perimeter. Pick again to remove. Drag to rotate.",
     allLabel: "All edges",
@@ -262,12 +289,13 @@ export function solidPicker({
     entries() {
       return preset != null
         ? [{ label: presets.options[preset] }]
-        : [...selected];
+        : [...selected].map((t) => (many ? { target: t, label: t.label + " · " + (form.radiusText?.(sizes.get(t)) ?? sizes.get(t)) } : t));
     },
     clear,
     remove(edge) {
       unset();
-      selected.delete(edge);
+      selected.delete(edge.target || edge);
+      sizes.delete(edge.target || edge);
     },
     all() {
       clear();
