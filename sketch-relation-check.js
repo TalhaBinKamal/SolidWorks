@@ -142,10 +142,51 @@ try {
   await p.keyboard.press("Control+z");
   s = await sk();
   near(s.entities.find((e) => e.id === original.id).r, 15);
+  // Start a clean sketch: trim an ellipse, then pattern and re-space a circle.
+  await p.keyboard.press("Control+a");
+  await p.keyboard.press("Delete");
+  await tool("Ellipse");
+  await at(-40, 0);
+  await at(-10, 0);
+  await at(-40, 15);
+  await tool("Line");
+  await at(-40, 30);
+  await at(-40, -30);
+  await p.keyboard.press("Escape");
+  await p.keyboard.press("Escape");
+  await tool("Trim Entities");
+  await at(-10, 0);
+  s = await sk();
+  const piece = s.entities.find((e) => e.fitted);
+  assert.ok(piece && !s.entities.some((e) => e.kind === "ellipse"));
+  near(piece.controls[0][0], -40);
+  await p.keyboard.press("Escape");
+  await tool("Circle");
+  await at(10, -40);
+  await at(15, -40);
+  await p.keyboard.press("Escape");
+  await at(90, 60);
+  await at(15, -40);
+  await tool("Linear Sketch Pattern");
+  await p.fill("#prop-form [name=spacing]", "20");
+  await p.click("#prop-form .pm-ok");
+  s = await sk();
+  const step = s.dimensions.find((d) => d.kind === "spacing");
+  near(step.value, 20);
+  const text = p.locator(`[data-dim-idx="${s.dimensions.indexOf(step)}"] text`);
+  await text.click({ force: true });
+  await p.fill("#md-input", "25");
+  await p.click("#md-ok");
+  s = await sk();
+  assert.deepEqual(
+    s.entities.filter((e) => e.kind === "circle").map((e) => Math.round(e.cx)),
+    [10, 35, 60],
+    "One spacing dimension moves every copy",
+  );
   if (process.env.SHOT) await p.screenshot({ path: process.env.SHOT });
   assert.deepEqual(errors, []);
   console.log(
-    "Automatic relations, corner and rim dragging, point relations and redundant dimensions passed.",
+    "Automatic relations, corner and rim dragging, point relations, redundant dimensions, curve trimming and linked patterns passed.",
   );
 } finally {
   await browser.close();

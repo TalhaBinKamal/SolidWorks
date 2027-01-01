@@ -6,7 +6,9 @@ import {
   mirrorSketchEntities,
   offsetSketchEntity,
 } from "./sketcher";
+import { resolveReference } from "./dimensions";
 import { transformEntity, distance, offsetPath } from "./sketchCurves";
+import { offsetMeasure, relationIds } from "./sketchSolver";
 import {
   carryConstraints,
   joinPieces,
@@ -38,8 +40,9 @@ export function replaceEdges(sk, ids, parts, { join = false } = {}) {
     dimensions: sk.dimensions,
   };
   const uses = (x, keys) => keys.some((k) => ids.includes(x[k]));
+  const related = (r) => relationIds(r).some((id) => ids.includes(id));
   sk.entities = sk.entities.filter((e) => !ids.includes(e.id));
-  sk.relations = sk.relations.filter((r) => !uses(r, ["a", "b", "c"]));
+  sk.relations = sk.relations.filter((r) => !related(r));
   sk.dimensions = sk.dimensions.filter((d) => !uses(d, ["entityId", "entityB"]));
   const pieces = parts.map((e) => ({ ...e, id: nextEntId(sk) }));
   sk.entities.push(...pieces);
@@ -192,6 +195,72 @@ function relationPanel(sk, ids) {
   };
 }
 
+const freeName = (sk) => {
+  let n = sk.dimensions.length + 1;
+  while (sk.dimensions.some((d) => d.name === "D" + n + "@" + sk.name)) n++;
+  return "D" + n + "@" + sk.name;
+};
+
+// Keep offsets at one shared distance from their sources.
+function linkOffsets(sk, pairs) {
+  let lead;
+  for (const { from, to, ends } of pairs) {
+    const m = offsetMeasure(from, to);
+    if (!m) continue;
+    sk.relations.push({
+      type: "Offset",
+      a: from.id,
+      b: to.id,
+      ...(ends.length && { ends }),
+      ...(lead && { c: lead.from.id, d: lead.to.id }),
+    });
+    if (lead) continue;
+    lead = { from, to };
+    sk.dimensions.push({
+      entityId: from.id,
+      entityB: to.id,
+      kind: "offset",
+      orient: "A",
+      value: m.gap,
+      name: freeName(sk),
+    });
+  }
+}
+
+// Dimension the step from the first entity to its first copy.
+function linkStep(sk, from, to) {
+  const ref = (e) =>
+    e.kind === "circle" || e.kind === "arc"
+      ? { type: "center", id: e.id }
+      : { type: "vertex", id: e.id, i: 0 };
+  const refs = [ref(from), ref(to)];
+  const spot = (r) => resolveReference(sk, r).a;
+  const [dx, dy] = [0, 1].map((k) => spot(refs[1])[k] - spot(refs[0])[k]);
+  const flat = (v) => Math.abs(v) < 1e-7;
+  if (flat(dx) || flat(dy))
+    sk.relations.push({
+      type: flat(dy) ? "Horizontal" : "Vertical",
+      a: from.id,
+      b: to.id,
+      ra: refs[0],
+      rb: refs[1],
+    });
+  for (const [orient, v] of [
+    ["H", dx],
+    ["V", dy],
+  ])
+    if (!flat(v))
+      sk.dimensions.push({
+        entityId: from.id,
+        entityB: to.id,
+        kind: "spacing",
+        orient,
+        value: Math.abs(v),
+        refs,
+        name: freeName(sk),
+      });
+}
+
 export function toggleConstruction(entities, ids) {
   for (const e of entities)
     if (ids.includes(e.id)) {
@@ -286,6 +355,7 @@ export function editPanel(cmd, sk, ids, unit) {
     fields.bi = flag("Bi-directional");
     fields.join = flag("Join corners", true);
     fields.build = flag("For construction");
+    fields.link = flag("Link to original", true);
   } else if (rotate || scale || circular) {
     dim("cx", "Center X", 0);
     dim("cy", "Center Y", 0);
@@ -299,6 +369,7 @@ export function editPanel(cmd, sk, ids, unit) {
       fields.count = count("Instances", 6, 2);
       fields.reverse = flag("Reverse direction");
       fields.equal = flag("Equal spacing", true);
+      fields.link = flag("Link to original", true);
     } else fields.copy = flag("Copy");
   } else if (linear) {
     fields.count = count("Instances D1", 3);
@@ -308,6 +379,7 @@ export function editPanel(cmd, sk, ids, unit) {
     fields.flipY = flag("Reverse D2");
     fields.rows = count("Instances D2", 1);
     dim("pitch", "Spacing D2", 20);
+    fields.link = flag("Link to original", true);
   } else {
     dim("dx", "Delta X", 20);
     dim("dy", "Delta Y", 0);
@@ -317,7 +389,11 @@ export function editPanel(cmd, sk, ids, unit) {
     for (const k of lengths) v[k] /= factor;
     const copy = structuredClone(sk);
     let moved = false;
-    const append = (e) => copy.entities.push({ ...e, id: nextEntId(copy) });
+    const append = (e) => {
+      const made = { ...e, id: nextEntId(copy) };
+      copy.entities.push(made);
+      return made;
+    };
     if (cmd === "Sketch Text") outlines(v).forEach(append);
     else if (cmd === "Display/Delete Relations") {
       copy.relations = copy.relations.filter(
@@ -332,6 +408,18 @@ export function editPanel(cmd, sk, ids, unit) {
         throw Error("Select geometry to mirror.");
     } else if (cmd === "Offset Entities") {
       const start = copy.entities.length;
+      const pairs = [];
+      const pair = (from, to, ends = []) => pairs.push({ from, to, ends });
+      const ofPath = (path, made, closed) =>
+        made.forEach((to, i) => {
+          const from = targets.find((e) => e.id === path[i].id);
+          // path items may run against the stored direction of their source.
+          const flip = from.x1 !== path[i].x1 || from.y1 !== path[i].y1 ? 1 : 0;
+          const ends = [];
+          if (!closed && !i) ends.push([flip, 0]);
+          if (!closed && i === made.length - 1) ends.push([1 - flip, 1]);
+          pair(from, to, ends);
+        });
       const offsets = [(v.reverse ? -1 : 1) * v.distance];
       if (v.bi) offsets.push(-offsets[0]);
       const lines = v.join
@@ -345,15 +433,17 @@ export function editPanel(cmd, sk, ids, unit) {
         const from = copy.entities.length;
         for (const d of offsets) {
           if (path.some((e) => e.kind === "arc")) {
-            offsetPath(path, d, closed).forEach(append);
+            ofPath(path, offsetPath(path, d, closed).map(append), closed);
             continue;
           }
           const pts = offsetChain(chain, d, closed);
+          const made = [];
           for (let i = 0; i < pts.length - (closed ? 0 : 1); i++) {
             const [x1, y1] = pts[i],
               [x2, y2] = pts[(i + 1) % pts.length];
-            append({ kind: "line", x1, y1, x2, y2 });
+            made.push(append({ kind: "line", x1, y1, x2, y2 }));
           }
+          ofPath(path, made, closed);
         }
         joinPieces(copy, copy.entities.slice(from));
       }
@@ -361,7 +451,14 @@ export function editPanel(cmd, sk, ids, unit) {
         if (lines.includes(e)) continue;
         if (e.kind === "polygon") {
           for (const d of offsets)
-            append({ kind: "polygon", points: offsetChain(e.points, d) });
+            pair(
+              e,
+              append({
+                kind: "polygon",
+                points: offsetChain(e.points, d),
+                ...(e.form && { form: e.form }),
+              }),
+            );
           continue;
         }
         const before = copy.entities.length;
@@ -375,7 +472,19 @@ export function editPanel(cmd, sk, ids, unit) {
           throw Error(
             "Select lines, rectangles, polygons, slots, circles, ellipses, arcs or splines and check the offset.",
           );
+        for (const to of copy.entities.slice(before))
+          pair(
+            e,
+            to,
+            ["line", "centerline", "arc"].includes(e.kind)
+              ? [
+                  [0, 0],
+                  [1, 1],
+                ]
+              : [],
+          );
       }
+      if (v.link !== false) linkOffsets(copy, pairs);
       if (v.build)
         for (const e of copy.entities.slice(start)) e.construction = true;
     } else {
@@ -416,6 +525,10 @@ export function editPanel(cmd, sk, ids, unit) {
             "Remove conflicting relations or dimensions, or make a copy.",
           );
       }
+      const link = (linear || circular) && v.link !== false;
+      if (link && targets.length * nx * ny > 150)
+        throw Error("Clear Link to original for more than 150 pattern entities.");
+      const copies = new Map();
       for (let i = 0; i < nx; i++)
         for (let j = 0; j < ny; j++) {
           if ((linear || circular) && !i && !j) continue;
@@ -442,9 +555,47 @@ export function editPanel(cmd, sk, ids, unit) {
           for (const e of targets) {
             const out = transformEntity(e, fn, v.factor);
             if (replace) copy.entities[sk.entities.indexOf(e)] = out;
-            else append(out);
+            else {
+              const made = append(out);
+              copies.set(e.id + ":" + i + ":" + j, made.id);
+              if (link && circular)
+                copy.relations.push({
+                  type: "Pattern",
+                  a: e.id,
+                  b: made.id,
+                  turn,
+                  rc: { type: "fixed", a: [v.cx, v.cy] },
+                });
+            }
           }
         }
+      if (link && linear) {
+        const lead = targets[0].id;
+        const at = (e, i, j) => copies.get(e.id + ":" + i + ":" + j);
+        const first = nx > 1 ? at(targets[0], 1, 0) : null,
+          second = ny > 1 ? at(targets[0], 0, 1) : null;
+        const entity = (id) => copy.entities.find((e) => e.id === id);
+        for (const e of targets)
+          for (let i = 0; i < nx; i++)
+            for (let j = 0; j < ny; j++) {
+              const b = at(e, i, j);
+              if (!b) continue;
+              const step = b === first || b === second;
+              copy.relations.push({
+                type: "Pattern",
+                a: e.id,
+                b,
+                ...(!step && {
+                  c: lead,
+                  ...(first && { d: first }),
+                  ...(second && { e: second }),
+                  i,
+                  j,
+                }),
+              });
+              if (step) linkStep(copy, entity(lead), entity(b));
+            }
+      }
     }
     // Moved entities stay exactly where they were put. Connected geometry
     // adjusts to them.

@@ -24,11 +24,85 @@ const ACCEPT = 1e-7;
 
 // Long outlines such as sketch text move, turn and scale as one shape.
 const rigid = (e) =>
-  e.kind === "polygon" && (e.form === "regular" || e.points.length > 12);
+  e.fitted ||
+  (e.kind === "polygon" && (e.form === "regular" || e.points.length > 12));
+// Two distant points fix the pose of a rigid shape.
+const spread = (list) => [0, Math.floor(list.length / 2)];
+
+// Points that describe an entity, in an order its copies share.
+function samplePoints(e) {
+  const list = e.controls || e.points;
+  if (list) return rigid(e) ? spread(list).map((i) => list[i]) : list;
+  if (e.cx != null) return [[e.cx, e.cy]];
+  const ends = [
+    [e.x1, e.y1],
+    [e.x2, e.y2],
+  ];
+  if (e.kind === "arc") return [...ends, arcGeometry(e)?.a || [NaN, NaN]];
+  if (e.kind === "rect")
+    return [ends[0], [e.x2, e.y1], ends[1], [e.x1, e.y2]];
+  return ends;
+}
+
+// Distance between an entity and its offset, plus the conditions that keep
+// the two evenly spaced.
+export function offsetMeasure(e, f) {
+  const line = (a, b, c, d) => {
+    const n = unit(sub(b, a));
+    return [cross(n, sub(c, a)), cross(n, sub(d, a))];
+  };
+  const even = (g) => ({
+    gap: Math.abs(g[0]),
+    shape: g.slice(1).map((v) => v - g[0]),
+  });
+  if (isLine(e) && isLine(f))
+    return even(line(...samplePoints(e), ...samplePoints(f)));
+  if (e.kind !== f.kind && !(e.r && f.r)) return null;
+  if (e.kind === "circle" || e.kind === "arc") {
+    const [g, h] = [e, f].map((x) =>
+      x.kind === "arc" ? arcGeometry(x) : { a: [x.cx, x.cy], r: x.r },
+    );
+    return { gap: Math.abs(g.r - h.r), shape: sub(g.a, h.a) };
+  }
+  if (e.kind === "slot")
+    return {
+      gap: Math.abs(e.r - f.r),
+      shape: [e.x1 - f.x1, e.y1 - f.y1, e.x2 - f.x2, e.y2 - f.y2],
+    };
+  if (e.kind === "rect") {
+    if (e.fillets?.[0] || f.fillets?.[0]) return null;
+    const range = (x, k) => [x[k + 1], x[k + 2]].sort((a, b) => a - b);
+    return even(
+      ["x", "y"].flatMap((k) => {
+        const [a, b] = range(e, k),
+          [c, d] = range(f, k);
+        return [a - c, d - b];
+      }),
+    );
+  }
+  if (e.kind === "polygon") {
+    if (e.points.length !== f.points.length || (rigid(e) && !e.form))
+      return null;
+    const n = e.points.length;
+    const sides = rigid(e) ? [0, 1, 2] : e.points.map((_, i) => i);
+    return even(
+      sides.flatMap((i) =>
+        line(
+          e.points[i],
+          e.points[(i + 1) % n],
+          f.points[i],
+          f.points[(i + 1) % n],
+        ),
+      ),
+    );
+  }
+  return null;
+}
 
 function parameters(e) {
   if (rigid(e)) {
-    const base = e.points.map((p) => [...p]);
+    const name = e.controls ? "controls" : "points";
+    const base = e[name].map((p) => [...p]);
     const c = [0, 1].map(
       (k) => base.reduce((n, p) => n + p[k], 0) / base.length,
     );
@@ -40,7 +114,7 @@ function parameters(e) {
         state = [...v];
         const a = 1 + v[2] / span,
           b = v[3] / span;
-        e.points = base.map(([x, y]) => [
+        e[name] = base.map(([x, y]) => [
           c[0] + v[0] + a * (x - c[0]) - b * (y - c[1]),
           c[1] + v[1] + b * (x - c[0]) + a * (y - c[1]),
         ]);
@@ -109,10 +183,48 @@ function relationResidual(sk, rel, byId, joined) {
         ? points(vertex(a, rel.endA - 1), vertex(b, rel.endB - 1))
         : points(vertex(a, 1), vertex(b, 0));
   }
+  if (type === "Pattern") return patternResidual(sk, rel, byId);
+  if (type === "Offset") {
+    if (!a || !b || !offsetMeasure(a, b)) return null;
+    const [c, d] = [byId.get(rel.c), byId.get(rel.d)];
+    if (rel.c && !(c && d && offsetMeasure(c, d))) return null;
+    return () => {
+      const m = offsetMeasure(a, b),
+        out = [...m.shape];
+      if (c) out.push(m.gap - offsetMeasure(c, d).gap);
+      // Free ends of an open offset stay square to the ends of the source.
+      for (const [i, j] of rel.ends || []) {
+        const s = samplePoints(a)[i],
+          t = samplePoints(b)[j];
+        if (isLine(a))
+          out.push(dot(unit(sub([a.x2, a.y2], [a.x1, a.y1])), sub(t, s)));
+        else {
+          const g = arcGeometry(a);
+          out.push(cross(unit(sub(s, g.a)), sub(t, g.a)));
+        }
+      }
+      return out;
+    };
+  }
   let [p, q, axis] = relationReferences(rel, byId);
   if (!p) return null;
+  if (type === "Tangent" && q) {
+    [p, q] = [splineEnd(byId, p, q), splineEnd(byId, q, p)];
+  }
   let kp = referenceKind(p),
     kq = q && referenceKind(q);
+  const ellipse = [p, q].find((r) => byId.get(r?.id)?.kind === "ellipse");
+  if (type === "Tangent" && ellipse?.type === "shape") {
+    const other = ellipse === p ? q : p;
+    if (referenceKind(other) !== "line") return null;
+    return () => {
+      const [c, u, v] = byId.get(ellipse.id).controls,
+        g = at(other),
+        d = unit(sub(g.b, g.a));
+      const reach = Math.hypot(cross(d, sub(u, c)), cross(d, sub(v, c)));
+      return [Math.abs(cross(d, sub(c, g.a))) - reach];
+    };
+  }
   const normal = (ref) => {
     const g = at(ref);
     return unit(sub(g.b, g.a));
@@ -151,7 +263,7 @@ function relationResidual(sk, rel, byId, joined) {
       const e = byId.get(ref.id);
       if (e.kind === "circle") return [[e.cx, e.cy]];
       const list = e.controls || e.points;
-      if (list) return rigid(e) ? list.slice(0, 2) : list;
+      if (list) return samplePoints(e);
       return [
         [e.x1, e.y1],
         [e.x2, e.y2],
@@ -213,6 +325,17 @@ function relationResidual(sk, rel, byId, joined) {
       return () => [cross(normal(p), sub(at(q).a, at(p).a))];
     if (kp === "round")
       return () => [dist(at(p).a, at(q).a) - at(p).r];
+    if (byId.get(p.id).kind === "ellipse")
+      return () => {
+        const [c, u, v] = byId.get(p.id).controls,
+          x = sub(at(q).a, c),
+          [du, dv] = [sub(u, c), sub(v, c)];
+        const k = Math.hypot(
+          dot(x, du) / dot(du, du),
+          dot(x, dv) / dot(dv, dv),
+        );
+        return [(k - 1) * Math.min(size(du), size(dv))];
+      };
     return null;
   }
   if (type === "Concentric") {
@@ -226,7 +349,7 @@ function relationResidual(sk, rel, byId, joined) {
     const length = (g) => dist(g.a, g.b);
     const span = Math.max(1, length(at(q)));
     const turn = () => cross(normal(p), normal(q)) * span;
-    if (type === "Parallel") return () => [turn()];
+    if (type === "Parallel" || type === "Tangent") return () => [turn()];
     if (type === "Perpendicular")
       return () => [dot(normal(p), normal(q)) * span];
     if (type === "Equal") return () => [length(at(p)) - length(at(q))];
@@ -279,6 +402,75 @@ function relationResidual(sk, rel, byId, joined) {
     return [
       dist(g.a, h.a) - (inner ? sign * (g.r - h.r) : g.r + h.r),
     ];
+  };
+}
+
+// A spline leaves its end along the line to the neighbouring control point.
+function splineEnd(byId, ref, other) {
+  const e = byId.get(ref.id);
+  if (e?.kind !== "spline" || e.closed || ref.type !== "shape") return ref;
+  const f = byId.get(other.id);
+  const ends = f.controls
+    ? [f.controls[0], f.controls.at(-1)]
+    : f.x1 != null
+      ? samplePoints(f).slice(0, 2)
+      : samplePoints(f);
+  const gap = (p) => Math.min(...ends.map((q) => dist(p, q)));
+  const last = gap(e.controls.at(-1)) < gap(e.controls[0]);
+  return { type: "edge", id: e.id, i: last ? e.controls.length - 2 : 0 };
+}
+
+// Copies repeat the shape of their source. Linear copies take their step from
+// the first copy, so one spacing dimension drives the whole pattern.
+function patternResidual(sk, rel, byId) {
+  const [a, b, lead, first, second] = ["a", "b", "c", "d", "e"].map((k) =>
+    byId.get(rel[k]),
+  );
+  if (!a || !b || samplePoints(a).length !== samplePoints(b).length)
+    return null;
+  const radius = (out) => {
+    if (a.cx != null || a.kind === "slot") if (a.r != null) out.push(a.r - b.r);
+    return out;
+  };
+  if (rel.turn != null) {
+    const cos = Math.cos(rel.turn),
+      sin = Math.sin(rel.turn);
+    return () => {
+      const c = resolveReference(sk, rel.rc).a,
+        to = samplePoints(b);
+      return radius(
+        samplePoints(a).flatMap((p, i) => {
+          const [x, y] = sub(p, c);
+          return [
+            c[0] + cos * x - sin * y - to[i][0],
+            c[1] + sin * x + cos * y - to[i][1],
+          ];
+        }),
+      );
+    };
+  }
+  if (rel.c && !lead) return null;
+  return () => {
+    const from = samplePoints(a),
+      to = samplePoints(b);
+    let shift = [0, 0];
+    const step = (copy, n) => {
+      if (!copy || !n) return;
+      const v = sub(samplePoints(copy)[0], samplePoints(lead)[0]);
+      shift = [shift[0] + n * v[0], shift[1] + n * v[1]];
+    };
+    if (lead) {
+      step(first, rel.i);
+      step(second, rel.j);
+    } else shift = sub(to[0], from[0]);
+    return radius(
+      from
+        .flatMap((p, i) => [
+          p[0] + shift[0] - to[i][0],
+          p[1] + shift[1] - to[i][1],
+        ])
+        .slice(lead ? 0 : 2),
+    );
   };
 }
 
@@ -349,8 +541,10 @@ function shapeResidual(e) {
   return null;
 }
 
-function relationIds(rel) {
-  return ["a", "b", "c"].map((k) => rel[k] || rel["r" + k]?.id).filter(Boolean);
+export function relationIds(rel) {
+  return ["a", "b", "c", "d", "e"]
+    .map((k) => rel[k] || rel["r" + k]?.id)
+    .filter(Boolean);
 }
 
 // Independent groups of entities are solved separately.
@@ -421,7 +615,8 @@ function endpointsJoined(group) {
       const e = byId.get(ref.id);
       if (!e || e.kind === "circle") return [];
       const n = ref.type === "edge" ? ref.i || 0 : 0;
-      const count = e.points?.length || (e.kind === "rect" ? 4 : 2);
+      const count =
+        (e.controls || e.points)?.length || (e.kind === "rect" ? 4 : 2);
       return [n, (n + 1) % count].map((i) => ({
         type: "vertex",
         id: ref.id,
@@ -705,6 +900,19 @@ export function closeConstraints(sketch, entry, drag) {
       const system = prepare(group);
       if (worst(system.evaluate()) < 1e-10) return true;
       const weights = new Float64Array(system.n).fill(1);
+      // Copies and offsets give way before the geometry they came from.
+      const followers = new Set(
+        group.sources
+          .filter((s) => ["Pattern", "Offset"].includes(s.relation?.type))
+          .map((s) => s.relation.b),
+      );
+      const held = new Float64Array(system.n).fill(1);
+      for (const [id, block] of system.blocks)
+        if (!followers.has(id))
+          held.fill(0, block.start, block.start + block.count);
+      const close = (sys) =>
+        (!drag && followers.size > 0 && iterate(sys, held)) ||
+        iterate(sys, weights);
       for (const id of drag?.ids || []) {
         const block = system.blocks.get(id);
         if (!block) continue;
@@ -712,7 +920,7 @@ export function closeConstraints(sketch, entry, drag) {
           if (!drag.ref || sensitive(group.local, drag.ref, block, k))
             weights[block.start + k] = drag.hold ? 0 : 1e-5;
       }
-      if (!staged) return iterate(system, weights);
+      if (!staged) return close(system);
       // Walk large dimension changes toward the requested value.
       const changed = group.sources
         .filter((s) => s.dimension)
@@ -727,7 +935,7 @@ export function closeConstraints(sketch, entry, drag) {
       for (let i = 1; good && i <= steps; i++) {
         for (const c of changed)
           c.d.value = c.from + ((c.goal - c.from) * i) / steps;
-        good = iterate(prepare(group), weights);
+        good = close(prepare(group));
       }
       for (const c of changed) c.d.value = c.goal;
       return good && worst(prepare(group).evaluate()) < ACCEPT;

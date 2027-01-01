@@ -117,11 +117,15 @@ export function pickReference(sk, p, tol, support = []) {
       best = ref;
     }
   }
+  const ends = (e) =>
+    e.fitted ? (e.closed ? [] : [0, e.controls.length - 1]) : null;
   consider({ type: "origin", a: [0, 0] });
   for (const e of sk.entities) {
     const id = e.id;
     if (e.kind === "point" || e.controls) {
-      vertices(e).forEach((_, i) => consider({ type: "vertex", id, i }));
+      (ends(e) || vertices(e).map((_, i) => i)).forEach((i) =>
+        consider({ type: "vertex", id, i }),
+      );
       continue;
     }
     if (e.kind === "slot") {
@@ -332,6 +336,37 @@ export function proposeDimension(sk, refs, p, shift = false, mode = "auto") {
   return d.value > eps ? d : null;
 }
 
+// Nearest points between an entity and its offset, for the offset dimension.
+function offsetSpan(e, f) {
+  const center = (x) =>
+    x.kind === "arc" ? arcGeometry(x) : { a: [x.cx, x.cy], r: x.r };
+  if (["circle", "arc"].includes(e.kind)) {
+    const g = center(e),
+      h = center(f);
+    if (!g || !h) return null;
+    const v = direction(
+      g.delta == null ? Math.PI / 4 : g.start + g.delta / 2,
+    );
+    return { a: add(g.a, v, g.r), b: add(g.a, v, h.r), orient: "A" };
+  }
+  const side = (x) => {
+    const [a, b] =
+      x.kind === "rect"
+        ? [
+            [Math.min(x.x1, x.x2), Math.min(x.y1, x.y2)],
+            [Math.max(x.x1, x.x2), Math.min(x.y1, x.y2)],
+          ]
+        : vertices(x);
+    if (x.kind !== "slot") return [a, b];
+    const u = unit(sub(b, a)),
+      n = [-u[1], u[0]];
+    return [add(a, n, x.r), add(b, n, x.r)];
+  };
+  const [a, b] = side(e),
+    to = mid(...side(f));
+  return { a: projected(to, a, b), b: to, orient: "A" };
+}
+
 function geometry(sk, d) {
   const e = sk.entities.find((e) => e.id === d.entityId);
   if (!e) return null;
@@ -361,6 +396,10 @@ function geometry(sk, d) {
         ? Math.max(e.x1, e.x2)
         : Math.min(e.x1, e.x2);
     return { a: [x, e.y1], b: [x, e.y2], orient: "V" };
+  }
+  if (d.kind === "offset") {
+    const f = sk.entities.find((x) => x.id === d.entityB);
+    return f ? offsetSpan(e, f) : null;
   }
   if (d.kind === "ellipseRadius")
     return { a: e.controls[0], b: e.controls[d.index], orient: "A" };

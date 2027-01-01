@@ -353,6 +353,139 @@ try {
   near(extended.y2, 0, "arc extends to the line");
   assert.ok(extended.x2 < -19);
 
+  // Ellipses and splines are cut exactly where the boundary crosses them.
+  const { trace } = await server.ssrLoadModule("/sketchCurves.js");
+  const { relationChoices } = await server.ssrLoadModule("/sketchRelations.js");
+  const onEllipse = ([x, y]) => Math.abs(Math.hypot(x / 30, y / 15) - 1);
+  const oval = {
+    id: "e1",
+    kind: "ellipse",
+    controls: [[0, 0], [30, 0], [0, 15]],
+  };
+  const sliced = sketch([structuredClone(oval), line("e2", -40, 3, 40, 3)]);
+  const trim = (sk, id, at, op = "Trim Entities") => {
+    const e = sk.entities.find((x) => x.id === id);
+    const made = replaceEdges(sk, [id], editEdge(e, at, sk.entities, op), {
+      join: true,
+    });
+    assert.notEqual(solveSketch(sk), "Over Defined");
+    return made;
+  };
+  const [cap] = trim(sliced, "e1", [0, -15]);
+  near(cap.controls[0][1], 3);
+  near(cap.controls.at(-1)[1], 3);
+  assert.ok(trace(cap).every((q) => onEllipse(q) < 1e-3 && q[1] > 3 - 1e-3));
+  trim(sliced, "e2", [-35, 3]);
+  const [chord] = trim(
+    sliced,
+    sliced.entities.find((e) => e.kind === "line").id,
+    [35, 3],
+  );
+  const half = 30 * Math.sqrt(1 - 0.04);
+  near(len(chord), 2 * half);
+  // Area above the chord of an ellipse, in closed form.
+  const capArea = 450 * (Math.acos(0.2) - 0.2 * Math.sqrt(0.96));
+  assert.ok(Math.abs(area(sliced) - capArea) < 0.5, "ellipse cap area");
+  const wave = { id: "e1", kind: "spline", controls: [[0, 0], [10, 12], [25, -6], [40, 8]] };
+  const snip = sketch([structuredClone(wave), line("e2", 20, -30, 20, 30)]);
+  const [left] = trim(snip, "e1", [33, 2]);
+  near(left.controls[0][0], 0);
+  near(left.controls.at(-1)[0], 20);
+  const halves = sketch([structuredClone(wave)]);
+  assert.equal(trim(halves, "e1", trace(wave)[20], "Split Entities").length, 2);
+  const pair = [
+    structuredClone(oval),
+    { id: "e2", kind: "ellipse", controls: [[20, 0], [20, 30], [5, 0]] },
+  ];
+  const [moon] = trim(sketch(pair), "e1", [30, 0]);
+  for (const q of [moon.controls[0], moon.controls.at(-1)]) {
+    near(onEllipse(q), 0);
+    near(Math.hypot((q[0] - 20) / 15, q[1] / 30), 1);
+  }
+
+  // Tangent splines and ellipses.
+  const bend = sketch(
+    [line("e1", 0, 0, 20, 5), { id: "e2", kind: "spline", controls: [[20, 5], [30, 20], [50, 10]] }],
+    [{ type: "Coincident", a: "e1", b: "e2", ra: vertex("e1", 1), rb: vertex("e2", 0) }],
+  );
+  assert.deepEqual([...relationChoices(bend, ["e1", "e2"]).keys()], ["Tangent"]);
+  bend.relations.push(...relationChoices(bend, ["e1", "e2"]).get("Tangent"));
+  assert.equal(solveSketch(bend), "Under Defined");
+  const [straight, curve] = bend.entities;
+  const [p0, p1] = trace(curve);
+  const slope = Math.atan2(p1[1] - p0[1], p1[0] - p0[0]);
+  assert.ok(
+    Math.abs(slope - Math.atan2(straight.y2 - straight.y1, straight.x2 - straight.x1)) < 0.06,
+    "The spline leaves along the line",
+  );
+  const kiss = sketch([line("e2", -50, 22, 50, 30), structuredClone(oval)], [
+    { type: "Tangent", a: "e2", b: "e1" },
+    { type: "Fix", a: "e1" },
+  ]);
+  assert.notEqual(solveSketch(kiss), "Over Defined");
+  const l = kiss.entities[0];
+  const heights = trace(oval).map(([x, y]) =>
+    ((l.x2 - l.x1) * (y - l.y1) - (l.y2 - l.y1) * (x - l.x1)) / len(l),
+  );
+  assert.ok(Math.abs(Math.max(...heights)) < 0.02, "The line touches the ellipse");
+
+  // Linked copies and offsets: one dimension drives all of them.
+  const plan = (cmd, sk, values) => {
+    const panel = editPanel(cmd, sk, [], mm);
+    const defaults = Object.fromEntries(
+      Object.entries(panel.fields).map(([k, f]) => [k, f.value]),
+    );
+    return panel.plan({ ...defaults, ...values });
+  };
+  const kinds = {
+    circle: { kind: "circle", cx: 4, cy: 2, r: 5 },
+    rect: { kind: "rect", x1: 1, y1: 2, x2: 9, y2: 6 },
+    slot: { kind: "slot", x1: 1, y1: 2, x2: 9, y2: 6, r: 2 },
+    line: line("e1", 1, 2, 9, 6),
+    arc: { ...arc },
+    ellipse: { kind: "ellipse", controls: [[30, 5], [40, 5], [30, 11]] },
+    spline: { kind: "spline", controls: [[5, 5], [20, 8], [19, 12]] },
+    hex: structuredClone(hex),
+  };
+  for (const [name, e] of Object.entries(kinds)) {
+    const source = sketch([{ ...structuredClone(e), id: "e1" }]);
+    solveSketch(source);
+    const free = analyseSketch(source).freedom;
+    const grid = plan("Linear Sketch Pattern", source, { rows: 2 });
+    assert.equal(grid.entities.length, 6, name);
+    assert.equal(analyseSketch(grid).freedom, free, name + " grid freedom");
+    const ring = plan("Circular Sketch Pattern", source, { cx: 70 });
+    assert.equal(analyseSketch(ring).freedom, free, name + " ring freedom");
+    if (["ellipse", "spline"].includes(name)) continue;
+    const offset = plan("Offset Entities", source, { distance: 1, bi: true });
+    assert.equal(analyseSketch(offset).freedom, free, name + " offset freedom");
+    offset.dimensions.find((d) => d.kind === "offset").value = 1.5;
+    assert.notEqual(solveSketch(offset), "Over Defined", name);
+    const { offsetMeasure } = await server.ssrLoadModule("/sketchSolver.js");
+    for (const o of offset.entities.slice(1))
+      near(offsetMeasure(offset.entities[0], o).gap, 1.5, name);
+    trace(offset.entities[0]).forEach((q, i) =>
+      assert.ok(
+        Math.hypot(...q.map((v, k) => v - trace(source.entities[0])[i][k])) < 1e-4,
+        name + " source stays in place",
+      ),
+    );
+  }
+  const row = plan("Linear Sketch Pattern", sketch([{ ...kinds.rect, id: "e1" }]), {
+    count: 4,
+    spacing: 30,
+  });
+  row.dimensions[0].value = 12;
+  solveSketch(row);
+  row.entities.forEach((e, i) => {
+    assert.ok(Math.abs(e.x1 - (1 + 12 * i)) < 1e-4, "spacing " + e.x1);
+    near(e.x2 - e.x1, 8);
+    near(e.y1, 2);
+  });
+  row.dimensions.push({ entityId: "e1", kind: "rectHeight", value: 9 });
+  assert.notEqual(solveSketch(row), "Over Defined");
+  for (const e of row.entities) near(e.y2 - e.y1, 9);
+
   console.log(
     "Solved coupled dimensions, arcs, symmetry, polygons, conflicts and freedom counts. 60-line chain in " +
       Math.round(ms) + " ms.",

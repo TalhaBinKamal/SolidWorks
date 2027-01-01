@@ -1,5 +1,5 @@
 import { arcGeometry, resolveReference } from "./dimensions";
-import { entityReference, referenceKind } from "./sketchSolver";
+import { entityReference, referenceKind, relationIds } from "./sketchSolver";
 
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const isLine = (e) => e.kind === "line" || e.kind === "centerline";
@@ -116,6 +116,23 @@ export function relationChoices(sk, keys) {
     } else if (kinds.has("point") && kinds.has("round")) {
       pair("Coincident");
       pair("Concentric");
+    } else if (kinds.has("shape")) {
+      const [s, t] = a.kind === "shape" ? [a, b] : [b, a];
+      if (s.e.kind === "ellipse") {
+        if (t.kind === "line") pair("Tangent", t, s);
+        if (t.kind === "point") pair("Coincident", t, s);
+      } else if (
+        t.whole &&
+        [s.e, t.e].every((e) => endRefs(e).length) &&
+        [s.e, t.e].some((e) => e.kind === "spline") &&
+        endRefs(s.e).some((u) =>
+          endRefs(t.e).some(
+            (v) =>
+              dist(resolveReference(sk, u).a, resolveReference(sk, v).a) < near,
+          ),
+        )
+      )
+        pair("Tangent", s, t);
     }
   }
   if (picks.length === 3) {
@@ -129,6 +146,11 @@ export function relationChoices(sk, keys) {
       out.set("Symmetric", [make("Symmetric", rest[0], rest[1], axis)]);
   }
   return out;
+}
+// Both ends of an open line, arc or spline.
+function endRefs(e) {
+  const last = isLine(e) || e.kind === "arc" ? 1 : e.kind === "spline" && !e.closed ? e.controls.length - 1 : 0;
+  return last ? [0, last].map((i) => ({ type: "vertex", id: e.id, i })) : [];
 }
 const sameRef = (r, s) => JSON.stringify(r || null) === JSON.stringify(s || null);
 export function sameRelation(r, t) {
@@ -157,7 +179,7 @@ function definingPoints(e) {
   if (e.kind === "ellipse") return [v(0)];
   if (e.kind === "rect") return e.centered ? [center] : [v(0), v(2)];
   if (e.kind === "spline")
-    return e.fitted || e.closed ? [] : [v(0), v(e.controls.length - 1)];
+    return e.closed ? [] : [v(0), v(e.controls.length - 1)];
   if (["rectangle", "parallelogram"].includes(e.form))
     return [v(0), v(1), v(2), v(3)];
   return [];
@@ -278,7 +300,7 @@ function sameCarrier(e, f) {
 const corners = (e) =>
   e.kind === "rect"
     ? [[e.x1, e.y1], [e.x2, e.y1], [e.x2, e.y2], [e.x1, e.y2]]
-    : e.points || (e.x1 != null ? [[e.x1, e.y1], [e.x2, e.y2]] : []);
+    : e.points || (e.controls && e.kind === "spline" && !e.closed ? [e.controls[0], e.controls.at(-1)] : null) || (e.x1 != null ? [[e.x1, e.y1], [e.x2, e.y2]] : []);
 
 // Line to line joints use the compact form that the ordered passes follow.
 function joint(sk, ra, rb) {
@@ -298,12 +320,7 @@ function joint(sk, ra, rb) {
 export function carryConstraints(before, sk, ids, pieces) {
   const old = before.entities.filter((e) => ids.includes(e.id));
   const ends = pieces.flatMap((e) =>
-    ["line", "centerline", "arc"].includes(e.kind)
-      ? [0, 1].map((i) => ({
-          ref: { type: "vertex", id: e.id, i },
-          p: i ? [e.x2, e.y2] : [e.x1, e.y1],
-        }))
-      : [],
+    endRefs(e).map((ref) => ({ ref, p: resolveReference(sk, ref).a })),
   );
   const mapCurve = (id) => {
     if (!ids.includes(id)) return id;
@@ -332,8 +349,8 @@ export function carryConstraints(before, sk, ids, pieces) {
   };
   const end = (e, k) => mapRef({ type: "vertex", id: e.id, i: k });
   for (const r of before.relations) {
-    if (![r.a, r.b, r.c].some((id) => ids.includes(id))) continue;
-    if (["Fix", "Equal", "Midpoint", "Symmetric"].includes(r.type)) continue;
+    if (!relationIds(r).some((id) => ids.includes(id))) continue;
+    if (["Fix", "Equal", "Midpoint", "Symmetric", "Pattern", "Offset"].includes(r.type)) continue;
     const e = before.entities.find((x) => x.id === r.a),
       f = before.entities.find((x) => x.id === r.b);
     if (r.type === "Coincident" && !r.ra && !r.rb) {
@@ -392,7 +409,7 @@ export function carryConstraints(before, sk, ids, pieces) {
   }
   // A new end made by trimming stays on the curve that cut it.
   for (const p of pieces) {
-    if (!["line", "centerline", "arc"].includes(p.kind)) continue;
+    if (!endRefs(p).length) continue;
     const skip = [{ type: "center", id: p.id }];
     for (const { ref, p: q } of ends)
       if (
@@ -474,10 +491,8 @@ export function carryConstraints(before, sk, ids, pieces) {
 
 // Tie neighbouring pieces together at their shared ends.
 export function joinPieces(sk, pieces) {
-  const ends = pieces.flatMap((e) =>
-    ["line", "centerline", "arc"].includes(e.kind) ? [0, 1].map((i) => ({ e, i })) : [],
-  );
-  const at = ({ e, i }) => (i ? [e.x2, e.y2] : [e.x1, e.y1]);
+  const ends = pieces.flatMap((e) => endRefs(e).map(({ i }) => ({ e, i })));
+  const at = ({ e, i }) => resolveReference(sk, { type: "vertex", id: e.id, i }).a;
   ends.forEach((u, n) => {
     const v = ends.slice(0, n).find((x) => x.e !== u.e && dist(at(x), at(u)) < near);
     if (!v) return;

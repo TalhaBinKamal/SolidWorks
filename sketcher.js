@@ -11,6 +11,7 @@ import { arcPath, dimensionSvg, referenceSvg, driveDimension, measureDimension, 
 import {
   analyseSketch,
   closeConstraints,
+  relationIds,
   satisfied,
 } from "./sketchSolver";
 import { pickReferenceOf } from "./sketchRelations";
@@ -279,7 +280,7 @@ export function solveSketch(sketch, { drag } = {}) {
   ensureSketchEntities(sketch);
   const byId = new Map(sketch.entities.map((e) => [e.id, e]));
   sketch.relations = sketch.relations.filter((r) =>
-    [r.a, r.b, r.c, r.ra?.id, r.rb?.id, r.rc?.id].every(
+    [...relationIds(r), r.ra?.id, r.rb?.id, r.rc?.id].every(
       (id) => !id || byId.has(id),
     ),
   );
@@ -314,6 +315,12 @@ export function solveSketch(sketch, { drag } = {}) {
 // Ordered passes give familiar results: the first entity of a relation stays
 // put and the second follows. The solver then closes any remaining error.
 function propagate(sketch, byId) {
+  // Pattern copies and offsets are placed by the solver, as whole shapes.
+  const followers = new Set(
+    sketch.relations
+      .filter((r) => r.type === "Pattern" || r.type === "Offset")
+      .map((r) => r.b),
+  );
   const join=lineJoints(sketch,byId);
   // Run 6 relaxation passes to enforce relations + smart dimensions cleanly
   for (let pass = 0; pass < 6; pass++) {
@@ -418,6 +425,8 @@ function propagate(sketch, byId) {
       const ent = byId.get(d.entityId);
       if (!ent) continue;
 
+      if (d.kind === "offset" || (d.kind === "spacing" && followers.has(d.entityB)))
+        continue;
       if (["spacing", "angle", "diameter", "radius"].includes(d.kind)) {
         driveDimension(sketch, d, val);
       } else if (d.kind === "rectWidth" && ent.kind === "rect") {
@@ -1249,6 +1258,8 @@ export function renderSketchSvg({
         Symmetric: "⇔",
         Collinear: "—",
         Coradial: "◉",
+        Pattern: "P",
+        Offset: "O",
         Fix: "⚓",
       };
       const badges = new Map();

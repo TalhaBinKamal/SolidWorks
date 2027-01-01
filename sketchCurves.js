@@ -307,7 +307,148 @@ export function construct(tool, p, sk, closed = false, sides = 6) {
 // is removed. Keep the surviving circular portions as dimensionable arcs.
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
 const wrap = (t) => ((t % tau) + tau) % tau;
+// Refit an open stretch of a smooth curve. Dense points keep it within a
+// thousandth of a millimeter, and both ends land exactly on the curve.
+function curvePiece(at, t, u) {
+  let controls;
+  for (let n = 16; n <= 256; n *= 2) {
+    controls = seq(n, (k) => at(t + (u - t) * k));
+    const fit = splineCurve({ controls });
+    const fine = seq(n * 8, (k) => at(t + (u - t) * k));
+    const off = Math.max(
+      ...seq(n * 2, (k) => k).map((k) => {
+        const q = fit.getPoint(k),
+          p = [q.x, q.y];
+        let best = Infinity;
+        for (let i = 1; i < fine.length; i++) {
+          const a = fine[i - 1],
+            v = sub(fine[i], a);
+          const s = T.MathUtils.clamp(
+            dot(sub(p, a), v) / (dot(v, v) || 1),
+            0,
+            1,
+          );
+          best = Math.min(best, distance(p, add(a, v, s)));
+        }
+        return best;
+      }),
+    );
+    if (off < 1e-3) break;
+  }
+  return { kind: "spline", closed: false, fitted: true, controls };
+}
+const isCurve = (e) => e.kind === "ellipse" || e.kind === "spline";
+function smoothEdge(e) {
+  const curve = e.kind === "ellipse" ? ellipseCurve(e) : splineCurve(e);
+  const closed = e.kind === "ellipse" || !!e.closed;
+  const at = (t) => {
+    const p = curve.getPoint(
+      closed ? t - Math.floor(t) : T.MathUtils.clamp(t, 0, 1),
+    );
+    return [p.x, p.y];
+  };
+  const count = Math.max(200, 8 * (e.controls?.length || 0));
+  const samples = seq(count, at);
+  // Nearest parameter: coarse search, then shrink the interval.
+  const param = (p) => {
+    let best = 0;
+    samples.forEach((q, i) => {
+      if (distance(p, q) < distance(p, samples[best])) best = i;
+    });
+    let lo = (best - 1) / count,
+      hi = (best + 1) / count;
+    if (!closed) {
+      lo = Math.max(0, lo);
+      hi = Math.min(1, hi);
+    }
+    for (let i = 0; i < 80; i++) {
+      const a = lo + (hi - lo) / 3,
+        b = hi - (hi - lo) / 3;
+      if (distance(p, at(a)) < distance(p, at(b))) hi = b;
+      else lo = a;
+    }
+    const t = (lo + hi) / 2;
+    return closed ? t - Math.floor(t) : t;
+  };
+  return {
+    smooth: true,
+    closed,
+    samples,
+    at,
+    param,
+    part: (t, u) => curvePiece(at, t, u),
+  };
+}
+function smoothIntersections(l, m) {
+  const n = l.samples.length - 1,
+    found = [];
+  const keep = (p) => {
+    if (!found.some((q) => distance(p, q) < 1e-5)) found.push(p);
+  };
+  if (!m.smooth) {
+    // Signed distance to the infinite line or full circle.
+    const f = m.g
+      ? (p) => distance(p, m.g.a) - m.g.r
+      : (p) => cross(m.d, sub(p, m.a)) / Math.hypot(...m.d);
+    for (let i = 0; i < n; i++) {
+      let lo = i / n,
+        hi = (i + 1) / n,
+        a = f(l.samples[i]);
+      const b = f(l.samples[i + 1]);
+      if (Math.abs(a) < 1e-9) {
+        keep(l.samples[i]);
+        continue;
+      }
+      if (Math.abs(b) < 1e-9) {
+        keep(l.samples[i + 1]);
+        continue;
+      }
+      if (a * b > 0) continue;
+      for (let k = 0; k < 60; k++) {
+        const t = (lo + hi) / 2,
+          v = f(l.at(t));
+        if (v * a > 0) {
+          lo = t;
+          a = v;
+        } else hi = t;
+      }
+      keep(l.at((lo + hi) / 2));
+    }
+    return found;
+  }
+  const k = m.samples.length - 1;
+  for (let i = 0; i < n; i++)
+    for (let j = 0; j < k; j++) {
+      const a = l.samples[i],
+        c = m.samples[j],
+        u = sub(l.samples[i + 1], a),
+        v = sub(m.samples[j + 1], c),
+        det = cross(u, v);
+      if (Math.abs(det) < 1e-14) continue;
+      let s = cross(sub(c, a), v) / det,
+        t = cross(sub(c, a), u) / det;
+      if (s < -0.01 || s > 1.01 || t < -0.01 || t > 1.01) continue;
+      s = (i + s) / n;
+      t = (j + t) / k;
+      for (let step = 0; step < 12; step++) {
+        const p = l.at(s),
+          q = m.at(t),
+          h = 1e-6;
+        const du = sub(l.at(s + h), l.at(s - h)).map((x) => x / (2 * h)),
+          dv = sub(m.at(t + h), m.at(t - h)).map((x) => x / (2 * h)),
+          e = cross(du, dv);
+        if (Math.abs(e) < 1e-9) break;
+        const r = sub(q, p);
+        s += cross(r, dv) / e;
+        t += cross(r, du) / e;
+      }
+      if (distance(l.at(s), m.at(t)) < 1e-6) keep(l.at(s));
+    }
+  return found;
+}
+
 function edge(e) {
+  if (isCurve(e)) return smoothEdge(e);
   const g =
     e.kind === "circle"
       ? { a: [e.cx, e.cy], r: e.r, start: 0, delta: tau }
@@ -334,6 +475,8 @@ function edge(e) {
   };
 }
 function intersections(l, m) {
+  if (l.smooth) return smoothIntersections(l, m);
+  if (m.smooth) return smoothIntersections(m, l);
   if (!l.g && !m.g) {
     const det = cross(l.d, m.d);
     return Math.abs(det) < eps ? [] : [l.at(cross(sub(m.a, l.a), m.d) / det)];
@@ -359,7 +502,8 @@ function intersections(l, m) {
   return [1, -1].map((k) => add(p, v, k * Math.sqrt(Math.max(0, hh))));
 }
 function edges(e) {
-  if (["circle", "line", "centerline", "arc"].includes(e.kind)) return [e];
+  if (["circle", "line", "centerline", "arc"].includes(e.kind) || isCurve(e))
+    return [e];
   // Slots and rounded rectangles keep true arcs when they are cut.
   if (e.kind === "slot") {
     const a = [e.x1, e.y1],
@@ -398,9 +542,10 @@ export function editEdge(e, pt, entities, action) {
   if (
     !["circle", "line", "centerline", "rect", "polygon", "arc", "slot"].includes(
       e.kind,
-    )
+    ) &&
+    !isCurve(e)
   )
-    throw Error("Pick a line, arc, circle, slot or straight contour.");
+    throw Error("This entity cannot be cut.");
   const gap = (s) => {
     const l = edge(s);
     return distance(l.at(T.MathUtils.clamp(l.param(pt), 0, 1)), pt);
@@ -411,7 +556,7 @@ export function editEdge(e, pt, entities, action) {
     hits = [];
   const others = parts.filter((s) => s !== pick);
   if (action === "Split Entities") {
-    if (pick.kind === "circle")
+    if (pick.kind === "circle" || l.closed)
       return [l.part(t, t + 0.5), l.part(t + 0.5, t + 1)];
     if (!(t > eps && t < 1 - eps)) throw Error("Click inside the segment.");
     return [...others, l.part(0, t), l.part(t, 1)];
@@ -427,7 +572,7 @@ export function editEdge(e, pt, entities, action) {
   }
   hits.sort((x, y) => x - y);
   if (action === "Extend Entities") {
-    if (pick.kind === "circle" || parts.length > 1)
+    if (pick.kind === "circle" || l.smooth || parts.length > 1)
       throw Error("Pick the end of a line or arc.");
     if (l.g) {
       // Parameters past 1 continue around the circle back to the start.
@@ -442,11 +587,11 @@ export function editEdge(e, pt, entities, action) {
     return [t < 0.5 ? l.part(u, 1) : l.part(0, u)];
   }
   const inner = hits.filter((v) => v > eps && v < 1 - eps);
-  if (pick.kind === "circle" && hits.length) {
+  if ((pick.kind === "circle" || l.closed) && hits.length) {
     const a = hits.findLast((v) => v < t) ?? hits.at(-1) - 1,
       b = hits.find((v) => v >= t) ?? hits[0] + 1;
     if (a + 1 - b < eps)
-      throw Error("Two intersections are needed to trim a circle.");
+      throw Error("Two intersections are needed to trim a closed curve.");
     return [l.part(b, a + 1)];
   }
   const a = inner.findLast((v) => v < t) ?? 0,
