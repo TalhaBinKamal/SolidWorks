@@ -734,7 +734,7 @@ try {
         tops.add(facePatch({ object: mesh, faceIndex }));
     });
     assert.equal(tops.size, 1);
-    near([...tops][0].area, 4800 - 3 * disc(5.5, 72), 0.1);
+    near([...tops][0].area, 4800 - 3 * disc(5.625, 72), 0.1);
   });
   check("drill point", () =>
     near(

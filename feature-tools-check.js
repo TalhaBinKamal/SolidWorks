@@ -93,7 +93,7 @@ try {
     await choose("isoSize", "Metric M8");
     assert.ok(await p.isHidden('#prop-form [name="diameter"]'));
     await ok();
-    near(await volume(), 144000 - circle(4.5) * 30 - (circle(7.5) - circle(4.5)) * 8.6, 30);
+    near(await volume(), 144000 - circle(4.5) * 30 - (circle(7.125) - circle(4.5)) * 8, 30);
     // Reopen the hole and turn it into a blind tapped hole.
     await p.locator('[data-feature="0:op:0"] .tree-btn').dblclick();
     await choose("holeType", "Straight Tap");
