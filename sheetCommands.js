@@ -16,25 +16,28 @@ const group = (title, fields) => ({ title, fields });
 const sketch = (f) => f?.type === "Sketch" && !f.depth && !f.revolve;
 const drawn = (sk) => sk.entities.filter((e) => !e.construction && e.kind !== "centerline");
 const world = (sk, x, y) => new V(x, y, 0).applyMatrix4(profileFrame(sk));
-const sheetSpace = (item) => profileFrame(item).multiply(sheetFrame(item)).invert();
+// Body coordinates of the sheet. A sketch that drives a bend is read with the
+// pose the body had then, so that moving the body does not move the bend.
+const sheetSpace = (item) => (item.pose ? new T.Matrix4().fromArray(item.pose) : profileFrame(item)).multiply(sheetFrame(item)).invert();
+const poseOf = (item) => profileFrame(item).toArray();
 const positions = ["inside", "outside", "bend"];
 
-function theSheet(item, items) {
+export function theSheet(item, items) {
   if (item?.type === "SheetMetal") return item;
   const list = items.filter((f) => f.type === "SheetMetal" && !f.hidden);
   need(list.length, "Select a sheet metal body first.");
   need(list.length === 1, "Several sheet metal bodies are shown. Select one first.");
   return list[0];
 }
-const plain = (f) => {
+export const plain = (f) => {
   need(!f.sections, "A Lofted Bend can be flattened, but other bends cannot be added to it.");
-  need(!(f.ops?.length || f.shell || f.flip != null), "Form bends before applying additional cuts, mirrors or other solid operations.");
+  need(!(f.shell || f.flip != null), "Form bends before applying a shell or mirror.");
   need(!f.flat, "Fold the sheet before changing a bend.");
 };
 
 // An open chain of lines drawn on a plane square to an edge, as the lengths
 // and turns of a flange that starts on that edge.
-function miterProfile(item, sk) {
+export function miterProfile(item, sk) {
   const list = drawn(sk), local = sheetSpace(item);
   if (!list.length || list.some((e) => e.kind !== "line")) return null;
   const segs = list.map((e) => [world(sk, e.x1, e.y1), world(sk, e.x2, e.y2)].map((p) => p.applyMatrix4(local)));
@@ -69,7 +72,7 @@ function miterProfile(item, sk) {
   }
   return { edge: best.i, parts };
 }
-function miterValues({ parts }) {
+export function miterValues({ parts }) {
   need(parts.every((p) => Math.abs(p.turn) >= 1 && Math.abs(p.turn) < 179), "Each line of the profile must turn by 1° to 179°, starting square to or away from the sheet.");
   const [first, ...more] = parts, reverse = first.turn < 0;
   return {
@@ -143,22 +146,26 @@ export function miterPanel({ item, face, items }) {
           ...(ends && v.endOffset ? { endOffset: v.endOffset } : {}),
         };
       }
-      return finish(sheet, { ...sheet, bends }, source ? [source.sk] : []);
+      const next = { ...sheet, bends };
+      if (v.shape === 0 || !use.length) delete next.miterDrive;
+      if (!source) return finish(sheet, next);
+      next.miterDrive = { sketch: structuredClone(source.sk), pose: poseOf(sheet) };
+      return finish(sheet, next, [source.sk], [{ target: next.miterDrive, key: "sketch", sketch: source.sk }]);
     },
   };
 }
 // Replace the sheet wherever the command was started from, and put away the
 // sketch it used.
-const finish = (sheet, next, absorb) => ({ replaceBody: sheet, hide: [sheet, ...absorb], absorb, items: [next] });
+export const finish = (sheet, next, absorb = [], links = []) => ({ replaceBody: sheet, hide: [sheet, ...absorb], absorb, items: [next], links });
 
-function bendLines(sheet, items) {
+export function bendLines(sheet, items) {
   const local = sheetSpace(sheet), out = [];
   for (const sk of items.filter((f) => sketch(f) && !f.hidden)) {
     const lines = drawn(sk).filter((e) => e.kind === "line");
     lines.forEach((e, i) => {
       const [p, q] = [world(sk, e.x1, e.y1), world(sk, e.x2, e.y2)].map((v) => v.applyMatrix4(local));
       if (Math.abs(p.z - q.z) > 1e-4 || Math.abs(p.z) > sheet.thickness / 2 + 0.01 || p.distanceTo(q) < 1e-3) return;
-      out.push({ sk, name: sk.name + (lines.length > 1 ? " · line " + (i + 1) : ""), line: [p.x, p.y, q.x, q.y] });
+      out.push({ sk, id: e.id, at: i, name: sk.name + (lines.length > 1 ? " · line " + (i + 1) : ""), line: [p.x, p.y, q.x, q.y] });
     });
   }
   return out;
@@ -245,11 +252,14 @@ export function foldPanel(cmd, { item, face, items }) {
           kind, line, angle: v.angle, flipSide: !!v.flipSide, reverse: !!v.reverse, position: v.position,
           ...(v.ownRadius ? { radius: v.bendRadius } : {}),
           ...(jog ? { offset: v.offset, measure: v.measure, stretch: !!v.stretch } : {}),
+          ...(source ? { drive: { sketch: structuredClone(source.sk), id: source.id, at: source.at, pose: poseOf(sheet) } }
+            : v.which && v.line !== lines.length && folds[at].drive ? { drive: folds[at].drive } : {}),
         };
       }
       const made = { ...sheet, folds: next };
       if (next.length) sheetLayout(made);
-      return finish(sheet, made, source ? [source.sk] : []);
+      const used = source && !(v.remove && v.which);
+      return finish(sheet, made, used ? [source.sk] : [], used ? [{ target: next[at].drive, key: "sketch", sketch: source.sk }] : []);
     },
   };
 }

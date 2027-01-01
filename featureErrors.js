@@ -11,6 +11,7 @@ export function featureIssues(f, issues = []) {
   }));
   const lost = lostReference(f);
   if (lost) out.push({ name: f.name, message: lost });
+  if (f.driveError) out.push({ name: f.name, message: f.driveError, error: true });
   f.ops?.forEach((op, k) => {
     const message = !op.suppressed && lostReference(op.item);
     if (message && !out.some((i) => i.op === k))

@@ -11,6 +11,7 @@ import { memberGeometry, boxFrame } from "./members";
 import { meshOf, surfaceGeometry } from "./surfaces";
 import { moldGeometry } from "./molds";
 import { applyBodyFeature, isBodyFeature } from "./bodyFeatures";
+import { cutSheet, inState, unrolled } from "./sheetUnroll";
 import { csg, moveFaces, planeCut, untilBody, withMesh } from "./solidOps";
 import { resolveMeshSync } from "./diskStore.js";
 import * as T from "three";
@@ -976,12 +977,15 @@ function solid(f, around, cut) {
       throw Error("No surface lies in this direction. Reverse the feature.");
     f = { ...f, depth: reach + 20 };
   }
-  let g = shape(f);
+  // A sheet that was cut is laid flat with its cuts. Features made on the flat
+  // pattern belong to it alone.
+  const folded = cutSheet(f);
+  let g = folded ? unrolled(f, geometry(folded)) : shape(f);
   // Blend in the source frame before placement. Replay later edge features at
   // their original point in the boolean history so new cuts do not move picks.
   const blend = (after, shelled = false) => {
     for (const [k, op] of (f.edgeBlends || []).entries())
-      if (op.after === after && !!op.shelled === shelled && !op.suppressed)
+      if (op.after === after && !!op.shelled === shelled && !op.suppressed && inState(f, op))
         g = attempt(
           op.name || (op.round ? "Fillet" : "Chamfer") + (k + 1),
           { blend: k },
@@ -1002,6 +1006,7 @@ function solid(f, around, cut) {
   }
   blend(0, true);
   if (f.type === "Surface" || f.command === "Parting Surfaces") g.userData.surface = true;
+  if (!folded) {
   if (f.faceOffset) g.translate(0, 0, f.faceOffset);
   if (f.support) {
     g.applyMatrix4(new T.Matrix4().fromArray(f.support.matrix));
@@ -1013,6 +1018,7 @@ function solid(f, around, cut) {
     .rotateZ(((f.rz || 0) * tau) / 360)
     .translate(f.x || 0, f.y || 0, f.z || 0);
   if (g.userData.splits) moveSplits(g, profileFrame(f));
+  }
 
   if (stop)
     g = untilBody(g, stop, {
@@ -1046,7 +1052,7 @@ function solid(f, around, cut) {
 
   if (f.ops?.length) {
     for (const [index, op] of f.ops.entries()) {
-      if (!op.suppressed)
+      if (!op.suppressed && inState(f, op))
         g = attempt(
           op.item.name || "Feature " + (index + 1),
           { op: index },

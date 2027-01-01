@@ -216,3 +216,61 @@ export function foldLayout(f, { perimeter, holes, bends }, bendLength) {
     }
   return { perimeter: loopAt(perimeter), holes: holes.map((h) => loopAt(h.map((p) => new V(p.x, p.y, 0)))), bends: lines };
 }
+
+// Where a point lies along a run of bends and straights that starts at the
+// origin in the x direction: developed length, height off the middle of the
+// sheet, and how far it is from being on the sheet at all.
+export function alongStrip(parts, x, z, t) {
+  let x0 = 0, z0 = 0, theta = 0, s0 = 0, best = null;
+  const offer = (s, h, off, mid) => {
+    const miss = Math.max(off, Math.abs(h) - t / 2, 0);
+    if (!best || miss < best.miss - 1e-9) best = { s, h, miss, mid };
+  };
+  for (const p of parts) {
+    if (p.angle) {
+      const k = Math.sign(p.angle), cx = x0 - k * p.R * Math.sin(theta), cz = z0 + k * p.R * Math.cos(theta);
+      const dx = x - cx, dz = z - cz, rho = Math.hypot(dx, dz);
+      let turn = Math.atan2(k * dx, -k * dz) - theta;
+      const mid = p.angle / 2;
+      while (turn - mid > Math.PI) turn -= 2 * Math.PI;
+      while (turn - mid < -Math.PI) turn += 2 * Math.PI;
+      const f = turn / p.angle, over = Math.max(0, -f, f - 1) * Math.abs(p.angle) * p.R;
+      offer(s0 + p.length * Math.min(1, Math.max(0, f)), k * (p.R - rho), over, cx + k * p.R * Math.sin(theta + turn));
+      const next = theta + p.angle;
+      x0 = cx + k * p.R * Math.sin(next);
+      z0 = cz - k * p.R * Math.cos(next);
+      theta = next;
+    } else {
+      const c = Math.cos(theta), n = Math.sin(theta), at = (x - x0) * c + (z - z0) * n;
+      offer(s0 + Math.min(p.length, Math.max(0, at)), -(x - x0) * n + (z - z0) * c, Math.max(0, -at, at - p.length), x0 + at * c);
+      x0 += p.length * c;
+      z0 += p.length * n;
+    }
+    s0 += p.length;
+  }
+  return best;
+}
+// Undo the folds of a point. A point can belong to either side of a fold, so
+// every reading is returned with its distance from the sheet.
+export function unfoldPoint(f, point, bendLength) {
+  let list = [{ p: point, miss: 0 }];
+  for (const { fold, s } of ordered(f, bendLength).reverse()) {
+    const R = (fold.radius ?? f.radius) + f.thickness / 2, a = rad(fold.angle), k = fold.reverse ? -1 : 1;
+    const jog = fold.kind === "jog", straight = s.length - s.ba * (jog ? 2 : 1);
+    const parts = [{ angle: a * k, R, length: s.ba }, ...(jog ? [...(straight > 1e-9 ? [{ angle: 0, length: straight }] : []), { angle: -a * k, R, length: s.ba }] : [])];
+    const far = s.end, out = [];
+    for (const { p, miss } of list) {
+      const x = p.dot(s.u) - s.start;
+      out.push({ p, miss: Math.max(miss, x) });
+      const zone = alongStrip(parts, x, p.z, f.thickness);
+      out.push({ p: p.clone().addScaledVector(s.u, (zone.s * s.width) / s.length - x).setZ(zone.h), miss: Math.max(miss, zone.miss) });
+      const c = Math.cos(far.theta), n = Math.sin(far.theta), dx = x - far.x, dz = p.z - far.z;
+      const at = dx * c + dz * n;
+      out.push({ p: p.clone().addScaledVector(s.u, s.width + at - x).setZ(-dx * n + dz * c), miss: Math.max(miss, -at) });
+    }
+    list = out.filter((q) => q.miss < 0.5);
+    if (!list.length) list = [out.reduce((a, b) => (b.miss < a.miss ? b : a))];
+  }
+  return list;
+}
+export const flatPoint = (f, bendLength) => (f.folds?.length ? ((m) => (p) => m(p, false))(mover(f, bendLength, true)) : (p) => p.clone());

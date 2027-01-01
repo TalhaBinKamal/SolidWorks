@@ -245,6 +245,87 @@ function web(f) {
   return { loop: ring, marks: kept, miters, holes, outline: loop };
 }
 
+// Closed corners. A corner lies between edge i and the next edge. Each flange
+// grows along its edge until it meets, covers or tucks under the other.
+export const cornerTypes = ["Butt", "Overlap", "Underlap"];
+export function cornerProblem(f, i) {
+  const { loop } = blank(f), n = loop.length, j = (i + 1) % n;
+  const a = f.bends[i], b = f.bends[j];
+  if (!a || !b) return "Both edges of the corner need a flange.";
+  if ([a, b].some((x) => x.hem || x.miter || x.chain?.length)) return "Close corners between plain edge flanges.";
+  if (Math.abs(a.angle - 90) > 1e-6 || Math.abs(b.angle - 90) > 1e-6) return "Both flanges must be bent by 90°.";
+  if (!!a.reverse !== !!b.reverse || a.endOffset || b.startOffset) return "Both flanges must reach the corner on the same side of the sheet.";
+  const u = loop[j].clone().sub(loop[i]).normalize(), v = loop[(j + 1) % n].clone().sub(loop[j]).normalize();
+  return Math.abs(u.clone().cross(v).z - 1) < 1e-6 ? "" : "The edges must meet at a square outside corner.";
+}
+function cornerReach(f, i) {
+  if (!f.corners || i == null) return [0, 0];
+  const n = blank(f).loop.length, out = [0, 0];
+  const grow = (corner, first) => {
+    const c = f.corners[corner];
+    if (!c || cornerProblem(f, corner)) return 0;
+    const other = bendSpec(f, f.bends[first ? (corner + 1) % n : corner]);
+    const over = c.type === 1 ? first : c.type === 2 ? !first : null;
+    return Math.max(0, over === null ? other.r - c.gap / Math.SQRT2 : over ? other.r + f.thickness * (c.ratio ?? 1) : other.r - c.gap);
+  };
+  out[0] = grow((i + n - 1) % n, false);
+  out[1] = grow(i, true);
+  return out;
+}
+// Cross breaks are drawn from corner to corner and keep the sheet flat.
+function crossLines(f) {
+  return (f.breaks || []).flatMap((c) => {
+    let ring;
+    if (c.face == null) {
+      const { min, max } = new T.Box3().setFromPoints(web(f).loop);
+      ring = [min, new V(max.x, min.y), max, new V(min.x, max.y)];
+    }
+    else {
+      const { loop, marks } = web(f), i = [...marks.keys()].find((k) => marks.get(k) === c.face);
+      if (i == null || !f.bends[c.face]) return [];
+      const a = loop[i], b = loop[(i + 1) % loop.length], u = b.clone().sub(a).normalize(), o = u.clone().cross(new V(0, 0, 1));
+      const path = stations(f, f.bends[c.face]), from = path.filter((q) => q.part === 0).at(-1).s, to = path.at(-1).s;
+      ring = [[a, from], [b, from], [b, to], [a, to]].map(([p, s]) => p.clone().addScaledVector(o, s));
+    }
+    if (ring.length !== 4) return [];
+    return [[ring[0], ring[2], c], [ring[1], ring[3], c]].map(([a, b, c]) => ({ a, b, face: c.face, up: !c.reverse }));
+  });
+}
+// Cross break lines on both sides of the sheet as it stands.
+export function crossBreakLines(f) {
+  if (!f.breaks?.length) return [];
+  const out = [];
+  for (const { a, b, face } of crossLines(f))
+    for (const h of [f.thickness / 2 + 0.005, -f.thickness / 2 - 0.005])
+      out.push(...[a, b].map((p) => onSheet(f, face, p, h)));
+  return out;
+}
+function onSheet(f, edge, p, h) {
+  if (edge == null || f.flat || f.bends[edge].unfolded) return p.clone().setZ(h);
+  const { loop, marks } = web(f), i = [...marks.keys()].find((k) => marks.get(k) === edge);
+  const a = loop[i], u = loop[(i + 1) % loop.length].clone().sub(a).normalize(), o = u.clone().cross(new V(0, 0, 1));
+  const d = p.clone().sub(a), path = stations(f, f.bends[edge]), end = path.at(-1), back = d.dot(o) - end.s;
+  return a.clone().addScaledVector(u, d.dot(u))
+    .addScaledVector(o, end.x + back * Math.cos(end.theta) - h * Math.sin(end.theta))
+    .setZ(end.z + back * Math.sin(end.theta) + h * Math.cos(end.theta));
+}
+export const webOutline = (f) => web(f).loop;
+// The bent strips, for laying a cut sheet flat again.
+export function flangeStrips(f) {
+  const { loop, marks, miters } = web(f);
+  return [...marks].map(([i, edge]) => {
+    const a = loop[i], b = loop[(i + 1) % loop.length], u = b.clone().sub(a).normalize();
+    // How far the ends reach past the edge: closed corners after the bend,
+    // miters in proportion to the distance from the web.
+    const reach = cornerReach(f, edge), slope = miters.get(edge) || [0, 0];
+    const parts = flangeParts(f, f.bends[edge]).flatMap((p) => [
+      { angle: T.MathUtils.degToRad(p.angle) * p.sign, R: p.r + f.thickness / 2, length: p.ba },
+      ...(p.straight > 0 ? [{ angle: 0, length: p.straight }] : []),
+    ]);
+    return { a, u, out: u.clone().cross(new V(0, 0, 1)), width: a.distanceTo(b), parts, reach, slope };
+  });
+}
+
 // A new end point of a mitered edge, `x` away from the web.
 const mitered = (p, u, k, x) => (k ? p.clone().addScaledVector(u, k * x) : p);
 export function sheetLayout(f) {
@@ -262,8 +343,15 @@ export function sheetLayout(f) {
     const [k0, k1] = miters.get(marks.get(i)) || [0, 0];
     const path = stations(f, bend), parts = flangeParts(f, bend);
     const at = (p, k, q) => mitered(p, u, k, q.x).clone().addScaledVector(out, q.s);
-    const shown = k0 || k1 ? path.slice(1) : path.slice(-1);
-    perimeter.push(...shown.map((q) => at(a, -k0, q)), ...shown.toReversed().map((q) => at(b, k1, q)), b);
+    const [e0, e1] = cornerReach(f, marks.get(i));
+    if (e0 || e1) {
+      const s1 = path.filter((q) => q.part === 0).at(-1).s, s2 = path.at(-1).s;
+      const to = (p, s, e) => p.clone().addScaledVector(out, s).addScaledVector(u, e);
+      const ring = [[a, s1, 0], [a, s1, -e0], [a, s2, -e0], [b, s2, e1], [b, s1, e1], [b, s1, 0]];
+      perimeter.push(...ring.filter(([, , e], k) => e || ![1, 4].includes(k)).map((x) => to(...x)), b);
+    }
+    const shown = e0 || e1 ? [] : k0 || k1 ? path.slice(1) : path.slice(-1);
+    if (shown.length) perimeter.push(...shown.map((q) => at(a, -k0, q)), ...shown.toReversed().map((q) => at(b, k1, q)), b);
     let s = 0;
     for (const p of parts) {
       const mid = s + p.ba / 2, near = path.reduce((x, q) => (Math.abs(q.s - mid) < Math.abs(x.s - mid) ? q : x));
@@ -279,6 +367,7 @@ export function sheetLayout(f) {
     }
   }
   const flat = f.folds?.length ? foldLayout(f, { perimeter, holes, bends }, allowance) : { perimeter, holes, bends };
+  flat.breaks = crossLines(f);
   const size = new T.Box3().setFromPoints(flat.perimeter).getSize(new V());
   return { ...flat, size };
 }
@@ -357,10 +446,12 @@ export function sheetGeometry(f) {
     const bend = f.bends[marks.get(i)];
     const strips = [[base(a, 0), base(b, 0), base(b, t), base(a, t)]], parts = [-1];
     const [k0, k1] = miters.get(marks.get(i)) || [0, 0];
+    const [e0, e1] = cornerReach(f, marks.get(i));
     if (bend) {
       const u = b.clone().sub(a).normalize(), flat = f.flat || bend.unfolded;
       const path = stations(f, bend);
-      for (const q of flat && !k0 && !k1 ? path.slice(-1) : path.slice(1)) {
+      const ends = e0 || e1 ? [path.filter((q) => q.part === 0).at(-1), path.at(-1)] : path.slice(-1);
+      for (const q of flat && !k0 && !k1 ? ends : path.slice(1)) {
         parts.push(flat ? 0 : q.part);
         strips.push(strips[0].map((p, j) => {
           const h = j < 2 ? -t / 2 : t / 2;
@@ -368,6 +459,36 @@ export function sheetGeometry(f) {
           const end = mitered(p, u, j % 3 ? k1 : -k0, flat ? q.x : x);
           return end.clone().addScaledVector(out, x).addScaledVector(z, flat ? 0 : q.z + h * Math.cos(q.theta) - h);
         }));
+      }
+    }
+    if (e0 || e1) {
+      // The straight part is wider than its bend, so build it on its own.
+      const q = strips.pop(), p = strips.at(-1), u = b.clone().sub(a).normalize();
+      parts.pop();
+      const to = (v, e) => v.clone().addScaledVector(u, e);
+      const poly = (k, l) => {
+        // k is the corner on the side of a, l the one on the side of b.
+        const ring = [p[k], p[l], ...(e1 ? [to(p[l], e1)] : []), to(q[l], e1), to(q[k], -e0), ...(e0 ? [to(p[k], -e0)] : [])];
+        const apex = e1 ? 3 : 2;
+        return Array.from({ length: ring.length - 2 }, (_, i) => [0, i + 1, i + 2].map((x) => ring[(apex + x) % ring.length]));
+      };
+      for (const t of poly(0, 1)) vertices.push(...t);
+      endFace();
+      for (const t of poly(3, 2)) vertices.push(...t.reverse());
+      endFace();
+      quad(to(p[1], e1), to(p[2], e1), to(q[2], e1), to(q[1], e1));
+      endFace();
+      quad(to(p[3], -e0), to(p[0], -e0), to(q[0], -e0), to(q[3], -e0));
+      endFace();
+      quad(to(q[0], -e0), to(q[1], e1), to(q[2], e1), to(q[3], -e0));
+      endFace();
+      if (e1) {
+        quad(p[1], p[2], to(p[2], e1), to(p[1], e1));
+        endFace();
+      }
+      if (e0) {
+        quad(p[3], p[0], to(p[0], -e0), to(p[3], -e0));
+        endFace();
       }
     }
     // Join corresponding stations directly to avoid touching or overlapping
@@ -382,6 +503,7 @@ export function sheetGeometry(f) {
           endFace();
       }
     }
+    if (e0 || e1) continue;
     quad(...strips.at(-1));
     endFace();
   }
@@ -439,12 +561,11 @@ export function openProfile(sk, depth, flip) {
   return { width: a.distanceTo(b), depth, frame: frame.toArray(), bends };
 }
 
-export function flatDXF(f) {
-  if (f.ops?.length || f.shell || f.flip != null)
-    throw Error(
-      "Export the uncut blank or use a base sketch containing the cutouts.",
-    );
-  const { perimeter, holes, bends } = sheetLayout(f);
+function roundLoop(loop) {
+  const box = new T.Box3().setFromPoints(loop), c = box.getCenter(new V()), r = (box.max.x - box.min.x) / 2;
+  return loop.every((p) => Math.abs(p.distanceTo(c) - r) < 2e-3) ? { cx: c.x, cy: c.y, r } : null;
+}
+export function flatDXF(f, { perimeter, holes, bends, breaks = [], forms = [], cut } = sheetLayout(f)) {
   const data = [
     "0",
     "SECTION",
@@ -469,7 +590,8 @@ export function flatDXF(f) {
   // without a circle in the source sketch must stay a polygon.
   const circles = f.profile?.entities.filter((e) => e.kind === "circle") || [];
   for (const loop of [perimeter, ...holes]) {
-    const circle =
+    const middle = cut && loop.length >= 16 && roundLoop(loop);
+    const circle = middle ||
       loop.length >= 16 &&
       circles.find(({ cx, cy, r }) =>
         loop.every((p) => Math.abs(Math.hypot(p.x - cx, p.y - cy) - r) < 1e-7),
@@ -492,5 +614,7 @@ export function flatDXF(f) {
     }
   }
   for (const { a, b, up } of bends) line(a, b, up ? "BEND_UP" : "BEND_DOWN");
+  for (const { a, b } of breaks) line(a, b, "CROSS_BREAK");
+  for (const loop of forms) loop.forEach((p, i) => line(p, loop[(i + 1) % loop.length], "FORM"));
   return [...data, 0, "ENDSEC", 0, "EOF", ""].join("\r\n");
 }

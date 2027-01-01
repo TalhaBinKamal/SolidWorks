@@ -89,7 +89,7 @@ This is a mesh-based implementation. Save a `.scadweb` project to keep editable 
 
 Open a **Part** and use the CommandManager tabs above the viewport. For worked examples, choose **SOLIDWORKS Resources → Sample Parts Library** on the right and open **Sheet Metal Tray**, **Lofted Surface**, **Split Mold** or **Welded Frame**. Save your current work before opening a sample.
 
-The PropertyManager previews changes before you accept them. Use **Esc** to cancel, **Ctrl+Z** to undo, and **Edit Feature** to change parameters. Save a `.scadweb` project to reopen editable features. Features in the Features tab follow their source sketches and bodies. Surfaces, mold tools and members follow their source sketches too. An L, U or Z base flange and Convert to Sheet Metal keep a copy of their inputs.
+The PropertyManager previews changes before you accept them. Use **Esc** to cancel, **Ctrl+Z** to undo, and **Edit Feature** to change parameters. Save a `.scadweb` project to reopen editable features. Features in the Features tab follow their source sketches and bodies. Surfaces, mold tools and members follow their source sketches too. Sheet metal follows its base sketch, converted block, bend lines and miter profiles. If an edit removes what a bend needs, the last shape stays and **What's Wrong?** says why.
 
 ### Sheet Metal
 
@@ -99,6 +99,10 @@ The PropertyManager previews changes before you accept them. Use **Esc** to canc
 4. **Export Flat DXF** writes a millimeter blank with CUT, BEND_UP and BEND_DOWN layers. Include holes in the base sketch. Circular sketches export as DXF circles, while slots and other curved contours export as line segments. Flattening and flat export exclude sheets with subsequent solid operations.
 
 **Miter Flange** puts one flange on every edge you click and miters the corners between them. Draw an open line profile on a plane square to an edge for a flange with several bends. **Sketched Bend** and **Jog** bend the sheet along a line sketched on it, or along a line parallel to an edge. The line must not cross a flange. **Lofted Bend** joins two open profiles on parallel planes and can be flattened. Round its sharp corners first.
+
+**Closed Corner** extends 90° flanges until they meet, with a butt, overlap or underlap. **Cross-Break** marks a stiffening X on the base or a flange. **Vent** cuts an opening from a sketch: the largest closed shape is the boundary, open lines become ribs and inner closed shapes become spars. **Forming Tool** presses a dimple, bead, emboss, louver, lance or flanged hole where you click. **Rip** opens the corner between two walls of a shelled part.
+
+**Flatten** and **Export Flat DXF** include cuts, holes and vents made on the folded sheet. Forming tools show as outlines. A cut made while the sheet is flat stays on the flat pattern only.
 
 Edge Flange corners stay open. Closed Corner, Cross-Break, Rip, Vent and forming tools are not available. Check reliefs, clearance, bend tooling and shop-specific allowances before fabrication.
 
