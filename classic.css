@@ -2544,7 +2544,7 @@ input:disabled + .pm-formula {
   border-color: #d69528;
 }
 
-#print-sheet { display: none; }
+.print-sheet { display: none; }
 @media print {
   html:has(#print-sheet), body:has(#print-sheet) {
     display: block;
@@ -2553,8 +2553,8 @@ input:disabled + .pm-formula {
     overflow: visible;
     background: white;
   }
-  body:has(#print-sheet) > :not(#print-sheet) { display: none !important; }
-  #print-sheet { display: block; width: 100%; height: auto; }
+  body:has(#print-sheet) > :not(.print-sheet) { display: none !important; }
+  .print-sheet { display: block; width: 100%; height: auto; }
 }
 
 /* Open designs and local recent files */

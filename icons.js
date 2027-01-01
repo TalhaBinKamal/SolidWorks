@@ -645,6 +645,22 @@ const ICONS = {
     <path d="M15 4 26 15 21 20 10 9Z" fill="#fff" stroke="#1d4d8a" stroke-dasharray="2 1"/>
     <path d="M9 19 13 15" stroke="#c92420" stroke-width="1.5"/>
   `,
+  "Aligned Section": `
+    <circle cx="15" cy="16" r="10" fill="url(#sw-steel)" stroke="#2c5385"/>
+    <circle cx="15" cy="16" r="2.5" fill="#fff" stroke="#2c5385"/>
+    <path d="M15 2V16L26 24" fill="none" stroke="#c92420" stroke-width="1.5" stroke-dasharray="4 1.5"/>
+    <path d="M15 3H20M18 1 20.5 3 18 5" fill="none" stroke="#c92420"/>
+  `,
+  "Alternate Position View": `
+    <path d="M4 26V21H20V26Z" fill="url(#sw-steel)" stroke="#2c5385"/>
+    <path d="M10 21 7 6 11 5 14 21Z" fill="url(#sw-blue)" stroke="#1d4d8a"/>
+    <path d="M11 21 22 8 25 11 15 21Z" fill="none" stroke="#c92420" stroke-dasharray="3 1 1 1"/>
+  `,
+  "Add Sheet": `
+    <path d="M5 3H18L24 9V27H5Z" fill="#fff" stroke="#2c5385"/>
+    <path d="M18 3V9H24" fill="#dbe8f6" stroke="#2c5385"/>
+    <path d="M14 13V23M9 18H19" stroke="#2a8a3c" stroke-width="2.4"/>
+  `,
   "Broken-out Section": `
     <path d="M3 5H27V25H3Z" fill="url(#sw-steel)" stroke="#2c5385"/>
     <path d="M9 9Q17 5 21 11T19 21Q10 24 8 17T9 9Z" fill="#ffebad" stroke="#c92420"/>

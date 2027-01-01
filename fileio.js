@@ -1,3 +1,5 @@
+import { sheetDocs } from "./drawingSheets";
+import { sheetGeometry } from "./sheetExport";
 import { openSolidWorks } from "./solidworksImport";
 import { wirePoints } from "./sketcher";
 import { arcGeometry } from "./dimensions";
@@ -1404,7 +1406,7 @@ function exportDXF(doc, meshes, unitKey = "mm") {
     pe(50, r4(a1Deg));
     pe(51, r4(a2Deg));
   };
-  const addText = (x, y, text, h = 3.5, layer = "DIM") => {
+  const addText = (x, y, text, h = 3.5, layer = "DIM", turn = 0) => {
     const sx = r4(x * scale),
       sy = r4(y * scale);
     trackPt(sx, sy);
@@ -1415,82 +1417,11 @@ function exportDXF(doc, meshes, unitKey = "mm") {
     pe(30, 0);
     pe(40, r4(h * scale));
     pe(1, String(text || ""));
+    if (Math.abs(turn) > 1e-6) pe(50, r4(turn));
   };
 
   if (doc.docType === "Drawing") {
-    const drw = doc.drawing || createDefaultDrawing();
-    const fmt = SHEET_FORMATS[drw.format] || SHEET_FORMATS["A3 (ISO)"];
-    const H = fmt.h;
-    const fy = (y) => H - y; // Flip SVG Y-down to CAD Y-up
-    // Sheet border
-    const m = 11;
-    addLine(m, fy(m), fmt.w - m, fy(m), "BORDER");
-    addLine(fmt.w - m, fy(m), fmt.w - m, fy(H - m), "BORDER");
-    addLine(fmt.w - m, fy(H - m), m, fy(H - m), "BORDER");
-    addLine(m, fy(H - m), m, fy(m), "BORDER");
-
-    for (const e of drw.entities || []) {
-      if (e.kind === "line" || e.kind === "hidden" || e.kind === "centerline") {
-        const lyr =
-          e.kind === "hidden"
-            ? "HIDDEN"
-            : e.kind === "centerline"
-              ? "CENTER"
-              : "VISIBLE";
-        addLine(e.x1, fy(e.y1), e.x2, fy(e.y2), lyr);
-      } else if (e.kind === "rect") {
-        const x1 = Math.min(e.x1, e.x2),
-          x2 = Math.max(e.x1, e.x2);
-        const y1 = fy(e.y1),
-          y2 = fy(e.y2);
-        addLine(x1, y1, x2, y1);
-        addLine(x2, y1, x2, y2);
-        addLine(x2, y2, x1, y2);
-        addLine(x1, y2, x1, y1);
-      } else if (e.kind === "circle") {
-        addCircle(e.cx, fy(e.cy), e.r);
-      } else if (e.kind === "polygon") {
-        const n = e.sides || 6;
-        for (let i = 0; i < n; i++) {
-          const a1 = (i * Math.PI * 2) / n;
-          const a2 = ((i + 1) * Math.PI * 2) / n;
-          addLine(
-            e.cx + Math.cos(a1) * e.r,
-            fy(e.cy + Math.sin(a1) * e.r),
-            e.cx + Math.cos(a2) * e.r,
-            fy(e.cy + Math.sin(a2) * e.r),
-          );
-        }
-      } else if (e.kind === "slot") {
-        const ang = Math.atan2(e.y2 - e.y1, e.x2 - e.x1);
-        const nx = -Math.sin(ang) * e.r;
-        const ny = Math.cos(ang) * e.r;
-        addLine(e.x1 + nx, fy(e.y1 + ny), e.x2 + nx, fy(e.y2 + ny));
-        addLine(e.x1 - nx, fy(e.y1 - ny), e.x2 - nx, fy(e.y2 - ny));
-        addCircle(e.x1, fy(e.y1), e.r);
-        addCircle(e.x2, fy(e.y2), e.r);
-      } else if (e.kind === "arc" && e.p1 && e.p2 && e.p3) {
-        addLine(e.p1[0], fy(e.p1[1]), e.p3[0], fy(e.p3[1]));
-        addLine(e.p3[0], fy(e.p3[1]), e.p2[0], fy(e.p2[1]));
-      } else if (e.kind === "note") {
-        addText(e.x, fy(e.y), e.text || "NOTE", 4, "DIM");
-      } else if (e.kind === "dim") {
-        if (e.x1 != null && e.x2 != null) {
-          addLine(e.x1, fy(e.y1), e.x2, fy(e.y2), "DIM");
-          addText(
-            (e.x1 + e.x2) / 2,
-            fy((e.y1 + e.y2) / 2) + 2,
-            e.text || Math.hypot(e.x2 - e.x1, e.y2 - e.y1).toFixed(1),
-            3.2,
-            "DIM",
-          );
-        }
-      } else if (e.kind === "centermark") {
-        const r = e.r || 8;
-        addLine(e.cx - r, fy(e.cy), e.cx + r, fy(e.cy), "CENTER");
-        addLine(e.cx, fy(e.cy - r), e.cx, fy(e.cy + r), "CENTER");
-      }
-    }
+    sheetGeometry(buildStandaloneSvg(doc), { line: addLine, circle: addCircle, text: (x, y, t, h, turn) => addText(x, y, t, h, "DIM", turn) });
   } else {
     // 3D Part / Assembly mode: export sketches if any, plus front-view edges of 3D solids
     const sketches = (doc.items || []).filter((it) => it.type === "Sketch" && it.entities?.length);
@@ -1612,7 +1543,7 @@ function exportDXF(doc, meshes, unitKey = "mm") {
 
   p(0, "TABLE");
   p(2, "LTYPE");
-  p(70, 3);
+  p(70, 4);
   // CONTINUOUS
   p(0, "LTYPE");
   p(2, "CONTINUOUS");
@@ -1643,11 +1574,19 @@ function exportDXF(doc, meshes, unitKey = "mm") {
   p(49, "-3.0");
   p(49, "3.0");
   p(49, "-3.0");
+  p(0, "LTYPE");
+  p(2, "PHANTOM");
+  p(70, 0);
+  p(3, "Phantom ____ _ _ ____ _ _");
+  p(72, 65);
+  p(73, 6);
+  p(40, "30.0");
+  for (const d of ["15.0", "-3.0", "3.0", "-3.0", "3.0", "-3.0"]) p(49, d);
   p(0, "ENDTAB");
 
   p(0, "TABLE");
   p(2, "LAYER");
-  p(70, 6);
+  p(70, 7);
   const layers = [
     ["0", 7, "CONTINUOUS"],
     ["VISIBLE", 7, "CONTINUOUS"],
@@ -1655,6 +1594,7 @@ function exportDXF(doc, meshes, unitKey = "mm") {
     ["CENTER", 1, "CENTER"],
     ["DIM", 5, "CONTINUOUS"],
     ["BORDER", 7, "CONTINUOUS"],
+    ["PHANTOM", 6, "PHANTOM"],
   ];
   for (const [name, col, lt] of layers) {
     p(0, "LAYER");
@@ -1733,87 +1673,40 @@ function dataUrlToBytes(dataUrl) {
 }
 
 // Genuine PDF 1.4 writer with embedded DCTDecode (JPEG) page at exact ISO/ANSI dimensions
-function canvasToPDF(canvas, pageMm = [420, 297], title = "SOLIDWORKS 2014") {
-  const jpegBytes = dataUrlToBytes(canvas.toDataURL("image/jpeg", 0.94));
-  const wPx = canvas.width;
-  const hPx = canvas.height;
-  // Convert mm to PDF points (1 inch = 25.4 mm = 72 pt)
-  const pageW = Number(((pageMm[0] / 25.4) * 72).toFixed(2));
-  const pageH = Number(((pageMm[1] / 25.4) * 72).toFixed(2));
-
-  // Fit image proportionally inside page
-  const scale = Math.min(pageW / wPx, pageH / hPx);
-  const drawW = Number((wPx * scale).toFixed(2));
-  const drawH = Number((hPx * scale).toFixed(2));
-  const drawX = Number(((pageW - drawW) / 2).toFixed(2));
-  const drawY = Number(((pageH - drawH) / 2).toFixed(2));
-
-  const enc = new TextEncoder();
-  const chunks = [];
+// One page for each canvas, filled with its picture.
+function canvasToPDF(pages, title = "SOLIDWORKS 2014") {
+  const enc = new TextEncoder(), chunks = [], offsets = [0];
   let offset = 0;
-  const pushStr = (s) => {
-    const b = enc.encode(s);
+  const push = (v) => {
+    const b = typeof v === "string" ? enc.encode(v) : v;
     chunks.push(b);
     offset += b.length;
   };
-  const pushBytes = (b) => {
-    chunks.push(b);
-    offset += b.length;
-  };
-
-  pushStr("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
-  const offsets = [0];
-
-  const startObj = (n) => {
+  const object = (n, ...body) => {
     offsets[n] = offset;
-    pushStr(`${n} 0 obj\n`);
+    push(`${n} 0 obj\n`);
+    body.forEach(push);
+    push("\nendobj\n");
   };
-
-  // 1: Catalog
-  startObj(1);
-  pushStr("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-
-  // 2: Pages
-  startObj(2);
-  pushStr("<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
-
-  // 3: Page
-  startObj(3);
-  pushStr(
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW} ${pageH}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n`,
-  );
-
-  // 4: Image XObject
-  startObj(4);
-  pushStr(
-    `<< /Type /XObject /Subtype /Image /Width ${wPx} /Height ${hPx} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBytes.length} >>\nstream\n`,
-  );
-  pushBytes(jpegBytes);
-  pushStr("\nendstream\nendobj\n");
-
-  // 5: Content Stream
-  const stream = `q\n${drawW} 0 0 ${drawH} ${drawX} ${drawY} cm\n/Im0 Do\nQ\n`;
-  startObj(5);
-  pushStr(`<< /Length ${stream.length} >>\nstream\n${stream}endstream\nendobj\n`);
-
-  // 6: Info
-  const safeTitle = String(title).replace(/[()\\]/g, "");
-  startObj(6);
-  pushStr(
-    `<< /Title (${safeTitle}) /Creator (SOLIDWORKS 2014) /Producer (SOLIDWORKS 2014 Web Translator) >>\nendobj\n`,
-  );
-
-  const xrefPos = offset;
-  pushStr(`xref\n0 7\n0000000000 65535 f \n`);
-  for (let i = 1; i <= 6; i++) {
-    pushStr(`${String(offsets[i]).padStart(10, "0")} 00000 n \n`);
-  }
-  pushStr(
-    `trailer\n<< /Size 7 /Root 1 0 R /Info 6 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`,
-  );
-
-  const total = chunks.reduce((s, c) => s + c.length, 0);
-  const out = new Uint8Array(total);
+  // Millimeters to points (1 inch = 25.4 mm = 72 pt)
+  const pt = (mm) => Number(((mm / 25.4) * 72).toFixed(2));
+  push("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+  object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  object(2, `<< /Type /Pages /Kids [${pages.map((_, i) => `${4 + 3 * i} 0 R`).join(" ")}] /Count ${pages.length} >>`);
+  object(3, `<< /Title (${String(title).replace(/[()\\]/g, "")}) /Creator (SOLIDWORKS 2014) /Producer (SOLIDWORKS 2014 Web Translator) >>`);
+  pages.forEach(({ canvas, size }, i) => {
+    const n = 4 + 3 * i, [w, h] = size.map(pt), k = Math.min(w / canvas.width, h / canvas.height);
+    const [a, b] = [canvas.width * k, canvas.height * k];
+    const jpeg = dataUrlToBytes(canvas.toDataURL("image/jpeg", 0.94));
+    const draw = `q\n${a.toFixed(2)} 0 0 ${b.toFixed(2)} ${((w - a) / 2).toFixed(2)} ${((h - b) / 2).toFixed(2)} cm\n/Im0 Do\nQ\n`;
+    object(n, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << /XObject << /Im0 ${n + 1} 0 R >> >> /Contents ${n + 2} 0 R >>`);
+    object(n + 1, `<< /Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`, jpeg, "\nendstream");
+    object(n + 2, `<< /Length ${draw.length} >>\nstream\n${draw}endstream`);
+  });
+  const start = offset;
+  push(`xref\n0 ${offsets.length}\n0000000000 65535 f \n${offsets.slice(1).map((o) => String(o).padStart(10, "0") + " 00000 n \n").join("")}`);
+  push(`trailer\n<< /Size ${offsets.length} /Root 1 0 R /Info 3 0 R >>\nstartxref\n${start}\n%%EOF\n`);
+  const out = new Uint8Array(offset);
   let p = 0;
   for (const c of chunks) {
     out.set(c, p);
@@ -2013,11 +1906,14 @@ export async function exportDocument({
       };
     }
     if (formatId === "pdf") {
-      const drwFmt =
-        doc.docType === "Drawing"
-          ? SHEET_FORMATS[doc.drawing?.format] || SHEET_FORMATS["A3 (ISO)"]
-          : { w: 420, h: 297 };
-      const pdfBytes = canvasToPDF(canvas, [drwFmt.w, drwFmt.h], baseName);
+      const pages = [];
+      if (doc.docType === "Drawing")
+        for (const sheet of sheetDocs(doc)) {
+          const f = SHEET_FORMATS[sheet.drawing.format] || SHEET_FORMATS["A3 (ISO)"];
+          pages.push({ canvas: await captureCanvas("auto", sheet), size: [f.w, f.h] });
+        }
+      else pages.push({ canvas, size: [420, 297] });
+      const pdfBytes = canvasToPDF(pages, baseName);
       return {
         fileName: fullFileName,
         blob: new Blob([pdfBytes], { type: "application/pdf" }),

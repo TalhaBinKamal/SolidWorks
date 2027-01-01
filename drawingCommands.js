@@ -1,19 +1,22 @@
 import * as T from "three";
-import { orientations, styles, axes, fitScale, scaleText, readScale, placeView, projectView, outlineOf, breakStyles, viewAt, midOf, toView, toSheet, toModel, attach, byId, numbered, sectionView, foldedView, cornerView, refreshViews, settleSheet } from "./drawingViews";
+import { orientations, styles, axes, fitScale, nearScale, scaleText, readScale, placeView, projectView, outlineOf, breakStyles, viewAt, midOf, toView, toSheet, toModel, attach, byId, numbered, sectionView, foldedView, cornerView, refreshViews, settleSheet } from "./drawingViews";
 import { annotation, balloonShapes, modelDimensionSpots } from "./drawingSymbols";
 import { sheetSketch, sheetReference, referenceView } from "./sheetDimensions";
 import { resolveReference } from "./dimensions";
-import { billOfMaterials } from "./assembly";
+import { billOfMaterials, components } from "./assembly";
+import { allEntities } from "./drawingSheets";
+import { configList, activeConfiguration } from "./configurations";
 
 // Commands of the drawing tabs that work on model views.
 const len = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const sheetDir = (angle) => [Math.cos(angle), -Math.sin(angle)];
-export const sheetTools = ["Projected View", "Auxiliary View", "Section View", "Detail View", "Broken-out Section", "Break", "Crop View", "Hole Callout", "Surface Finish", "Weld Symbol", "Geometric Tolerance", "Datum Target", "Revision Symbol", "Revision Cloud"];
+export const sheetTools = ["Projected View", "Auxiliary View", "Section View", "Aligned Section", "Detail View", "Broken-out Section", "Break", "Crop View", "Hole Callout", "Surface Finish", "Weld Symbol", "Geometric Tolerance", "Datum Target", "Revision Symbol", "Revision Cloud"];
 export const sheetPrompts = {
   "Model View": "Click on the sheet to place the view.",
   "Projected View": "Select a view to project, then click where the projected view goes. A diagonal position gives a pictorial view.",
   "Auxiliary View": "Select an edge in a view to look square to it, then place the view.",
   "Section View": "Click both ends of the cutting line across a view, then click where the section view goes. Its side sets the arrows.",
+  "Aligned Section": "Click the bend of the cutting line, then the end of each leg. The view is square to the first leg. Then click where it goes.",
   "Detail View": "Click the center and then the radius of the detail circle on a view, then place the enlarged view.",
   "Broken-out Section": "Click points around the area to open on a view. Click the first point again to close the outline.",
   "Break": "Click both break lines on a view. The part between them is removed.",
@@ -29,10 +32,10 @@ export const sheetPrompts = {
 
 const views = (drw) => drw.entities.filter((e) => e.type === "Model View" && e.lines);
 function nextLetter(drw) {
-  const used = new Set(drw.entities.filter((e) => ["Section Line", "Detail View"].includes(e.type)).map((e) => e.letter));
+  const used = new Set(allEntities(drw).filter((e) => ["Section Line", "Detail View"].includes(e.type)).map((e) => e.letter));
   return [..."ABCDEFGHJKLMNPRSTUVWXYZ"].find((l) => !used.has(l)) || "AA";
 }
-const nextView = (drw) => { let n = 1; while (drw.entities.some((e) => e.name === "Drawing View" + n)) n++; return "Drawing View" + n; };
+const nextView = (drw) => { let n = 1; const all = allEntities(drw); while (all.some((e) => e.name === "Drawing View" + n)) n++; return "Drawing View" + n; };
 function lastRevision(app) {
   const table = app.drw.entities.find((e) => e.table === "revision");
   return table?.rows.at(-1)?.[0] || app.doc.customProps?.Revision || "A";
@@ -43,7 +46,7 @@ function addView(app, e, center, others = []) {
   const at = drw.entities, all = [...at, ...others, e];
   Object.assign(e, { type: "Model View", name: e.name || nextView(drw), x: center[0], y: center[1] });
   const scale = e.ownScale || (e.factor ? (byId(all, e.parent)?.scaleValue || 1) * e.factor : readScale(drw.scale));
-  placeView(e, projectView(app.meshes(), e.view), scale, center);
+  placeView(e, projectView(app.meshes(), e.view, app.configMeshes), scale, center);
   app.commit(() => {
     for (const o of others) at.push(o);
     numbered(at, e);
@@ -126,6 +129,16 @@ export function sheetClick(app, tool, pts, pt) {
     addView(app, { name: `Section View ${letter}-${letter}`, caption: `SECTION ${letter}-${letter}`, parent: parent.sheetId, source: line.sheetId, fold: cut.angle, flip, view: { ...cut.view, ...base(parent) } }, along(parent, cut.angle, pt), [line]);
     return [];
   }
+  if (tool === "Aligned Section") {
+    if (!first) return parentAt(pt) ? [pt] : fail("Click the bend of the section line on a model view.");
+    if (pts.length < 3) return len(first, pt) > 1 ? [...pts, pt] : pts;
+    const [bend, a, b] = pts, parent = parentAt(bend);
+    const flip = sectionSide(a, bend, pt), cut = sectionView(parent, a, b, flip, bend), letter = nextLetter(drw);
+    const line = attach({ type: "Section Line", name: `Section ${letter}-${letter}`, letter, p1: a, p2: b, bend, flip }, parent, items);
+    numbered(items, line);
+    addView(app, { name: `Section View ${letter}-${letter}`, caption: `SECTION ${letter}-${letter}`, parent: parent.sheetId, source: line.sheetId, fold: cut.angle, flip, view: { ...cut.view, ...base(parent) } }, along(parent, cut.angle, pt), [line]);
+    return [];
+  }
   if (tool === "Detail View" || tool === "Crop View") {
     if (!first) return parentAt(pt) ? [pt] : fail("Click inside a model view.");
     const parent = parentAt(first);
@@ -134,8 +147,8 @@ export function sheetClick(app, tool, pts, pt) {
       if (r < 1) return pts;
       if (tool === "Detail View") return [...pts, pt];
       const c = toView(parent, first), e = clipped(parent, c, r / parent.scaleValue);
-      placeView(e, projectView(app.meshes(), parent.view), parent.scaleValue, first);
-      app.commit(() => { Object.assign(parent, e); refreshViews(drw, app.meshes()); });
+      placeView(e, projectView(app.meshes(), parent.view, app.configMeshes), parent.scaleValue, first);
+      app.commit(() => { Object.assign(parent, e); refreshViews(drw, app.meshes(), app.configMeshes); });
       return [];
     }
     const r = len(first, pts[1]), letter = nextLetter(drw);
@@ -242,8 +255,8 @@ const depthField = (app, value, label = "Depth") => ({ label: `${label} (${app.u
 function changeView(app, view, change) {
   try {
     const e = { ...view, ...change };
-    placeView(e, projectView(app.meshes(), e.view), view.scaleValue, midOf(view));
-    app.commit(() => { Object.assign(view, change); refreshViews(app.drw, app.meshes()); });
+    placeView(e, projectView(app.meshes(), e.view, app.configMeshes), view.scaleValue, midOf(view));
+    app.commit(() => { Object.assign(view, change); refreshViews(app.drw, app.meshes(), app.configMeshes); });
     return true;
   } catch (error) {
     app.notice(error.message);
@@ -255,6 +268,40 @@ export function breakTool(app) {
     gap: { label: "Gap size (mm on the sheet)", value: 10, min: 0.5, max: 100 },
     style: { label: "Break line style", options: breakStyles, value: 2 },
   } }], (v) => app.start("Break", v), { icon: "Break", info: "Press OK, then click the two break lines on a view." });
+}
+
+// Another position of an assembly, drawn over a view in phantom lines. Each
+// position is a configuration, either an existing one or one made here.
+export function alternatePosition(app, selected) {
+  const view = selected?.lines ? selected : views(app.drw)[0];
+  if (!view) throw Error("Insert a model view first.");
+  if (view.view.cut || view.clip || view.breaks?.length) throw Error("Select a view that is not a section, crop or broken view.");
+  const parts = components(app.doc).filter((c) => c.items.some((f) => !f.hidden));
+  if (parts.length < 2) throw Error("Alternate Position needs an assembly with more than one component.");
+  const current = activeConfiguration(app.doc), list = configList(app.doc).map((c) => c.name);
+  const old = list.filter((n) => n !== current && !view.view.alternates?.some((a) => a.config === n));
+  let n = 1;
+  while (list.includes("AltPosition" + n)) n++;
+  const f = app.unit.factor, move = (label) => ({ label: `${label} (${app.unit.len})`, value: 0, min: -1e5, max: 1e5 });
+  const turn = (label) => ({ label, value: 0, min: -360, max: 360 });
+  app.panel("Alternate Position View", [
+    { title: "Configuration", fields: {
+      kind: { label: "Use", options: ["New configuration", ...old], value: 0 },
+      name: { label: "New name", value: "AltPosition" + n },
+    } },
+    { title: "Move Component", fields: {
+      part: { label: "Component", options: parts.map((c) => c.name), value: Math.max(0, parts.findIndex((c) => !c.items[0].fixed)) },
+      x: move("Delta X"), y: move("Delta Y"), z: move("Delta Z"), rx: turn("Rotate about X (°)"), ry: turn("Rotate about Y (°)"), rz: turn("Rotate about Z (°)"),
+    } },
+  ], (v) => {
+    const config = v.kind ? old[v.kind - 1] : v.name.trim();
+    try {
+      if (!v.kind) app.newPosition(config, parts[v.part].items, [v.x / f, v.y / f, v.z / f], [v.rx, v.ry, v.rz]);
+      changeView(app, view, { view: { ...view.view, alternates: [...(view.view.alternates || []), { config }] } });
+    } catch (error) {
+      app.notice(error.message);
+    }
+  }, { icon: "Alternate Position View", info: `Shows another position over ${view.name} in phantom lines. Move one component here and its mates carry the others, or use a configuration that you saved.` });
 }
 
 export function sheetPreviewView(app, tool, pts, cur) {
@@ -279,6 +326,7 @@ export function sheetPreviewView(app, tool, pts, cur) {
   }
   if (tool === "Auxiliary View") return line(pts[0], cur) + box(cur, 40, 30);
   if (tool === "Section View" && pts.length === 2) return line(pts[0], pts[1]) + box(cur, 50, 40);
+  if (tool === "Aligned Section") return pts.slice(1).map((p) => line(pts[0], p)).join("") + (pts.length === 3 ? box(cur, 50, 40) : line(pts[0], cur));
   if (tool === "Detail View" && pts.length === 2) {
     const r = len(pts[0], pts[1]);
     return `<circle cx="${pts[0][0]}" cy="${pts[0][1]}" r="${r}" ${dash}/><circle cx="${cur[0]}" cy="${cur[1]}" r="${2 * r}" ${dash}/>`;
@@ -312,6 +360,7 @@ export function editView(app, e) {
       ...(e.fold != null ? { free: { type: "checkbox", label: "Break alignment", value: !!e.free } } : {}),
       ...(e.flip != null ? { flip: { type: "checkbox", label: "Flip section direction", value: !!e.flip } } : {}),
       ...Object.fromEntries((e.view.broken || []).flatMap((b, i) => [["depth" + i, depthField(app, b.depth, "Broken-out depth " + (i + 1))], ["fill" + i, { type: "checkbox", label: "Remove broken-out section " + (i + 1), value: false }]])),
+      ...Object.fromEntries((e.view.alternates || []).map((a, i) => ["alt" + i, { type: "checkbox", label: "Remove alternate position " + a.config, value: false }])),
       ...(e.breaks?.length ? { unbreak: { type: "checkbox", label: "Un-break view", value: false }, breakGap: { label: "Break gap (mm)", value: e.breaks[0].gap, min: 0.5, max: 100 }, breakStyle: { label: "Break line style", options: breakStyles, value: e.breaks[0].style } } : {}),
       ...(e.clip && !detail ? { uncrop: { type: "checkbox", label: "Remove crop", value: false } } : {}),
     } },
@@ -322,6 +371,10 @@ export function editView(app, e) {
     if (e.view.broken) {
       e.view.broken = e.view.broken.map((b, i) => ({ ...b, depth: v["depth" + i] / app.unit.factor })).filter((_, i) => !v["fill" + i]);
       if (!e.view.broken.length) delete e.view.broken;
+    }
+    if (e.view.alternates) {
+      e.view.alternates = e.view.alternates.filter((_, i) => !v["alt" + i]);
+      if (!e.view.alternates.length) delete e.view.alternates;
     }
     if (v.unbreak) delete e.breaks;
     else if (e.breaks) e.breaks = e.breaks.map((b) => ({ ...b, gap: v.breakGap, style: v.breakStyle }));
@@ -340,9 +393,9 @@ export function editView(app, e) {
       const m = midOf(e);
       delete e.clip;
       delete e.round;
-      placeView(e, projectView(app.meshes(), e.view), e.scaleValue, m);
+      placeView(e, projectView(app.meshes(), e.view, app.configMeshes), e.scaleValue, m);
     }
-    refreshViews(app.drw, app.meshes());
+    refreshViews(app.drw, app.meshes(), app.configMeshes);
   }), { icon: "Model View" });
 }
 
@@ -490,8 +543,32 @@ export function sheetTable(app, name, selected) {
 }
 
 // Everything that reads the model is brought up to date with it.
+// Drawings from earlier versions hold pictures of the model. Each becomes a
+// real view in the same place, at the nearest standard scale.
+function convertPictures(app) {
+  const items = app.drw.entities, meshes = app.meshes();
+  const old = items.filter((e) => e.type === "Model View" && e.img && !e.view && /^(TOP|FRONT|RIGHT) VIEW/i.test(e.name || e.label || ""));
+  if (!old.length || !meshes.length) return;
+  const box = new T.Box3();
+  for (const m of meshes) box.union(new T.Box3().setFromObject(m));
+  const s = box.getSize(new T.Vector3());
+  const pixels = Math.min(500 / Math.max(s.x, s.z, 1), 320 / Math.max(s.y, s.z, 1));
+  const fresh = !items.some((e) => e.type === "Model View" && e.view);
+  const scale = nearScale((pixels * old[0].w) / 640);
+  if (fresh) app.drw.scale = scaleText(scale);
+  for (const e of old) {
+    const name = /^(top|front|right)/i.exec(e.name || e.label)[0].toLowerCase(), key = name[0].toUpperCase() + name.slice(1);
+    const [to, up] = orientations[key], center = [e.x + e.w / 2, e.y + e.h / 2];
+    const own = nearScale((pixels * e.w) / 640);
+    Object.assign(e, { view: { to, up, style: 0 }, name: nextView(app.drw) }, own === readScale(app.drw.scale) ? {} : { ownScale: own });
+    placeView(e, projectView(meshes, e.view), own, center);
+    numbered(items, e);
+  }
+}
+
 export function refreshSheet(app) {
-  const problems = refreshViews(app.drw, app.meshes()), items = app.drw.entities;
+  convertPictures(app);
+  const problems = refreshViews(app.drw, app.meshes(), app.configMeshes), items = app.drw.entities;
   for (const e of items) {
     if (e.type === "BOM Table" && e.linked) e.rows = bomRows(app.doc);
     if (e.type === "Hole Callout" && e.auto) {
