@@ -136,10 +136,10 @@ for (const [name, bytes] of [
       .doc,
   );
 }
-assert.throws(
-  () => readSolidWorks([{ name: "Rig.SLDASM", bytes: references }]),
-  /Plate.SLDPRT/,
-);
+{
+  const { items, missing } = readSolidWorks([{ name: "Rig.SLDASM", bytes: references }]);
+  assert.deepEqual([items.length, missing], [0, ["Plate.SLDPRT"]]);
+}
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || "/usr/bin/chromium",
   args: ["--no-sandbox", "--enable-unsafe-swiftshader"],

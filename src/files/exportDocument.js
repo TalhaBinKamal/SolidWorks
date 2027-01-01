@@ -5,7 +5,7 @@ import { OBJExporter } from "three/addons/exporters/OBJExporter.js";
 import { PLYExporter } from "three/addons/exporters/PLYExporter.js";
 import { STLExporter } from "three/addons/exporters/STLExporter.js";
 import { USDZExporter } from "three/addons/exporters/USDZExporter.js";
-import { buildStandaloneSvg, SHEET_FORMATS } from "../drawing/drawing2d";
+import { buildStandaloneSvg, sheetFormat } from "../drawing/drawing2d";
 import { sheetDocs } from "../drawing/drawingSheets";
 import { roundIntent } from "../geometry/roundFaces";
 import { r4 } from "./cadNumbers";
@@ -145,7 +145,7 @@ export async function exportDocument({
       const pages = [];
       if (doc.docType === "Drawing")
         for (const sheet of sheetDocs(doc)) {
-          const f = SHEET_FORMATS[sheet.drawing.format] || SHEET_FORMATS["A3 (ISO)"];
+          const f = sheetFormat(sheet.drawing);
           pages.push({ canvas: await captureCanvas("auto", sheet), size: [f.w, f.h] });
         }
       else pages.push({ canvas, size: [420, 297] });

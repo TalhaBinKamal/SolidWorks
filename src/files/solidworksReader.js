@@ -1,19 +1,22 @@
 // Only the per-stream API preserves the boundary between component caches.
 // Keep the decoder pinned. The public ModelLoader merges everything into one mesh.
 import { decodeTessDataStream } from "../../node_modules/@wintaru/part-viewer/dist/engine/SolidWorksDecodeEngine.js";
-import { extractModernContainerChunks } from "../../node_modules/@wintaru/part-viewer/dist/utility/SolidWorksContainerUtil.js";
-import CFB from "cfb";
 import { SaxesParser } from "saxes";
 import { Matrix4 } from "three";
-import { unzipSync, unzlibSync } from "three/addons/libs/fflate.module.js";
+import { unzipSync } from "three/addons/libs/fflate.module.js";
+import { configurationsOf, exactBodies } from "./solidworksBodies.js";
+import { drawingFrom } from "./solidworksDrawing.js";
+import { streamsOf } from "./solidworksContainer.js";
 
 const utf8 = new TextDecoder();
 const wide = new TextDecoder("utf-16le");
 const leaf = (path) => path.split(/[\\/]/).pop();
-const id = (path) => leaf(path).toLowerCase();
-const stem = (path) => leaf(path).replace(/\.sld(asm|prt)$/i, "");
-const isAssembly = (name) => /\.sldasm$/i.test(name);
-const isPart = (name) => /\.sldprt$/i.test(name);
+// macOS can hand over accented names in decomposed form.
+const id = (path) => leaf(path).normalize("NFC").toLowerCase();
+const stem = (path) => leaf(path).replace(/\.(sld(asm|prt|lfp|drw)|(prt|asm|drw)dot)$/i, "");
+const isAssembly = (name) => /\.(sldasm|asmdot)$/i.test(name);
+// Library features and templates have the same content as a part.
+const isPart = (name) => /\.(sldprt|sldlfp|prtdot)$/i.test(name);
 const isCad = (name) =>
   (isPart(name) || isAssembly(name)) && !/^(~\$|\._)/.test(leaf(name));
 const treeStream = "swXmlContents/COMPINSTANCETREE";
@@ -54,62 +57,10 @@ function filesFromZip(bytes) {
   }
 }
 
-// SOLIDWORKS 2014 and earlier used a compound document. Compressed __ZLB
-// entries have a 16-byte tag and two little-endian lengths before zlib data.
-function legacyChunks(bytes) {
-  const compound = CFB.read(bytes, { type: "array" });
-  const chunks = [];
-  let total = 0;
-  compound.FileIndex.forEach((entry, index) => {
-    const path = compound.FullPaths[index].replace(/^[^/]+\//, "");
-    const name = path.replace(/__ZLB$/, "");
-    if (
-      name !== treeStream &&
-      !/^(Contents\/(DisplayLists|VBLists)|FaceTessellations\/)/i.test(name)
-    )
-      return;
-    let data = new Uint8Array(entry.content);
-    if (path !== name) {
-      if (data.length < 24) return;
-      const header = new DataView(data.buffer);
-      const size = header.getUint32(16, true);
-      if (
-        !size ||
-        (total += size) > MAX_BYTES ||
-        header.getUint32(20, true) > data.length - 24
-      )
-        return;
-      try {
-        data = unzlibSync(data.subarray(24, 24 + header.getUint32(20, true)), {
-          out: new Uint8Array(size),
-        });
-        if (data.length !== size) return;
-      } catch {
-        return;
-      }
-    }
-    chunks.push({ name, data });
-  });
-  return chunks;
-}
-
-function chunksOf(bytes) {
-  try {
-    return bytes[0] === 0xd0 &&
-      bytes[1] === 0xcf &&
-      bytes[2] === 0x11 &&
-      bytes[3] === 0xe0
-      ? legacyChunks(bytes)
-      : extractModernContainerChunks(bytes);
-  } catch {
-    return [];
-  }
-}
-
 // Resolve only names in the user-provided set. Never fetch paths stored by Windows.
-function instanceTree(chunks) {
-  const stream = chunks.find((c) => c.name === treeStream);
-  if (!stream || stream.data.length > 32 * 1024 * 1024) return null;
+function instanceTree(streams) {
+  const data = streams.find((s) => s.name === treeStream)?.read();
+  if (!data || data.length > 64 * 1024 * 1024) return null;
   const files = new Map(),
     models = new Map(),
     configs = [];
@@ -128,7 +79,7 @@ function instanceTree(chunks) {
     if (name === "swModel") model = null;
   });
   try {
-    parser.write(utf8.decode(stream.data)).close();
+    parser.write(utf8.decode(data)).close();
   } catch {
     return null;
   }
@@ -310,17 +261,19 @@ function decode(data, style = appearances(data)[0]) {
   return { ...mesh, box };
 }
 
-function displayMeshes(chunks, assembly) {
+function displayMeshes(streams, assembly) {
   const named = new Map(),
     overrides = new Map(),
     other = [];
-  for (const { name, data } of chunks) {
+  for (const { name, read } of streams) {
     if (
       !/^(Contents\/(DisplayLists|VBLists)|FaceTessellations\/(?!Directory))/.test(
         name,
       )
     )
       continue;
+    const data = read();
+    if (!data) continue;
     const markers = assembly ? splitDisplay(data) : [];
     if (markers.length) {
       markers.forEach(({ label, offset }, i) => {
@@ -342,9 +295,34 @@ function displayMeshes(chunks, assembly) {
   return { named, other, overrides };
 }
 
-function matchesBox(mesh, model) {
+function list(names) {
+  const all = [...names];
+  return all.slice(0, 4).join(", ") + (all.length > 4 ? ` and ${all.length - 4} more` : "");
+}
+
+function boxOf(model) {
   const box = model?.swBoundingBox?.trim().split(/\s+/).map(Number);
-  if (box?.length !== 6 || !box.every(Number.isFinite)) return false;
+  return box?.length === 6 && box.every(Number.isFinite) ? box : null;
+}
+
+// Whether the meshes together reach about the extents that the assembly saved.
+// Its box can be a little larger than the faces, so this is a loose test.
+function fitsBox(meshes, model) {
+  const box = boxOf(model);
+  const size = Math.max(...[0, 1, 2].map((i) => box[i + 3] - box[i]));
+  const reach = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  for (const { positions: p } of meshes)
+    for (let i = 0; i < p.length; i++) {
+      const axis = i % 3;
+      reach[axis] = Math.min(reach[axis], p[i]);
+      reach[axis + 3] = Math.max(reach[axis + 3], p[i]);
+    }
+  return box.every((v, i) => Math.abs(v - reach[i]) <= Math.max(1e-4, size * 0.05));
+}
+
+function matchesBox(mesh, model) {
+  const box = boxOf(model);
+  if (!box) return false;
   const tol = Math.max(
     1e-6,
     ...[0, 1, 2].map((i) => (box[i + 3] - box[i]) * 0.002),
@@ -369,10 +347,11 @@ function transform(text) {
   return Math.abs(Math.abs(matrix.determinant()) - 1) < 1e-5 ? matrix : null;
 }
 
-function instances(tree) {
+// subtree(filename) reads the table of a separately supplied subassembly.
+function instances(tree, subtree) {
   const leaves = [];
   let count = 0;
-  function visit(model, parent, prefix, hidden, ancestors) {
+  function visit(model, parent, prefix, hidden, ancestors, tree) {
     if (ancestors.size >= 48 || ancestors.has(model))
       throw Error(
         "Invalid recursive assembly structure. Open a resolved STEP export.",
@@ -392,9 +371,15 @@ function instances(tree) {
       const local = transform(ref.swTransform);
       const matrix = parent && local && parent.clone().multiply(local);
       const hide = hidden || ref.swHidden === "YES";
+      const nested =
+        !target?.refs.length && isAssembly(filename) ? subtree(filename) : null;
       if (target?.refs.length)
-        visit(target, matrix, path + "/", hide, ancestors);
-      else
+        visit(target, matrix, path + "/", hide, ancestors, tree);
+      else if (nested && !ancestors.has(id(filename))) {
+        ancestors.add(id(filename));
+        visit(nested.root, matrix, path + "/", hide, ancestors, nested);
+        ancestors.delete(id(filename));
+      } else
         leaves.push({
           label,
           path: path.toLowerCase(),
@@ -402,6 +387,7 @@ function instances(tree) {
           target,
           matrix,
           hidden: hide,
+          configuration: target?.swConfigurationName || ref.swConfigurationName,
           key:
             id(filename) +
             "|" +
@@ -410,7 +396,7 @@ function instances(tree) {
     }
     ancestors.delete(model);
   }
-  visit(tree.root, new Matrix4(), "", false, new Set());
+  visit(tree.root, new Matrix4(), "", false, new Set(), tree);
   return leaves;
 }
 
@@ -418,14 +404,14 @@ function selectAssembly(files) {
   const assemblies = files.filter((f) => isAssembly(f.name));
   if (assemblies.length === 1) return assemblies[0];
   if (!assemblies.length) {
-    if (files.length === 1 && isPart(files[0].name)) return files[0];
+    if (files.length === 1) return files[0];
     throw Error(
       "Choose the top-level .SLDASM file together with its .SLDPRT files.",
     );
   }
   const referenced = new Set();
   for (const file of assemblies) {
-    const tree = instanceTree(chunksOf(file.bytes));
+    const tree = instanceTree(streamsOf(file.bytes));
     for (const child of tree?.children || []) referenced.add(child);
   }
   const roots = assemblies.filter((f) => !referenced.has(id(f.name)));
@@ -435,17 +421,80 @@ function selectAssembly(files) {
   );
 }
 
-export function readSolidWorks(files) {
+// The configuration that was active at the last save. Its display mesh is the
+// one that the file keeps. A file without a manifest has only one.
+function activeConfiguration(streams) {
+  const all = configurationsOf(streams);
+  const active = all.find((c) => c.active) || all[0];
+  if (active) return active;
+  const ids = streams
+    .map((s) => /(?:^|\/)Config-(\d+)-(?:Partition|Body)$/.exec(s.name)?.[1])
+    .filter(Boolean)
+    .map(Number);
+  return ids.length ? { id: Math.min(...ids), name: "", active: true } : null;
+}
+
+// The meshes of one part file in the wanted configuration.
+function partMeshes(bytes, { configuration, model } = {}) {
+  const streams = streamsOf(bytes);
+  const all = configurationsOf(streams);
+  const active = activeConfiguration(streams);
+  const wanted = all.find((c) => c.name === configuration) || active;
+  const { named, other } = displayMeshes(streams, false);
+  const display = [...named.values(), ...other];
+  if (model) {
+    const matched = display.filter((mesh) => matchesBox(mesh, model));
+    if (matched.length === 1) return { meshes: matched, retries: [] };
+  }
+  if (display.length && wanted === active) return { meshes: display, retries: [] };
+  const exact = wanted && exactBodies(streams, wanted.id);
+  if (exact?.meshes) return { ...exact, exact: true };
+  // Another configuration's shape is not this one's.
+  if (display.length && configuration && wanted !== active)
+    return { meshes: [], retries: [], otherConfiguration: true };
+  if (display.length) return { meshes: display, retries: [] };
+  return { meshes: [], retries: [], empty: !!exact?.empty };
+}
+
+function readSheets(streams, name, filename) {
+  const found = drawingFrom(streams);
+  if (!found)
+    throw Error(`${filename} holds no readable sheets. Open it in SOLIDWORKS and save it again, or export it as DXF (.dxf).`);
+  const warnings = [], { pictured, missing, unplaced, unsized, empty } = found;
+  const views = (n) => `${n} of ${found.views} view${found.views === 1 ? "" : "s"}`;
+  if (pictured)
+    warnings.push(`The lines of ${views(pictured)} are not saved in the file. The file's own low-resolution picture is shown there, marked in orange.`);
+  if (missing)
+    warnings.push(`${views(missing)} could not be shown, because the file holds no lines or picture for them. They are marked on the sheet.`);
+  if (unplaced) warnings.push(`${views(unplaced)} could not be assigned to a sheet and are left out.`);
+  if (unsized.length) warnings.push(`The paper size of ${list(unsized)} could not be read. A3 is used.`);
+  if (empty.length) warnings.push(`Nothing could be read on ${list(empty)}.`);
+  if (warnings.length) warnings.push("In SOLIDWORKS, rebuild the drawing, save it and open it here again.");
+  return { items: [], name, drawing: found.drawing, sheets: found.sheets, views: found.views, warnings, retries: [] };
+}
+
+// With top, the first file is the one to open and the others are its parts.
+export function readSolidWorks(files, { top = false } = {}) {
   if (files.length === 1 && /\.zip$/i.test(files[0].name))
     files = filesFromZip(files[0].bytes);
-  const root = selectAssembly(files);
+  const root = top ? files[0] : selectAssembly(files);
   const assembly = isAssembly(root.name);
   const name = stem(root.name);
-  const chunks = chunksOf(root.bytes);
-  const tree = assembly && instanceTree(chunks);
-  const { named, other, overrides } = displayMeshes(chunks, assembly);
+  const streams = streamsOf(root.bytes);
+  if (!streams.length)
+    throw Error(
+      leaf(root.name) +
+        (root.bytes.length < 1024 && /^version https:\/\/git-lfs/.test(utf8.decode(root.bytes))
+          ? " is only a download pointer, not the file itself. Download the real file and open it."
+          : root.bytes.length
+            ? " is damaged, or is not a SOLIDWORKS file. If SOLIDWORKS opens it, save it there again or as STEP (.step)."
+            : " is empty (0 bytes). Copy the file again, or save it as STEP (.step) in SOLIDWORKS."),
+    );
+  if (/\.(slddrw|drwdot)$/i.test(root.name)) return readSheets(streams, name, leaf(root.name));
+  const tree = assembly && instanceTree(streams);
   const items = [],
-    warnings = [];
+    warnings = [],
+    retries = new Set();
   let triangles = 0;
   function add(mesh, label, matrix, hidden = false, style = mesh.appearance) {
     triangles += mesh.indices.length / 3;
@@ -461,31 +510,65 @@ export function readSolidWorks(files) {
       hidden,
     });
   }
-  if (!tree) {
+  function review(part, label) {
+    part.retries.forEach((retry) => retries.add(retry));
+    if (part.failed)
+      warnings.push(`${part.failed} of the bodies in ${label} could not be read and are missing.`);
+    if (part.doubtful)
+      warnings.push(
+        `The volume of ${label} differs from the value SOLIDWORKS saved with it. Check its shape before you use it.`,
+      );
+  }
+  let empty = false;
+  if (!assembly) {
+    const part = partMeshes(root.bytes);
+    empty = part.empty;
+    review(part, name);
+    part.meshes.forEach((mesh, i) =>
+      add(mesh, part.meshes.length > 1 ? name + "-" + (i + 1) : name),
+    );
+  } else if (!tree) {
+    const { named, other } = displayMeshes(streams, true);
     const meshes = [...named.values(), ...other];
-    if (assembly && meshes.length > 1)
+    if (meshes.length > 1)
       throw Error(
         "The assembly placement table is missing or unreadable. Open a resolved STEP export to preserve component positions.",
       );
-    meshes.forEach((mesh, i) =>
-      add(mesh, meshes.length > 1 ? name + "-" + (i + 1) : name),
-    );
-    if (assembly && meshes.length)
+    meshes.forEach((mesh) => add(mesh, name));
+    // A template has no components yet.
+    empty = !meshes.length && /\.asmdot$/i.test(root.name);
+    if (meshes.length)
       warnings.push(
         "No component table was found. Only a single unplaced display mesh is available.",
       );
   } else {
-    const refs = instances(tree);
-    const cache = new Map(),
-      supplied = new Map(),
-      missing = [];
-    for (const file of files.filter((f) => isPart(f.name))) {
+    const { named, other, overrides } = displayMeshes(streams, true);
+    const supplied = new Map();
+    for (const file of files.filter((f) => f !== root)) {
       const k = id(file.name);
-      supplied.set(k, supplied.has(k) ? null : file.bytes);
+      supplied.set(k, [...(supplied.get(k) || []), file]);
     }
+    // Several folders can hold a file of this name. Those nearest to the
+    // assembly come first, as in the desktop search order.
+    const folder = root.name.split(/[\\/]/).slice(0, -1);
+    const nearness = ({ name }) => {
+      const path = name.split(/[\\/]/).slice(0, -1);
+      const shared = path.findIndex((part, i) => part !== folder[i]);
+      return path.length + folder.length - 2 * (shared < 0 ? Math.min(path.length, folder.length) : shared);
+    };
+    for (const same of supplied.values()) same.sort((a, b) => nearness(a) - nearness(b));
+    const refs = instances(tree, (filename) => {
+      const file = supplied.get(id(filename))?.[0];
+      return file && instanceTree(streamsOf(file.bytes));
+    });
+    empty = !refs.length;
+    const cache = new Map(),
+      missing = [],
+      changed = new Set(),
+      otherConfiguration = new Set();
     for (const ref of refs) {
       const mesh = named.get(ref.path);
-      if (mesh) cache.set(ref.key, mesh);
+      if (mesh) cache.set(ref.key, [mesh]);
     }
     // Newer FaceTessellations records may lack component names. Match only
     // unambiguous local extents. Never stack unmatched meshes at the origin.
@@ -495,59 +578,80 @@ export function readSolidWorks(files) {
         matchesBox(mesh, ref.target),
       );
       if (hits.length === 1 && !cache.has(hits[0].key))
-        cache.set(hits[0].key, mesh);
+        cache.set(hits[0].key, [mesh]);
     }
     if (unique.size === 1 && other.length === 1 && !cache.size)
-      cache.set(refs[0].key, other[0]);
+      cache.set(refs[0].key, [other[0]]);
     for (const ref of refs) {
       if (!cache.has(ref.key)) {
-        const bytes =
-          supplied.get(id(ref.filename)) ||
-          chunks.find(
-            (c) =>
-              c.name.startsWith("VirtualComp/") &&
-              id(c.name) === stem(ref.filename).split("^")[0].toLowerCase(),
-          )?.data;
-        const candidates = bytes
-          ? displayMeshes(chunksOf(bytes), false).other
-          : [];
-        const matched = candidates.filter((mesh) =>
-          matchesBox(mesh, ref.target),
+        const embedded = streams.find(
+          (s) =>
+            s.name.startsWith("VirtualComp/") &&
+            id(s.name) === id(stem(ref.filename).split("^")[0]),
         );
-        cache.set(ref.key, matched.length === 1 ? matched[0] : null);
+        const sources = (supplied.get(id(ref.filename)) || []).map((f) => f.bytes);
+        if (!sources.length && embedded) sources.push(embedded.read());
+        let part = null;
+        for (const bytes of sources) {
+          const option = partMeshes(bytes, {
+            configuration: ref.configuration,
+            model: ref.target,
+          });
+          part ??= option;
+          if (!boxOf(ref.target) || !option.meshes.length) continue;
+          if (!part.meshes.length) part = option;
+          if (fitsBox(option.meshes, ref.target)) {
+            part = option;
+            break;
+          }
+        }
+        cache.set(ref.key, part?.meshes.length || part?.empty ? part.meshes : null);
+        if (part) review(part, ref.filename);
+        if (part?.otherConfiguration) otherConfiguration.add(ref.filename);
+        // The component was saved again after the assembly, as in SOLIDWORKS
+        // its present shape is shown.
+        if (part?.meshes.length && !part.retries.length && boxOf(ref.target) &&
+            !fitsBox(part.meshes, ref.target)) changed.add(ref.filename);
       }
-      const mesh = named.get(ref.path) || cache.get(ref.key);
-      if (!mesh || !ref.matrix) {
+      const own = named.get(ref.path);
+      const meshes = own ? [own] : cache.get(ref.key);
+      if (!meshes || !ref.matrix) {
         missing.push(ref.filename);
         continue;
       }
-      add(mesh, ref.label, ref.matrix, ref.hidden, overrides.get(ref.path));
+      for (const mesh of meshes)
+        add(
+          mesh,
+          ref.label,
+          ref.matrix,
+          ref.hidden,
+          overrides.get(ref.path) ?? mesh.appearance,
+        );
     }
     if (tree.stale)
       warnings.push("The saved configuration needs a rebuild in SOLIDWORKS.");
-    if (missing.length) {
-      const names = [...new Set(missing)];
+    if (changed.size)
       warnings.push(
-        missing.length +
-          " of " +
-          refs.length +
-          " instances could not be placed or displayed (" +
-          names.slice(0, 4).join(", ") +
-          (names.length > 4 ? "…" : "") +
-          "). " +
-          advice,
+        `${list(changed)} changed after the assembly was saved. The present shape is shown at the saved position.`,
       );
-    }
+    if (otherConfiguration.size)
+      warnings.push(
+        `${list(otherConfiguration)} does not contain the configuration that the assembly uses. Open it in SOLIDWORKS in that configuration and save it.`,
+      );
+    if (missing.length)
+      warnings.push(
+        `${missing.length} of ${refs.length} components are not shown because their files are missing or hold no shape (${list(new Set(missing))}). ${advice}`,
+      );
+    if (!items.length && !empty && missing.length)
+      return { items, name, assembly, warnings, retries: [], missing: [...new Set(missing)] };
+    return { items, name, assembly, warnings, retries: [...retries], empty, missing: [...new Set(missing)] };
   }
-  if (!items.length)
+  if (!items.length && !retries.size && !empty)
     throw Error(
-      "No usable display geometry in " +
-        leaf(root.name) +
-        ". " +
-        (warnings.join(" ") ||
-          (assembly
-            ? advice
-            : "Rebuild the part in SOLIDWORKS and save as STEP (.step).")),
+      `${leaf(root.name)} holds no readable shape. ` +
+        (assembly
+          ? advice
+          : "Rebuild the part in SOLIDWORKS and save it again, or save it as STEP (.step)."),
     );
-  return { items, name, assembly, warnings };
+  return { items, name, assembly, warnings, retries: [...retries], empty };
 }

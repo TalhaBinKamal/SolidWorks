@@ -239,17 +239,30 @@ The command audit covers 12 model tabs (274 buttons and menu entries, including 
 - Tests cover numerical geometry, imported models, browser interactions, touch emulation and saved projects. Chromium touch emulation does not verify Safari on physical iPads. The sketch matrix checks creation and compatible edits across tools. It does not establish full Windows SOLIDWORKS compatibility.
 
 
-## Opening Windows SOLIDWORKS assemblies and parts
+## Opening files from desktop SOLIDWORKS
 
-1. Choose **File → Open** and select the top-level `.SLDASM`, or drop it onto the workspace. Try that file by itself first. **Insert Part** appends components to the current model.
-2. If components are missing, select the assembly and its referenced `.SLDPRT` files together, or open a **Pack and Go ZIP** containing one top-level assembly. Use unique part filenames. If the ZIP contains several unrelated assemblies, extract it and choose the desired assembly and its parts together.
-3. Check the import summary and component positions. Save work with **File → Save** to download a `.scadweb` project. Large assemblies can exceed the browser's autosave quota. The downloaded project can be much larger than the source.
+Choose **File → Open**, or drop files or a whole folder on the workspace. Files are read on the device and are not uploaded. **Insert Part** appends a model to the current one.
 
-The app reads supported modern and legacy OLE files on the device in a cancellable worker. It reads saved display triangles and the most recent configuration's component table when available. Repeated components use separate placements. Nested assemblies are flattened, suppressed instances are skipped and hidden components stay hidden. A standalone `.SLDPRT` can also open from its saved mesh.
+| File | What opens |
+|---|---|
+| `.SLDPRT`, `.SLDLFP`, `.PRTDOT` | The shape, with its saved colour. The saved display mesh is used first. If the file has none, the exact Parasolid bodies are used. |
+| `.SLDASM`, `.ASMDOT`, Pack and Go `.zip` | Every component at its saved position. Suppressed components are skipped, hidden ones stay hidden. |
+| `.SLDDRW`, `.DRWDOT` | Every sheet at its own size, with its title block, notes, dimensions, tables and the lines of each view. |
 
-Display caches can be stale or incomplete. Measurements on triangles are approximate. Desktop mates, feature history, exact solid geometry, native drawings and writing native Windows files are unsupported. If the saved data is missing, rebuild with all parts resolved in SOLIDWORKS and save a STEP export. File selection and extracted CAD data are limited to 512 MiB each, with up to 5,000 displayed meshes or three million triangles. Available device memory can impose smaller limits.
+An assembly often keeps only references to its parts. If some are missing, **Find Missing Parts** asks for them: choose the files, or the folder that holds the assembly. Parts with the same name are told apart by folder and by size.
 
-The reader uses the per-stream decoder from [@wintaru/part-viewer](https://www.npmjs.com/package/@wintaru/part-viewer), pako, cfb, saxes, xmlchars and fflate. See [licenses](public/licenses/). Run `npm test -- assembly-check.js` for the generated modern, OLE and ZIP fixtures.
+The reader was developed with public files from the 2011 to 2026 releases. The containers of older releases are supported by their published descriptions, but no such file was available to test. The native format is not documented and a future release can change it.
+
+What does not come through, because the files hold it only in SOLIDWORKS' private form:
+
+- Feature history, sketches, mates and equations. A part opens as a body, not as editable features.
+- Drawing dimensions as live dimensions. They are text and lines. A view does not follow changes of the model.
+- Configurations other than the last one saved, unless an assembly uses them.
+- Writing native SOLIDWORKS files.
+
+The app says so when something could not be read, and marks it. A drawing view without saved lines shows the file's own low-resolution picture, outlined in orange. Measurements on display meshes are approximate. In those cases, rebuild and save in SOLIDWORKS, or save as STEP. Files are limited to 512 MiB together, 5,000 displayed meshes and three million triangles. Device memory can impose smaller limits.
+
+The code is in `src/files/solidworks*.js`. It uses the per-stream mesh decoder from [@wintaru/part-viewer](https://www.npmjs.com/package/@wintaru/part-viewer), [Margo B-Rep](https://www.npmjs.com/package/@margoengine/brep), OpenCascade, cfb, saxes, xmlchars and fflate. The drawing records follow the description in [openswx](https://github.com/schwitters/openswx). See [licenses](public/licenses/). Run `npm test -- assembly-check.js solidworks-check.js` for the generated fixtures.
 
 ## Opening IGES on iPad
 

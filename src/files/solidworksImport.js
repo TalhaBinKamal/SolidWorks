@@ -1,11 +1,47 @@
+// Opens native SOLIDWORKS files: parts, assemblies, drawings and templates.
 import { Euler, Matrix4, MathUtils } from "three";
+import { facesMissing } from "./parasolid.js";
 
-function runReader(files) {
+// OpenCascade shapes the faces that the first reader could not. The arrays are
+// replaced in place, because several components can share one mesh.
+async function completeBodies(result, run) {
+  for (const retry of result.retries) {
+    const { step, missing, expected, count, meshes } = retry;
+    let omitted = missing;
+    try {
+      const body = await run(new File([step], "body.step")), { items } = body;
+      const left = facesMissing(retry, body);
+      if (left !== null && (meshes.length === count || !result.assembly)) {
+        omitted = left;
+        const made = items.map((item) => ({
+          positions: Float32Array.from(item.positions, (v) => v / 1000),
+          normals: Float32Array.from(item.normals || []),
+          indices: Uint32Array.from(item.indices),
+          faceEnds: item.faceEnds,
+          exact: true,
+        }));
+        if (meshes.length === count) meshes.forEach((mesh, i) => Object.assign(mesh, made[i]));
+        else {
+          result.items = result.items.filter((item) => !meshes.includes(item.mesh));
+          made.forEach((mesh, i) => result.items.push({ name: `${result.name}-${i + 1}`, mesh }));
+        }
+      }
+    } catch (error) {
+      if (error.name === "AbortError") throw error;
+      // What the first reader made is still shown, with the warning below.
+    }
+    if (omitted) result.warnings.unshift(`${omitted} of ${expected} faces of a body could not be shown. The shape is incomplete.`);
+  }
+  if (!result.items.length && result.retries.length) throw Error("No displayable faces were found in this file. Save it as STEP (.step) in SOLIDWORKS.");
+  return result;
+}
+
+function runReader(files, top) {
   const progress = document.createElement("dialog");
   const cancel = document.createElement("button");
   cancel.textContent = "Cancel";
-  progress.append("Reading SOLIDWORKS components… ", cancel);
-  const worker = new Worker(new URL("./solidworksWorker.js", import.meta.url), {
+  progress.append("Reading SOLIDWORKS file… ", cancel);
+  let worker = new Worker(new URL("./solidworksWorker.js", import.meta.url), {
     type: "module",
   });
   document.body.append(progress);
@@ -18,18 +54,26 @@ function runReader(files) {
       () =>
         reject(
           Error(
-            "Assembly import timed out. Try a smaller subassembly or a STEP export.",
+            "Opening this file took too long. Try a smaller subassembly or a STEP export.",
           ),
         ),
-      120000,
+      180000,
     );
-    worker.onerror = () =>
-      reject(
-        Error("Cannot start the SOLIDWORKS reader. Reload and try again."),
-      );
-    worker.onmessage = ({ data }) =>
-      data.error ? reject(Error(data.error)) : resolve(data.result);
-    worker.postMessage(files);
+    const run = (input) =>
+      new Promise((done, fail) => {
+        worker.onerror = () =>
+          fail(Error("Cannot start the SOLIDWORKS reader. Reload and try again."));
+        worker.onmessage = ({ data }) => (data.error ? fail(Error(data.error)) : done(data));
+        worker.postMessage(input);
+      });
+    run({ files: files.map((file) => ({ file, name: file.path || file.webkitRelativePath || file.name })), top })
+      .then(async ({ result }) => {
+        if (!result.retries.length) return result;
+        worker.terminate();
+        worker = new Worker("./iges-worker.js");
+        return completeBodies(result, run);
+      })
+      .then(resolve, reject);
   }).finally(() => {
     clearTimeout(timer);
     progress.remove();
@@ -39,7 +83,15 @@ function runReader(files) {
 
 // Store positions in local millimeters and retain each occurrence's pose so
 // Move Component, explode, measure and project save use the normal model path.
-export function solidWorksDocument({ name, assembly, items, warnings }) {
+export function solidWorksDocument({ name, assembly, items, warnings, drawing, sheets, views, empty, missing }) {
+  if (drawing)
+    return {
+      kind: "document",
+      format: "SOLIDWORKS",
+      doc: { docType: "Drawing", name, items: [], drawing, customProps: { Description: "Imported SOLIDWORKS drawing", PartNo: name } },
+      summary: `Opened ${name} · ${sheets} sheet${sheets === 1 ? "" : "s"} · ${views} view${views === 1 ? "" : "s"}`,
+      warning: warnings.join(" "),
+    };
   const cache = new Map();
   const format = assembly ? "SLDASM" : "SLDPRT";
   const features = items.map(({ name, mesh, style, sourceMatrix, hidden }) => {
@@ -97,7 +149,11 @@ export function solidWorksDocument({ name, assembly, items, warnings }) {
       hidden,
     };
   });
-  const summary = `Opened ${name} · ${features.length} display mesh${features.length === 1 ? "" : "es"} · Approximate measurements`;
+  const exact = items.length && items.every(({ mesh }) => mesh.exact);
+  const count = `${features.length} ${assembly ? "component" : "bod"}${features.length === 1 ? (assembly ? "" : "y") : assembly ? "s" : "ies"}`;
+  const summary = empty && !features.length
+    ? `Opened ${name} · This ${assembly ? "assembly has no components" : "part has no solid or surface bodies"}`
+    : `Opened ${name} · ${count} · ${exact ? "Shape from the exact bodies" : "Approximate measurements"}`;
   return {
     kind: "document",
     format: "SOLIDWORKS",
@@ -113,9 +169,13 @@ export function solidWorksDocument({ name, assembly, items, warnings }) {
     },
     summary,
     warning: warnings.join(" "),
+    missing: missing || [],
   };
 }
 
-export async function openSolidWorks(files) {
-  return solidWorksDocument(await runReader(files));
+export const isNative = (name) => /\.(sld(prt|asm|drw|lfp)|(prt|asm|drw)dot)$/i.test(name);
+
+// With top, files[0] is opened and the others only supply its parts.
+export async function openSolidWorks(files, { top = false } = {}) {
+  return solidWorksDocument(await runReader(files, top));
 }
