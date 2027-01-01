@@ -9,6 +9,8 @@ import { propertyInputs } from "./propertyInputs";
 import { featureId, independentCopy, linkInstance, inputSketches, place } from "./featureLinks";
 import { attach, attachPlane, propagate, numberOperations, extrudeEnds, planeFrom, planeKinds, planeFrame } from "./featureRefs";
 import { settleMates, placedByHand } from "./mates";
+import { deviationCommand, alignmentCommand } from "./alignmentTools";
+import { tolAnalystCommand } from "./tolAnalyst";
 import { dimxpertCommand, drawScheme, schemeRows, removeDim } from "./dimxpert";
 import { sheetsOf, sheetName, sheetDocs, openSheet, addSheet, deleteSheet, renameSheet, moveSheet, copySheet } from "./drawingSheets";
 import { configList, activeConfiguration, switchConfiguration, addConfiguration, renameConfiguration, deleteConfiguration } from "./configurations";
@@ -511,6 +513,9 @@ function render() {
   for (const body of [...model.children, ...previewGroup.children])
     if (body.isMesh && body.children[0]?.isLineSegments)
       updateSilhouette(body.children[0].geometry, camera);
+  const pixel = (camera.top - camera.bottom) / camera.zoom / Math.max(1, canvas.clientHeight);
+  for (const o of dimxpertGroup.children)
+    if (o.userData.pixels) o.scale.set(o.userData.pixels[0] * pixel, o.userData.pixels[1] * pixel, 1);
   renderer.render(scene, camera);
   depthHandle?.render();
   sectionEditor?.render();
@@ -1729,7 +1734,7 @@ const ribbons = {
   Evaluate:
     partTabs.Evaluate.flat().join(","),
   ...specialtyTabs,
-  DimXpert: "Auto Dimension Scheme,|,Location Dimension,Size Dimension,Datum,Geometric Tolerance,|,Show Tolerance Status,Delete All Tolerances,|,Smart Dimension,Measure,Make Drawing",
+  DimXpert: "Auto Dimension Scheme,|,Location Dimension,Size Dimension,Datum,Geometric Tolerance,|,Show Tolerance Status,Copy Scheme,Delete All Tolerances,|,TolAnalyst,|,Smart Dimension,Measure,Make Drawing",
   Assembly:
     "Insert Part,Mate,Linear Pattern,|,Move Component,Duplicate,Hide/Show,|,Extruded Cut,Reference Plane,Bill of Materials,|,Exploded View,Interference Detection,New Motion Study,Delete",
   Drawing: "New 2D Drawing:DrawingDoc,Make Drawing,|,Section View,Measure,Mass Properties,FileProperties",
@@ -10245,10 +10250,14 @@ function act(n) {
     case "Geometric Tolerance":
     case "Show Tolerance Status":
     case "Delete All Tolerances":
+    case "Copy Scheme":
+    case "TolAnalyst":
+    case "Deviation Analysis":
+    case "Hole Alignment":
       if (isDrawingDoc()) break;
       if (propOpen) return notice("Accept or cancel the current command first.");
       if (exploded) return notice("Collapse the exploded view first.");
-      return tryAssembly(dimxpertCommand, n);
+      return tryAssembly({ TolAnalyst: tolAnalystCommand, "Deviation Analysis": deviationCommand, "Hole Alignment": alignmentCommand }[n] || dimxpertCommand, n);
     case "Sensor":
       return act("Measure");
     case "Clearance Verification":
@@ -11139,6 +11148,7 @@ function assemblyApp() {
   return {
     doc, model, camera, render, notice, change, openPropertyManager, setReferencePicker,
     form: propForm,
+    overlay: evalGroup, clearOverlay: clearEvalOverlay, zoomOverlay: () => fit(undefined, evalGroup),
     unit: activeUnit,
     expand: (key) => { expandedNodes.add(key); tree(); },
     collapse() { if (exploded) { exploded = false; rebuild(); } },

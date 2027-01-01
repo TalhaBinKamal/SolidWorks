@@ -311,10 +311,21 @@ export function cylinderAxis(patch) {
     q = far(p),
     side = (r) => Math.abs(q.clone().sub(p).cross(r.clone().sub(p)));
   const r = pts.reduce((m, x) => (side(x) > side(m) ? x : m), pts[0]);
-  const c = circumcenter(p, q, r);
-  const radius = c?.distanceTo(p);
-  if (!c || pts.some((x) => Math.abs(x.distanceTo(c) - radius) > radius * 1e-3))
-    return null;
+  let c = circumcenter(p, q, r),
+    radius = c?.distanceTo(p);
+  if (!c || pts.some((x) => Math.abs(x.distanceTo(c) - radius) > radius * 1e-3)) {
+    // Cutting a body leaves points halfway along the straight pieces of a
+    // round edge. Fit the circle to the outer points and allow those inside.
+    c = fitCircle(pts);
+    if (!c) return null;
+    for (let i = 0; i < 3; i++) {
+      const reach = Math.max(...pts.map((x) => x.distanceTo(c)));
+      c = fitCircle(pts.filter((x) => x.distanceTo(c) > reach * (1 - 6e-4))) || c;
+    }
+    radius = Math.max(...pts.map((x) => x.distanceTo(c)));
+    const on = pts.filter((x) => x.distanceTo(c) > radius * (1 - 1e-4));
+    if (on.length < pts.length / 4 || pts.some((x) => x.distanceTo(c) < radius * (1 - 3e-3))) return null;
+  }
   const level = patch.vertices.map((x) => x.dot(axis));
   const mid = (Math.min(...level) + Math.max(...level)) / 2;
   return {
@@ -326,6 +337,19 @@ export function cylinderAxis(patch) {
       .addScaledVector(u, c.x)
       .addScaledVector(v, c.y),
   };
+}
+// The least squares circle through the points.
+function fitCircle(pts) {
+  const n = pts.length;
+  if (n < 3) return null;
+  const mx = pts.reduce((t, p) => t + p.x, 0) / n, my = pts.reduce((t, p) => t + p.y, 0) / n;
+  let uu = 0, vv = 0, uv = 0, a = 0, b = 0;
+  for (const p of pts) {
+    const u = p.x - mx, v = p.y - my, w = u * u + v * v;
+    uu += u * u; vv += v * v; uv += u * v; a += (u * w) / 2; b += (v * w) / 2;
+  }
+  const d = uu * vv - uv * uv;
+  return d > 1e-12 ? new T.Vector2(mx + (a * vv - b * uv) / d, my + (b * uu - a * uv) / d) : null;
 }
 function circumcenter(a, b, c) {
   const d = 2 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y));

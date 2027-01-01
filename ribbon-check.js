@@ -259,6 +259,8 @@ try {
   }
   const prompts = new Set([
     "Closed Corner",
+    "Copy Scheme",
+    "TolAnalyst",
     "Core",
     "Helix and Spiral",
     "Projected Curve",

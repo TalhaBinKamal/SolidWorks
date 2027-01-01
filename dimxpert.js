@@ -1,5 +1,6 @@
 import * as T from "three";
 import { attach } from "./featureRefs";
+import { configList, activeConfiguration } from "./configurations";
 import { axisFrame, cylinderAxis, facePatch, meshTriangles } from "./faces";
 
 // DimXpert: manufacturing features recognized from faces, with size and
@@ -11,7 +12,7 @@ const need = (ok, text) => {
 };
 export const symbols = ["Position", "Flatness", "Perpendicularity", "Parallelism", "Cylindricity", "Profile of surface", "Concentricity"];
 const signs = ["⌖", "⏥", "⟂", "∥", "⌭", "⌓", "◎"];
-const scheme = (doc) => doc.dimxpert || { features: [], dims: [] };
+export const scheme = (doc) => doc.dimxpert || { features: [], dims: [] };
 const nextId = (s) => (s.lastId = (s.lastId || 0) + 1);
 
 // Each distinct flat or cylindrical face of a body.
@@ -37,7 +38,7 @@ export function bodyFeatures(mesh) {
   });
   return out;
 }
-const sameFace = (a, b) => {
+export const sameFace = (a, b) => {
   if (a.kind !== b.kind || Math.abs(a.d.dot(b.d)) < 0.99999) return false;
   const gap = b.o.clone().sub(a.o);
   return a.kind === "plane" ? a.d.dot(b.d) > 0 && Math.abs(gap.dot(a.d)) < 1e-3
@@ -47,6 +48,7 @@ const live = (f) => {
   const e = new M().fromArray(f.ref.matrix).elements;
   return { kind: f.kind, d: new V(e[8], e[9], e[10]).normalize(), o: new V(e[12], e[13], e[14]), r: f.r };
 };
+export const liveFeature = (f) => live(f);
 // The size of a cylinder as the model stands now.
 function faceOf(app, f) {
   const at = live(f);
@@ -85,7 +87,7 @@ export function status(doc, f) {
   return size && places >= wants ? "full" : "under";
 }
 function featureFor(app, s, item, x) {
-  const old = s.features.find((f) => sameFace(live(f), x) && (f.kind === "plane" || Math.abs(f.r - x.r) < 1e-3));
+  const old = s.features.find((f) => f.ref.body === item.cadId && sameFace(live(f), x) && (f.kind === "plane" || Math.abs(f.r - x.r) < 1e-3));
   if (old) return old;
   const base = x.kind === "plane" ? "Plane" : x.hole ? "Simple Hole" : "Boss";
   let n = 1;
@@ -125,8 +127,23 @@ const tell = (app, text, bad) => {
   app.form.querySelector(".pm-ok").disabled = !!bad;
 };
 
+// A configuration without a scheme can take the one of another configuration.
+function copyScheme(app) {
+  const { doc } = app, sources = configList(doc).filter((c) => c.name !== activeConfiguration(doc) && c.dimxpert);
+  need(configList(doc).length > 1, "Add a configuration first. Copy Scheme copies between configurations.");
+  need(!doc.dimxpert, "This configuration already has a DimXpert scheme. Delete all its tolerances first.");
+  need(sources.length, "No other configuration has a DimXpert scheme.");
+  app.openPropertyManager("Copy Scheme", [{ title: "Source Configuration", fields: {
+    source: { label: "Copy from", options: sources.map((c) => c.name), value: 0 },
+  } }], (v) => {
+    app.change(() => { doc.dimxpert = structuredClone(sources[v.source].dimxpert); });
+    app.expand("dimxpert");
+  }, { icon: "Copy Scheme", info: `Copies the DimXpert dimensions and tolerances to ${activeConfiguration(doc)}.` });
+}
+
 export function dimxpertCommand(app, name) {
   const { doc } = app;
+  if (name === "Copy Scheme") return copyScheme(app);
   const solids = app.model.children.filter((o) => o.isMesh && !o.geometry.userData.surface && doc.items[o.userData.id]);
   need(solids.length, "Create or show a solid body first.");
   const factor = app.unit().factor;
@@ -303,8 +320,9 @@ function tag(text, color) {
   g.fillText(text, 10, 21);
   const map = new T.CanvasTexture(c);
   map.colorSpace = T.SRGBColorSpace;
-  const s = new T.Sprite(new T.SpriteMaterial({ map, depthTest: false, sizeAttenuation: false, transparent: true }));
-  s.scale.set(c.width / 1100, c.height / 1100, 1);
+  const s = new T.Sprite(new T.SpriteMaterial({ map, depthTest: false, transparent: true }));
+  // The size on the screen, which render() keeps at any zoom.
+  s.userData.pixels = [c.width / 2, c.height / 2];
   s.renderOrder = 90;
   return s;
 }
@@ -339,7 +357,7 @@ export function drawScheme(app, group, visible) {
   for (const mesh of app.model.children) {
     if (!mesh.isMesh || mesh.geometry.userData.surface) continue;
     for (const x of bodyFeatures(mesh)) {
-      const f = s.features.find((q) => sameFace(live(q), x));
+      const f = s.features.find((q) => q.ref.body === app.doc.items[mesh.userData.id]?.cadId && sameFace(live(q), x));
       const o = new T.Mesh(new T.BufferGeometry().setFromPoints(x.patch.vertices), new T.MeshBasicMaterial({
         color: f ? colors[status(app.doc, f)] : colors.under, transparent: true, opacity: 0.55, side: T.DoubleSide,
         polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,

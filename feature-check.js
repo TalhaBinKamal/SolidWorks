@@ -91,6 +91,16 @@ try {
   const patch = facePatch({ object: new T.Mesh(singleMesh), faceIndex: flat });
   assert.equal(patch.curved, false);
   assert.ok(patch.area < box.depth * box.height);
+  {
+    // A fillet is tangent to the face beside it. Other edges are square.
+    const { edgeAt, deviation } = await server.ssrLoadModule("/alignmentTools.js");
+    const mesh = new T.Mesh(singleMesh), turns = new Set();
+    for (const e of patch.boundary) {
+      const mid = e.a.clone().lerp(e.b, 0.5);
+      for (const q of deviation(edgeAt(mesh, patch, mid), 5)) turns.add(Math.round(q.angle * 50) / 50);
+    }
+    assert.deepEqual([...turns].sort((m, n) => m - n), [0, 90]);
+  }
   near(
     closedMesh(singleMesh),
     originalVolume -

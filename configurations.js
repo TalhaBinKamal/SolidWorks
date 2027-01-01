@@ -17,6 +17,8 @@ function save(doc, id) {
   const c = store(doc);
   const now = c.list.find((x) => x.name === c.active);
   now.items = Object.fromEntries(doc.items.map((f) => [id(f), light(f)]));
+  // Each configuration has its own DimXpert scheme.
+  now.dimxpert = doc.dimxpert ? clone(doc.dimxpert) : null;
 }
 function load(doc, entry, id) {
   if (!entry.items) return;
@@ -37,7 +39,11 @@ export function switchConfiguration(doc, name, id) {
   c.active = name;
   const entry = c.list.find((x) => x.name === name);
   load(doc, entry, id);
+  // Files from earlier versions hold one scheme for all configurations.
+  if (entry.dimxpert) doc.dimxpert = clone(entry.dimxpert);
+  else if (entry.dimxpert === null) delete doc.dimxpert;
   delete entry.items;
+  delete entry.dimxpert;
 }
 export function addConfiguration(doc, name, description, id) {
   const c = store(doc);
@@ -46,6 +52,7 @@ export function addConfiguration(doc, name, description, id) {
   save(doc, id);
   c.list.push({ name, ...(description ? { description } : {}) });
   c.active = name;
+  delete doc.dimxpert;
 }
 export function renameConfiguration(doc, from, to) {
   const c = store(doc);

@@ -59,6 +59,32 @@ export function insertComponent(doc, source) {
     doc.items.push(body);
     added.push(body);
   }
+  // So do the DimXpert dimensions, which TolAnalyst reads.
+  if (source.dimxpert) {
+    const s = (doc.dimxpert ??= { features: [], dims: [] }), to = new Map(), names = new Map();
+    const used = new Set(s.dims.filter((d) => d.type === "datum").map((d) => d.label));
+    const fresh = () => (s.lastId = (s.lastId || 0) + 1);
+    for (const f of source.dimxpert.features) {
+      const body = ids.get("b" + f.ref.body);
+      if (!body) continue;
+      const made = { ...structuredClone(f), id: fresh() };
+      Object.assign(made.ref, { body, rid: (doc.lastRefId = (doc.lastRefId || 0) + 1) });
+      to.set(f.id, made.id);
+      s.features.push(made);
+    }
+    for (const d of source.dimxpert.dims.filter((d) => d.type === "datum")) {
+      let label = d.label;
+      for (const c of "ABCDEFGHJKLMNPRSTUVWXYZ") if (used.has(label)) label = c;
+      for (let k = 1; used.has(label); k++) label = d.label[0] + k;
+      used.add(label);
+      names.set(d.label, label);
+    }
+    for (const d of source.dimxpert.dims) {
+      if (!to.has(d.a) || (d.b && !to.has(d.b))) continue;
+      s.dims.push({ ...structuredClone(d), id: fresh(), a: to.get(d.a), ...(d.b ? { b: to.get(d.b) } : {}),
+        ...(d.label ? { label: names.get(d.label) } : {}), ...(d.datums ? { datums: d.datums.map((l) => names.get(l) || l) } : {}) });
+    }
+  }
   // Mates of an inserted assembly come along.
   for (const m of source.mates || []) {
     const refs = m.refs.map((r) => ({ ...structuredClone(r), body: r.body && ids.get("b" + r.body) }));

@@ -2430,6 +2430,10 @@ dialog#modal.wide-modal {
 }
 .blend-list button::after { content: "×"; font-size: 15px; color: #a72717; }
 .blend-list button:hover { background: #a9d3ff; }
+.align-list button { display: block; width: 100%; padding: 4px 6px; margin-bottom: 1px; border: 0; background: #c5e2ff; color: #103451; font-size: 11px; text-align: left; }
+.align-list button:hover { background: #a9d3ff; }
+.align-list div { padding: 3px 6px 3px 16px; font-size: 11px; }
+.pm-group-content .mp-table { width: 100%; font-size: 11px; }
 .blend-actions { display: flex; gap: 5px; }
 .blend-actions button {
   background: linear-gradient(#fff, #dce3eb);
