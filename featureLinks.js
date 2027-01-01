@@ -158,9 +158,9 @@ export function updateFeatures(doc, before, synced = new Set()) {
         }
       };
       for (const f of [body, ...(body.ops || []).map((op) => op.item)]) {
-        for (const key of ["source", "other", "profile", "path", "guide", "until"])
+        for (const key of ["source", "other", "profile", "path", "guide", "until", "tool", "stock", "section"])
           if (f[key]?.cadId !== body.cadId) sync(f, key);
-        for (const list of [f.sections, f.guides])
+        for (const list of [f.sections, f.guides, f.others])
           list?.forEach((_, i) => sync(list, i));
       }
     }

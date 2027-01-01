@@ -1,6 +1,8 @@
 import { formCommands, formPanel } from "./solidFeatures";
 import * as T from "three";
 import { profileFrame } from "./extrusion";
+import { sketchAxis } from "./surfaces";
+import { faceRef } from "./solidOps";
 import {
   edges,
   sheetFrame,
@@ -25,7 +27,7 @@ export const specialtyTabs = {
   "Sheet Metal":
     "Base Flange/Tab,Edge Flange,Hem,Convert to Sheet Metal,|,Unfold,Fold,Flatten,|,Export Flat DXF,|,Edit Feature",
   Surfaces:
-    "Extruded Surface,Revolved Surface,Swept Surface,Lofted Surface,Planar Surface,|,Offset Surface,Trim Surface,Knit Surface,Thicken,|,Edit Feature",
+    "Extruded Surface,Revolved Surface,Swept Surface,Lofted Surface,Boundary Surface,Filled Surface,|,Planar Surface,Offset Surface,Ruled Surface,|,Delete Face,Extend Surface,Trim Surface,Knit Surface,|,Thicken,Thickened Cut,Cut With Surface,|,Reference Plane,Edit Feature",
   "Mold Tools":
     "Draft Analysis,Parting Lines,Clear Analysis,|,Scale,Shut-off Surfaces,Parting Surfaces,|,Tooling Split,Cavity,|,Edit Feature",
   "Structure System":
@@ -37,7 +39,7 @@ export const specialtyCommands = new Set(
   [...formCommands, ...Object.values(specialtyTabs)]
     .join(",")
     .split(",")
-    .filter((n) => n !== "|" && n !== "Edit Feature"),
+    .filter((n) => !["|", "Edit Feature", "Reference Plane", "Extruded Cut", "Extruded Boss/Base", "Hole Wizard", "Chamfer", "Fillet"].includes(n)),
 );
 export const isSurface = (f) =>
   f?.type === "Surface" || f?.command === "Parting Surfaces";
@@ -422,7 +424,177 @@ const allowanceValues = (v) => ({
   allowanceValue: v.allowanceType ? v.allowanceValue : undefined,
 });
 
-function surfacePanel(cmd, { item, face, edit, items, orientation }) {
+// Commands that change or join existing bodies, chosen by picking them.
+function surfaceEdit(cmd, { item, edit, items, face, planes: refs = [] }) {
+  const base = edit ? item : {};
+  const solid = (f) => f && !sketch(f) && !isSurface(f);
+  const shown = items.filter((f) => !f.hidden && f !== (edit ? item : null));
+  const sheets = shown.filter(isSurface);
+  const source = edit ? item.source : item;
+  const cutting = cmd === "Cut With Surface" || cmd === "Thickened Cut";
+  const list = [], title = { title: "", fields: {} };
+  const need = requirePart;
+
+  if (cutting || cmd === "Trim Surface") {
+    const bodies = edit ? [item.source] : cutting ? shown.filter(solid) : sheets;
+    need(bodies.length, cutting ? "Create a solid body to cut first." : "Select a surface body first.");
+    const planar = cmd !== "Thickened Cut";
+    const tools = [
+      ...(planar ? [["X", "Y", "Z"].map((a, i) => ({ name: a + " plane at a coordinate", axis: i })),
+        refs.map((p) => ({ name: p.name, frame: p.matrix }))].flat() : []),
+      ...(edit ? (base.tool ? [base.tool] : []) : sheets).map((f) => ({ name: f.name, f })),
+    ];
+    need(tools.length, "Create the surface to cut with first.");
+    const start = edit
+      ? base.tool ? tools.findIndex((t) => t.f) : base.toolFrame ? Math.max(0, tools.findIndex((t) => t.name === base.toolName)) : base.axis
+      : cutting && tools.some((t) => t.f) ? tools.findIndex((t) => t.f) : 0;
+    return {
+      info: cutting
+        ? "Pick the surface or choose a plane. The arrow side is removed, and Flip cut keeps the other part."
+        : "Trim with a plane or a flat surface. Keep the other side with Flip.",
+      groups: [
+        group("Selections", {
+          body: select(cutting ? "Solid to cut" : "Surface to trim", bodies.map((f) => f.name), Math.max(0, bodies.indexOf(item))),
+          tool: select("Trim tool", tools.map((t) => t.name), Math.max(0, start)),
+          offset: coord("Coordinate", base.offset ?? 0),
+        }),
+        group("Options", cmd === "Thickened Cut"
+          ? { distance: len("Thickness", base.distance ?? 2), both: flag("Thicken both sides", base.both), reverse: flag("Reverse direction", base.reverse) }
+          : { reverse: flag(cutting ? "Flip cut" : "Keep negative side", base.reverse) }),
+      ],
+      visible: (v) => ({ offset: tools[v.tool]?.axis != null }),
+      pickReference({ item: f }) {
+        const t = tools.findIndex((x) => x.f && x.f === f);
+        if (cutting && t >= 0) return { tool: t };
+        const b = bodies.indexOf(f);
+        if (b >= 0) return { body: b };
+        need(t >= 0, "Pick a solid or a surface body.");
+        return { tool: t };
+      },
+      plan(v) {
+        const body = bodies[v.body], t = tools[v.tool];
+        need(t.f !== body, "Choose a different surface as the tool.");
+        const { tool, toolFrame, toolName, ...rest } = base;
+        const made = {
+          ...rest, type: cutting ? "Thicken" : "Surface", command: cmd, source: body, reverse: v.reverse,
+          ...(t.f ? { tool: t.f } : t.frame ? { toolFrame: t.frame, toolName: t.name } : { axis: t.axis, offset: v.offset }),
+          ...(cmd === "Thickened Cut" ? { distance: v.distance, both: v.both } : {}),
+        };
+        return { items: [made], hide: edit ? [] : [body] };
+      },
+    };
+  }
+
+  if (cmd === "Knit Surface") {
+    const all = edit ? [base.source, base.other, ...(base.others || [])] : sheets;
+    need(edit || isSurface(item), "Select a surface body first.");
+    need(all.length > 1, "Create a second adjoining surface first.");
+    list.push(...(edit ? all : [item, ...sheets.filter((f) => f !== item).slice(0, all.length === 2 ? 1 : 0)]));
+    title.title = "Selections";
+    title.list = {
+      label: "Click to remove this surface",
+      entries: () => list.map((f) => ({ label: f.name })),
+      click: (i) => list.splice(i, 1),
+    };
+    if (!edit) title.fields.add = select("Add surface", ["Choose…", ...all.map((f) => f.name), "All surfaces"]);
+    return {
+      info: "Pick every surface to join. Their edges must meet.",
+      groups: [title, group("Options", {
+        solid: flag("Create solid", base.solid),
+        gap: len("Knitting tolerance", base.gap ?? 0, 0),
+      })],
+      onSelect: {
+        add(i) {
+          const more = i === all.length + 1 ? all : [all[i - 1]];
+          for (const f of more) if (f && !list.includes(f)) list.push(f);
+          return { add: 0 };
+        },
+      },
+      ...(edit ? {} : {
+        pickReference({ item: f }) {
+          need(isSurface(f), "Pick a surface body.");
+          if (!list.includes(f)) list.push(f);
+          return {};
+        },
+      }),
+      plan(v) {
+        need(list.length > 1, "Pick at least two surfaces.");
+        const [first, other, ...others] = list;
+        return {
+          items: [{ ...base, type: v.solid ? "Thicken" : "Surface", command: cmd, source: first, other, others, solid: v.solid, gap: v.gap }],
+          hide: edit ? [] : list,
+        };
+      },
+    };
+  }
+
+  // Delete Face works on solids and surfaces. The rest grow from open edges.
+  const faces = cmd === "Delete Face";
+  if (!edit && cmd === "Filled Surface" && sketch(item))
+    return { info: "Fills the closed sketch.", groups: [], plan: () => ({ items: [{ type: "Surface", command: cmd, profile: item }], hide: [item] }) };
+  if (edit && base.profile) return { info: "Edit the sketch to change this surface.", groups: [], plan: () => ({ items: [base] }) };
+  need(faces ? source && !sketch(source) : isSurface(source),
+    faces ? "Select a body first, then the faces to delete." : "Select a surface body first.");
+  list.push(...structuredClone((faces ? base.faces : base.edges) || []));
+  const text = faces ? "Face" : "Edge";
+  title.title = faces ? "Faces to delete" : "Edges";
+  title.list = {
+    label: "Click to remove this " + text.toLowerCase(),
+    entries: () => list.map((_, i) => ({ label: text + " " + (i + 1) })),
+    click: (i) => list.splice(i, 1),
+  };
+  if (faces && !edit && face?.faceIndex != null && face.object) list.push(faceRef(face.object.geometry, face.faceIndex));
+  const options = {
+    "Delete Face": { mode: select("Options", ["Delete", "Delete and Fill"], base.fill ? 1 : 0) },
+    "Filled Surface": { merge: flag("Merge result", base.merge) },
+    "Extend Surface": { distance: len("Distance", base.distance ?? 10) },
+    "Ruled Surface": {
+      ruled: select("Type", ["Tangent to surface", "Normal to surface", "Along an axis"], base.ruled ?? 1),
+      axis: select("Axis", axis, base.axis ?? 1),
+      distance: len("Distance", base.distance ?? 10),
+      reverse: flag("Reverse direction", base.reverse),
+    },
+  }[cmd];
+  return {
+    info: {
+      "Delete Face": "Pick the faces to remove. Delete leaves an open surface body, and Delete and Fill closes the gap.",
+      "Filled Surface": "Pick an open edge to patch its opening, or leave the list empty to patch every opening.",
+      "Extend Surface": "Pick open edges, or leave the list empty to extend every edge. The extension is straight and tangent.",
+      "Ruled Surface": "Pick open edges, or leave the list empty to use every edge.",
+    }[cmd],
+    groups: [title, group("Options", options)],
+    visible: (v) => (cmd === "Ruled Surface" ? { axis: v.ruled === 2 } : {}),
+    pickReference({ item: f, edge, hit }) {
+      need(f === source, "Pick on the selected body.");
+      if (faces) {
+        const ref = faceRef(hit.object.geometry, hit.faceIndex);
+        list.push(ref);
+        return {};
+      }
+      need(edge, "Pick an open edge of the surface.");
+      const parts = edge.segments || [edge];
+      for (const s of parts) list.push([s.a.toArray(), s.b.toArray()]);
+      return {};
+    },
+    plan(v) {
+      need(!faces || list.length, "Pick a face to delete.");
+      const { mode, ...rest } = v;
+      const keepsSolid = faces && mode === 1 && !isSurface(source);
+      return {
+        items: [{
+          ...base, ...rest, type: keepsSolid ? "Thicken" : "Surface", command: cmd, source,
+          ...(faces ? { faces: list.slice(), fill: mode === 1 } : { edges: list.slice() }),
+        }],
+        hide: edit || cmd === "Ruled Surface" || (cmd === "Filled Surface" && !v.merge) ? [] : [source],
+      };
+    },
+  };
+}
+
+function surfacePanel(cmd, ctx) {
+  const { item, face, edit, items, orientation } = ctx;
+  if (["Cut With Surface", "Thickened Cut", "Trim Surface", "Knit Surface", "Delete Face", "Filled Surface", "Extend Surface", "Ruled Surface"].includes(cmd))
+    return surfaceEdit(cmd, ctx);
   const base = edit
     ? item
     : { type: cmd === "Thicken" ? "Thicken" : "Surface", command: cmd };
@@ -474,23 +646,24 @@ function surfacePanel(cmd, { item, face, edit, items, orientation }) {
       add("Direction 1", {
         height: len("Depth", base.height ?? 40),
         reverse: flag("Reverse direction", base.reverse),
+        mid: flag("Mid plane", base.mid),
+        both: flag("Direction 2", base.both),
+        height2: len("Depth 2", base.height2 ?? 40),
       });
   } else if (cmd === "Revolved Surface" || cmd === "Swept Surface") {
     if (from) {
-      requirePart(
-        from.entities.some((e) => e.kind === "line"),
-        "Choose a sketch containing a chain of straight lines.",
-      );
+      requirePart(from.entities.length, "Draw the profile in the sketch first.");
       hide = [from];
       fixedInput.profile = from;
     }
     if (cmd === "Revolved Surface") {
       info = from
-        ? "Revolve the line chain about a vertical axis in the sketch."
+        ? sketchAxis(from) ? "Revolves the profile about the centerline of the sketch." : "Revolves about a vertical axis. Draw a centerline in the sketch to set another axis."
         : "Use a tapered profile, or preselect a line sketch.";
       add("Axis of revolution", {
-        axisX: coord("Axis X", base.axisX ?? 0),
+        ...(from && sketchAxis(from) ? {} : { axisX: coord("Axis X", base.axisX ?? 0) }),
         angle: number("Angle (°)", base.angle ?? 360, 1, 360),
+        reverse: flag("Reverse direction", base.reverse),
       });
       if (!from)
         add("Profile", {
@@ -499,9 +672,19 @@ function surfacePanel(cmd, { item, face, edit, items, orientation }) {
           height: len("Height", base.height ?? 50),
         });
     } else {
-      info =
-        "A circular section follows a smooth path through the sketch endpoints or the guide points below.";
-      add("Circular profile", { radius: len("Radius", base.radius ?? 6) });
+      const others = edit ? (base.section ? [base.section] : []) : items.filter((f) => sketch(f) && !f.hidden && f !== from);
+      info = from
+        ? "The selected sketch is the path. Choose a profile sketch that starts on it, or a circular profile."
+        : "Draw a path sketch, and a profile sketch on a plane across it, for a custom sweep.";
+      add("Profile and Path", {
+        ...(from ? { profileSketch: select("Profile", ["Circular profile", ...others.map((f) => f.name)], others.length ? 1 : 0) } : {}),
+        radius: len("Radius", base.radius ?? 6),
+      });
+      if (from) parameters = (v) => {
+        const section = others[v.profileSketch - 1];
+        hide = edit ? [] : [from, ...(section ? [section] : [])];
+        return { section };
+      };
       if (!from)
         add("Path", {
           span: len("Span X", base.span ?? 90),
@@ -509,8 +692,8 @@ function surfacePanel(cmd, { item, face, edit, items, orientation }) {
           run: coord("Travel Z", base.run ?? 30),
         });
     }
-  } else if (cmd === "Lofted Surface") {
-    const sketches = items.filter(sketch);
+  } else if (cmd === "Lofted Surface" || cmd === "Boundary Surface") {
+    const sketches = items.filter((f) => sketch(f) && !f.hidden);
     const profiles = base.sections || sketches;
     if ((edit && base.sections) || (!edit && sketches.length >= 2)) {
       const names = profiles.map((f) => f.name);
@@ -518,13 +701,15 @@ function surfacePanel(cmd, { item, face, edit, items, orientation }) {
         first: select("Start", names, Math.max(0, profiles.indexOf(item))),
         second: select("End", names, profiles.indexOf(item) === 1 ? 0 : 1),
       });
+      const more = profiles.length > 2;
+      if (more) groups.at(-1).fields.through = flag("Use every sketch, in tree order", !edit || base.sections.length > 2);
       parameters = (v) => {
-        requirePart(v.first !== v.second, "Select different sketches.");
-        const sections = [profiles[v.first], profiles[v.second]];
+        requirePart(v.through || v.first !== v.second, "Select different sketches.");
+        const sections = v.through ? profiles.slice() : [profiles[v.first], profiles[v.second]];
         hide = edit ? [] : sections;
         return { sections };
       };
-      info = "Joins two closed sketches. Place them on different planes.";
+      info = "Joins open or closed sketches on different planes. Three or more profiles join smoothly.";
     } else {
       add("Circular profiles", {
         radius: len("Start radius", base.radius ?? 30),
@@ -547,31 +732,7 @@ function surfacePanel(cmd, { item, face, edit, items, orientation }) {
       requirePart(isSurface(source), "Select a surface body first.");
       fixedInput.source = source;
     }
-    if (cmd === "Knit Surface") {
-      const others = edit
-        ? [base.other]
-        : items.filter((f) => isSurface(f) && f !== item && !f.hidden);
-      requirePart(others.length, "Create a second adjoining surface first.");
-      add("Surfaces to knit", {
-        second: select(
-          "Join with",
-          others.map((f) => f.name),
-        ),
-      });
-      parameters = (v) => {
-        hide = edit ? [] : [item, others[v.second]];
-        return { other: others[v.second] };
-      };
-      info = "Shared boundary vertices must coincide.";
-    } else if (cmd === "Trim Surface") {
-      add("Cutting plane", {
-        axis: select("Normal", axis, base.axis),
-        offset: coord("Coordinate", base.offset ?? 0),
-        reverse: flag("Keep negative side", base.reverse),
-      });
-      if (!edit) hide = [item];
-      info = "Keep the portion on one side of the cutting plane.";
-    } else {
+    {
       const thick = cmd === "Thicken";
       add("Parameters", {
         distance: len(
@@ -580,6 +741,7 @@ function surfacePanel(cmd, { item, face, edit, items, orientation }) {
           thick ? 0.01 : 0,
         ),
         reverse: flag("Reverse direction", base.reverse),
+        ...(thick ? { both: flag("Thicken both sides", base.both) } : {}),
       });
       if (!edit && thick) hide = [item];
       info = thick
@@ -590,6 +752,10 @@ function surfacePanel(cmd, { item, face, edit, items, orientation }) {
   return {
     groups,
     info,
+    visible: (v) => ({
+      ...(v.both != null && v.height2 != null ? { height2: v.both && !v.mid, both: !v.mid } : {}),
+      ...(v.profileSketch != null ? { radius: !v.profileSketch } : {}),
+    }),
     plan: (v) => {
       const result = { ...base, ...fixedInput, ...v, ...parameters(v) };
       return { items: [result], hide };
@@ -950,7 +1116,7 @@ export function featurePanel(cmd, ctx) {
     return sheetPanel(cmd, ctx);
   if (
     cmd === "Shut-off Surfaces" ||
-    specialtyTabs.Surfaces.split(",").includes(cmd)
+    (specialtyTabs.Surfaces.split(",").includes(cmd) && specialtyCommands.has(cmd))
   )
     return surfacePanel(cmd, ctx);
   if (specialtyTabs["Mold Tools"].split(",").includes(cmd))

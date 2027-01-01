@@ -8548,6 +8548,7 @@ function workshopContext(command, f, index, edit) {
         orientation: selectedPlane
           ? Math.max(0, ["Top", "Front", "Right"].indexOf(plane))
           : 0,
+        planes: (doc.planes || []).map((p) => ({ name: p.name, matrix: profileFrame({ plane: p.base, planeOffset: p.support ? 0 : p.offset, support: p.support }).toArray() })),
         unit: activeUnit(),
         camera,
         orbit,
@@ -8608,8 +8609,10 @@ function workshopContext(command, f, index, edit) {
               if (result.items[0].ops?.length) expandedNodes.add("feat-" + index);
               if (f.type === "SheetMetal") expandedNodes.add("feat-" + sel);
             } else {
-              if(result.items[0]?.type==="Form")
-                for(const parent of result.hide||[])featureId(doc,parent);
+              // Parents keep an id so that later edits to them reach this feature.
+              for (const part of result.items)
+                for (const parent of [part.source, part.other, part.profile, part.tool, part.stock, part.section, ...(part.sections || []), ...(part.others || [])])
+                  if (parent && doc.items.includes(parent)) featureId(doc, parent);
               const added = structuredClone(result.items);
               for (const source of result.hide || []) source.hidden = true;
               for (const part of added) {
