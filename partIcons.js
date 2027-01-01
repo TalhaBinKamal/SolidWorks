@@ -40,6 +40,7 @@ export const partIcons = {
   "Convert Selected Edges":
     rectangle + path("M7 6 27 6", "#e78512", 3) + green("M13 15 18 20 28 9"),
   "Midpoint Line": path("M3 25L26 4") + dot(14, 15),
+  "3D Sketch": path("M4 24 12 18V6L26 10") + dot(4, 24) + dot(12, 18) + dot(12, 6) + dot(26, 10),
   Point: path("M7 7 23 23M7 23 23 7") + dot(15, 15),
   "3 Point Corner Rectangle": rectangle + dot(3, 23) + dot(7, 6) + dot(27, 6),
   "3 Point Center Rectangle": rectangle + dot(15, 15) + dot(7, 6),

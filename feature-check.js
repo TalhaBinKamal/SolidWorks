@@ -642,6 +642,7 @@ try {
   await click("Block");
   await ok();
   await more("Reference Plane", "Reference Axis");
+  await p.selectOption('#prop-form [name="type"]', { label: "Coordinates" });
   await p.fill('[name="p0"]', "15");
   await ok();
   assert.ok(await p.isVisible('[data-act="datum:0"]'));

@@ -41,6 +41,11 @@ export function references(doc) {
   }
   for (const p of doc.planes || []) walk(p, null, Infinity);
   for (const d of doc.datums || []) walk(d, null, Infinity);
+  for (const owner of doc.dimxpert?.features || [])
+    if (owner.ref.rid) out.push({ owner, key: "ref", ref: owner.ref, home: null, before: Infinity });
+  for (const owner of doc.mates || [])
+    for (const [key, ref] of owner.refs.entries())
+      if (ref.rid) out.push({ owner, key, ref, home: null, before: Infinity });
   return out;
 }
 
@@ -192,6 +197,26 @@ function pointMotion(a, b, p) {
   return new M().makeTranslation(s.x, s.y, s.z);
 }
 
+// A body that was only placed somewhere else carries all its faces along.
+const unplaced = (f) => ({
+  ...f,
+  x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0,
+  name: 0, sketchName: 0, hidden: 0, color: 0, fixed: 0, suppressed: 0,
+  positions: f.positions?.length, normals: f.normals?.length, indices: f.indices?.length,
+  faceEnds: f.faceEnds?.length,
+  ops: f.ops?.map((op) => ({ ...op, item: unplaced(op.item) })),
+});
+function rigidMotion(a, b) {
+  if (JSON.stringify(unplaced(a)) !== JSON.stringify(unplaced(b))) return null;
+  const delta = pose(b).multiply(pose(a).invert());
+  const same = (p, q) => {
+    const d = pose(q).multiply(pose(p).invert());
+    return d.elements.every((x, i) => Math.abs(x - delta.elements[i]) < (i > 11 ? 1e-4 : 1e-7)) &&
+      (p.ops || []).every((op, k) => same(op.item, q.ops[k].item));
+  };
+  return same(a, b) ? delta : null;
+}
+
 // Returns the motion of one reference between two states, or null if lost.
 function motion(ref, where, oldBody, newBody, before) {
   if (!newBody || newBody.suppressed) return null;
@@ -200,6 +225,8 @@ function motion(ref, where, oldBody, newBody, before) {
   if (still(a) === still(b) && JSON.stringify(a.support) === JSON.stringify(b.support) &&
       JSON.stringify(pose(a)) === JSON.stringify(pose(b)))
     return identity;
+  const whole = rigidMotion(a, b);
+  if (whole) return whole;
   const plane = planeOf(where);
   const list = components(a),
     next = new Map(components(b).map((c) => [c.key, c]));
@@ -331,7 +358,7 @@ function followReferences(doc, before, edited) {
 // Values that a feature derives from its references.
 export function resolve(f, key) {
   const ref = f[key];
-  if (!ref) return;
+  if (!ref) return; // Mates read their references directly.
   const m = matrix(ref.matrix);
   const axis = new V().setFromMatrixColumn(m, 2).normalize(),
     origin = new V().setFromMatrixPosition(m);
@@ -485,7 +512,7 @@ export const lostReference = (f) =>
 
 // Rebuild everything that depends on an edit: picked faces, linked copies and
 // feature inputs. Each can move the next, so repeat until nothing changes.
-export function propagate(doc, beforeText) {
+export function propagate(doc, beforeText, settle) {
   const before = JSON.parse(beforeText),
     edited = new Set(),
     changed = new Set(),
@@ -498,7 +525,9 @@ export function propagate(doc, beforeText) {
   }
   for (let pass = 0; pass < 12; pass++) {
     for (const f of updateFeatures(doc, beforeText, synced)) changed.add(f);
-    if (!followReferences(doc, before, edited)) break;
+    const moved = followReferences(doc, before, edited);
+    // Mates place components once every picked face is up to date.
+    if (!settle?.(doc) && !moved) break;
   }
   return [...changed];
 }

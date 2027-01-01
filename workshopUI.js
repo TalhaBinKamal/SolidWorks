@@ -9,11 +9,11 @@ import { threadLines } from "./holeWizard";
 import { geometry, massProperties } from "./model";
 
 export function decorations(obj, f) {
-  if (f.type === "SheetMetal" && (f.flat || f.bends.some((b) => b?.unfolded))) {
+  if (f.type === "SheetMetal" && (f.flat || [...f.bends, ...(f.folds || [])].some((b) => b?.unfolded))) {
     const frame = profileFrame(f).multiply(sheetFrame(f));
     const points = [];
-    for (const { a, b, edge } of sheetLayout(f).bends) {
-      if (!f.flat && !f.bends[edge].unfolded) continue;
+    for (const { a, b, edge, fold } of sheetLayout(f).bends) {
+      if (!f.flat && !(fold == null ? f.bends[edge] : f.folds[fold]).unfolded) continue;
       for (const h of [1, -1])
         for (const p of [a, b])
           points.push(
@@ -119,7 +119,7 @@ export function openWorkshop(cmd, ctx) {
     const flat = !item.flat;
     ctx.change(() => {
       item.flat = flat;
-      item.bends.forEach((b) => {
+      [...item.bends, ...(item.folds || [])].forEach((b) => {
         if (b) b.unfolded = false;
       });
     }, true);
@@ -207,6 +207,7 @@ export function openWorkshop(cmd, ctx) {
         visible("reverse", !!raw.ribPath);
         visible("width", !raw.ribPath);
       }
+      for (const [k, on] of Object.entries(panel.visible?.(raw) || {})) visible(k, on);
       if (raw.profileIndex != null) visible("radius", !raw.profileIndex);
       if (raw.helix != null) {
         for (const k of ["coil", "turns", "pitch", "clockwise"])
@@ -221,8 +222,11 @@ export function openWorkshop(cmd, ctx) {
         visible("radius", raw.outline === 1);
       }
       if (raw.section != null) {
-        visible("height", !roundSection(raw.section));
-        visible("wall", raw.section < 5);
+        const custom = !raw.size;
+        visible("size", form.elements.size?.options.length > 1);
+        visible("width", custom);
+        visible("height", custom && !roundSection(raw.section));
+        visible("wall", custom && raw.section < 5);
       }
       if (raw.block != null) visible("margin", raw.block === 0);
       for (const [k, on] of Object.entries(panel.visible?.(raw) || {})) visible(k, on);
@@ -393,6 +397,10 @@ export function openWorkshop(cmd, ctx) {
   );
   const setFields = (fields) => {
     for (const [key, value] of Object.entries(fields)) {
+      if (key === "sizeOptions") {
+        form.elements.size.replaceChildren(...value.map((t, i) => new Option(t, i)));
+        continue;
+      }
       const input = form.elements.namedItem(key);
       if (!input) continue;
       if (input.type === "checkbox") input.checked = value;
@@ -409,13 +417,19 @@ export function openWorkshop(cmd, ctx) {
       setFields(panel.pickReference(ref, lastValues));
       form.oninput();
     }, true);
-  if (panel.onSelect?.edge) {
-    const inverse = profileFrame(item).multiply(sheetFrame(item)).invert();
+  if (panel.onSelect?.edge || panel.toggleEdge) {
+    const sheet = panel.sheet || item;
+    const inverse = profileFrame(sheet).multiply(sheetFrame(sheet)).invert();
     ctx.setEdgePicker((world) => {
       const point = world.clone().applyMatrix4(inverse);
-
+      const edge = nearestEdge(sheet, point);
+      if (panel.toggleEdge) {
+        const box = form.elements[panel.toggleEdge(edge)];
+        if (box) box.click();
+        return;
+      }
       const e = form.elements.edge;
-      e.value = nearestEdge(item, point);
+      e.value = panel.edges ? panel.edges.indexOf(edge) : edge;
       e.dispatchEvent(new Event("input", { bubbles: true }));
     });
   }

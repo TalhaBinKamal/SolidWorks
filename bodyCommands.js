@@ -11,7 +11,6 @@ const moving = ["Move/Copy", "Move Component", "Rotate Component"];
 export const bodyCommands = new Set([
   ...Object.keys(dimensions),
   ...moving,
-  "Mate",
   "Combine",
   "Subtract",
 ]);
@@ -206,45 +205,6 @@ function movePanel(cmd, bodies, base, names) {
 }
 const booleans = ["Add", "Subtract", "Common"];
 
-function alignMate(part, target, v, pair, bounds) {
-  if (v.align === 3) {
-    const [a, b] = pair;
-    requirePick(
-      a && b && pair[0].item === part && pair[1].item === target,
-      "Pick a planar face on each body.",
-    );
-    const moved = structuredClone(part);
-    const n = new V().fromArray(b.support.matrix, 8);
-    const origin = new V().fromArray(a.support.matrix, 12);
-    const delta = new V().fromArray(b.support.matrix, 12).sub(origin);
-    rotateBy(
-      moved,
-      new T.Quaternion().setFromUnitVectors(
-        new V().fromArray(a.support.matrix, 8),
-        n.clone().negate(),
-      ),
-      origin,
-    );
-    offset(moved, n.clone().multiplyScalar(delta.dot(n) + v.offset));
-    return moved;
-  }
-  const a = bounds(part),
-    b = bounds(target),
-    k = "xyz"[v.axis];
-  const moved = structuredClone(part);
-  translate(
-    moved,
-    v.axis,
-    v.offset +
-      [
-        b.max[k] - a.min[k],
-        b.min[k] - a.max[k],
-        (b.min[k] + b.max[k] - a.min[k] - a.max[k]) / 2,
-      ][v.align],
-  );
-  return moved;
-}
-
 export function bodyPanel(cmd, items, seed, bounds, edit = false) {
   if (Object.hasOwn(dimensions, cmd))
     return primitivePanel(cmd, items, edit ? seed : null);
@@ -254,8 +214,7 @@ export function bodyPanel(cmd, items, seed, bounds, edit = false) {
       !(f.type === "Sketch" && !f.depth && !f.revolve) &&
       !isSurface(f),
   );
-  const mate = cmd === "Mate",
-    move = moving.includes(cmd);
+  const move = moving.includes(cmd);
   requirePick(
     bodies.length >= (move ? 1 : 2),
     move ? "Show a solid to move." : "Show at least two solid bodies.",
@@ -263,49 +222,30 @@ export function bodyPanel(cmd, items, seed, bounds, edit = false) {
   const names = bodies.map((f) => f.name);
   const base = Math.max(0, bodies.indexOf(seed));
   if (move) return movePanel(cmd, bodies, base, names);
-  const pair = [],
-    extra = [];
+  const extra = [];
   return {
-    onSelect: mate
-      ? undefined
-      : {
-          addTool(i) {
-            const b = bodies[i - 1];
-            if (b && !extra.includes(b)) extra.push(b);
-            return { addTool: 0 };
-          },
-        },
-    info: mate
-      ? "Pick a planar face on the moving part, then a planar face on the target. The one-time alignment preserves the offset."
-      : "Choose the main body, then pick a second body in the graphics area. Switch the active selection to change the main body.",
+    onSelect: {
+      addTool(i) {
+        const b = bodies[i - 1];
+        if (b && !extra.includes(b)) extra.push(b);
+        return { addTool: 0 };
+      },
+    },
+    info: "Choose the main body, then pick a second body in the graphics area. Switch the active selection to change the main body.",
     groups: [
       {
-        title: mate ? "Mate Selections" : "Bodies to " + cmd,
+        title: "Bodies to " + cmd,
         fields: {
           choosing: list(
             "Pick",
-            mate ? ["Moving face", "Target face"] : ["Main body", "Tool body"],
-            mate || !bodies.includes(seed) ? 0 : 1,
+            ["Main body", "Tool body"],
+            bodies.includes(seed) ? 1 : 0,
           ),
-          body: list(mate ? "Moving body" : "Main body", names, base),
-          tool: list(mate ? "Target" : "Tool body", names, base === 0 ? 1 : 0),
+          body: list("Main body", names, base),
+          tool: list("Tool body", names, base === 0 ? 1 : 0),
         },
       },
-      mate
-        ? {
-            title: "Alignment",
-            fields: {
-              align: list("Mate type", [
-                "Coincident (+Face)",
-                "Coincident (-Face)",
-                "Center",
-                "Selected faces",
-              ]),
-              axis: list("Alignment axis", ["X", "Y", "Z"]),
-              offset: len("Offset", 0),
-            },
-          }
-        : {
+      {
             title: "Options",
             list: {
               label: "Click to remove this tool body",
@@ -321,15 +261,10 @@ export function bodyPanel(cmd, items, seed, bounds, edit = false) {
             },
           },
     ],
-    pickReference({ item, support }, v) {
+    pickReference({ item }, v) {
       const id = bodies.indexOf(item);
       requirePick(id >= 0, "Choose a visible solid body.");
-      if (mate) {
-        requirePick(support, "Pick a flat face.");
-        pair[v.choosing] = { item, support };
-      }
       return {
-        ...(mate ? { align: 3 } : {}),
         [v.choosing ? "tool" : "body"]: id,
         choosing: v.choosing ? 0 : 1,
       };
@@ -338,13 +273,6 @@ export function bodyPanel(cmd, items, seed, bounds, edit = false) {
       const source = bodies[v.body],
         target = bodies[v.tool];
       requirePick(source !== target, "Select a different second body.");
-      if (mate)
-        return {
-          items: [alignMate(source, target, v, pair, bounds)],
-          replaceBody: source,
-          hide: [source],
-          summary: source.name + " → " + target.name,
-        };
       const kind = v.operation ?? (cmd === "Subtract" ? 1 : 0);
       const tools = [target, ...extra.filter((b) => b !== target && b !== source)];
       const result = {

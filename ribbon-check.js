@@ -252,11 +252,10 @@ try {
   assert.equal(new Set(rows.map((r) => r.t)).size, 12);
   assert.deepEqual(errors, []);
   for (const [parent, names] of Object.entries(flyouts)) {
-    assert.deepEqual(
-      rows.filter((r) => r.parent === parent).map((r) => r.name),
-      names,
-      parent,
-    );
+    const shown = rows.filter((r) => r.parent === parent);
+    assert.ok(shown.length, parent);
+    for (const t of new Set(shown.map((r) => r.t)))
+      assert.deepEqual(shown.filter((r) => r.t === t).map((r) => r.name), names, t + " " + parent);
   }
   const prompts = new Set([
     "Wrap",
@@ -271,17 +270,30 @@ try {
     "Display/Delete Relations",
     "Section Properties",
     "Convert to Sheet Metal",
+    "Lofted Bend",
     "Unfold",
     "Fold",
+    "Flatten",
+    "Offset Surface",
+    "Ruled Surface",
+    "Filled Surface",
+    "End Cap",
+    "Gusset",
+    "Show Tolerance Status",
+    "Delete All Tolerances",
+    "Zoom to Selection",
     "Export Flat DXF",
     "Knit Surface",
     "Clear Analysis",
     "Shut-off Surfaces",
     "Hide/Show",
   ]);
+  const bad = rows.filter((r) => /^(Select |Create |Draw |Add |No )/.test(r.state) && !prompts.has(r.name)).map((r) => r.t + " / " + r.name + ": " + r.state);
+  assert.deepEqual(bad, []);
   for (const { t, name, state } of rows) {
     const label = t + " / " + name;
-    if (["Export STL", "Export Selected STL"].includes(name))
+    if (name === "New Motion Study") assert.match(state, /^Motion Study 1/, label);
+    else if (["Export STL", "Export Selected STL"].includes(name))
       assert.match(state, /^download .+\.stl$/i, label);
     else if (
       !/^(panel|toggle|choice|dialog|model|sketch|plane|measure|download .+|redraw|picker|drawer|view)$/.test(

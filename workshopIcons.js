@@ -24,6 +24,17 @@ const frame =
   '<g fill="none" stroke-linejoin="round"><path d="M3 8 15 3 27 8 15 14Z M3 8V22L15 28 27 22V8M15 14V28M15 3V16L3 22M15 16L27 22" stroke="#365678" stroke-width="3"/><path d="M3 8 15 3 27 8 15 14Z M3 8V22L15 28 27 22V8M15 14V28M15 3V16L3 22M15 16L27 22" stroke="#b0cfed" stroke-width="1.3"/></g>';
 const icons = {
   "Base Flange/Tab": plate + flange,
+  "Weld Bead":
+    plate + '<path d="M14 11V2l14 5v9Z" fill="url(#sw-gold)"/><path d="M12 13q-1-4 3-3 0-1 2 0 1-1 3 1 1-1 3 1 2-1 3 1 3 0 2 3l-4 2Z" fill="#8d9299" stroke="#4b4f55" stroke-width=".8"/>',
+  "Lofted Bend":
+    '<path d="M2 22Q3 8 12 9T22 3l6 4Q20 14 15 15T9 27Z" fill="url(#sw-gold)"/><path d="M2 22Q3 8 12 9T22 3M9 27q-1-11 6-12T28 7" fill="none" stroke="#245889" stroke-width="1.5"/>',
+  "Miter Flange":
+    plate +
+    '<path d="M14 11V3l14 5v8Z" fill="url(#sw-gold)"/><path d="M2 17V9l12-6v8Z" fill="#ffe798"/><path d="M14 11V3" stroke="#cf301a" stroke-width="1.6"/>' + arrow,
+  Jog:
+    '<path d="M2 21 10 17V9l12-6 6 3-11 6v8L8 25Z" fill="url(#sw-gold-top)"/><path d="M10 17V9l7 3v8Z" fill="url(#sw-gold)"/><path d="M23 12v11m-3-8 3-3 3 3m-6 5 3 3 3-3" stroke="#2066bc" stroke-width="1.6" fill="none"/>',
+  "Sketched Bend":
+    plate + '<path d="M14 18 9 5l9-3 10 14Z" fill="url(#sw-gold)"/><path d="M8 20 21 14" stroke="#cf301a" stroke-width="1.6" stroke-dasharray="3 2"/>',
   Hem:
     plate +
     '<path d="M3 17Q0 12 4 10l13-6q4-1 6 3l-13 6-6-2 3 6Z" fill="url(#sw-gold)"/>',
@@ -59,6 +70,25 @@ const icons = {
   "Knit Surface":
     surface +
     '<path d="M15 10 11 22m1-10 6 2m-7 1 6 2m-7 1 6 2" stroke="#187948" stroke-width="1.5"/>',
+  "Boundary Surface": blue + up,
+  "Filled Surface": surface + '<circle cx="15" cy="14" r="4" fill="#58bf68" stroke="#187948"/>',
+  "Ruled Surface": surface + '<path d="M6 6V1m6 4V0m6 4V0" stroke="#c73525" stroke-width="1.8"/>',
+  "Extend Surface": surface + '<path d="M19 22h9m-4-4 4 4-4 4" stroke="#218442" stroke-width="2" fill="none"/>',
+  "Delete Face": block + '<path d="M17 15 28 26M17 26 28 15" stroke="#c73525" stroke-width="3"/>',
+  "Thickened Cut": block + cut,
+  "Cut With Surface": block + surface,
+  "Undercut Analysis": block + '<path d="M3 20h12v6H3Z" fill="#ec5448"/>' + up,
+  "Thickness Analysis": '<path d="M4 5h22v6H4Zm0 14h22v6H4Z" fill="#9db8dc" stroke="#22539a"/><path d="M15 12v6m-3-3 3 3 3-3m-6 0 3-3 3 3" stroke="#c73525" fill="none" stroke-width="1.6"/>',
+  "Symmetry Check": '<path d="M12 6 3 24h9Z" fill="#58bf68"/><path d="M18 6l9 18h-9Z" fill="#9db8dc"/><path d="M15 2v26" stroke="#22539a" stroke-dasharray="3 2"/>',
+  "Clearance Verification": '<path d="M2 8h9v14H2Zm17 0h9v14h-9Z" fill="#9db8dc" stroke="#22539a"/><path d="M11 15h8m-6-2-2 2 2 2m4-4 2 2-2 2" stroke="#c73525" fill="none" stroke-width="1.6"/>',
+  Sensor: '<circle cx="15" cy="15" r="11" fill="#fff" stroke="#22539a" stroke-width="2"/><path d="M15 15 21 8" stroke="#c73525" stroke-width="2.4"/><circle cx="15" cy="15" r="2.4" fill="#22539a"/>',
+  "Auto Dimension Scheme": block + '<path d="M2 27h26M2 24v5m26-5v5" stroke="#c73525" stroke-width="1.8"/>',
+  "Location Dimension": '<path d="M4 4v22M26 4v22M4 15h22m-18-3-4 3 4 3m14-6 4 3-4 3" stroke="#22539a" fill="none" stroke-width="1.9"/>',
+  "Size Dimension": '<circle cx="15" cy="15" r="9" fill="#dbe8f8" stroke="#22539a" stroke-width="2"/><path d="M6 24 24 6" stroke="#c73525" stroke-width="2"/>',
+  Datum: '<path d="M8 4h14v12H8Z" fill="#fff" stroke="#22539a" stroke-width="2"/><path d="M12 14 15 6l3 8m-5-3h4M15 16v5M10 27l5-6 5 6Z" stroke="#22539a" fill="#22539a" stroke-width="1.5"/>',
+  "Geometric Tolerance": '<path d="M2 9h26v12H2ZM11 9v12M20 9v12" fill="#fff" stroke="#22539a" stroke-width="1.8"/><circle cx="6.5" cy="15" r="2.5" fill="none" stroke="#c73525" stroke-width="1.5"/><path d="M6.5 11v8M3 15h7" stroke="#c73525"/>',
+  "Show Tolerance Status": '<path d="M3 6h7v18H3Z" fill="#58bf68"/><path d="M11 6h7v18h-7Z" fill="#f2cf35"/><path d="M19 6h7v18h-7Z" fill="#ec5448"/>',
+  "Delete All Tolerances": '<path d="M2 9h26v12H2ZM11 9v12" fill="#fff" stroke="#7b8795" stroke-width="1.8"/><path d="M8 4 24 26M24 4 8 26" stroke="#c73525" stroke-width="2.6"/>',
   Thicken: blue + surface,
   "Draft Analysis":
     '<path d="M9 6 2 21l13 6V11Z" fill="#58bf68"/><path d="M15 11v16l13-6-6-15Z" fill="#ec5448"/><path d="M9 6 15 3l7 3-7 5Z" fill="#ffda3d"/>' +

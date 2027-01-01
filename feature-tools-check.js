@@ -370,6 +370,7 @@ try {
     await view(7);
     await view(5);
     await at(50, 50);
+    await field("merge").uncheck();
     await ok();
     near((await items())[1].depth, 40);
     await click("id0");
@@ -444,6 +445,40 @@ try {
     const wrapped = (await items()).at(-1);
     assert.equal(wrapped.command, "Wrap");
     assert.ok(volumeOf(wrapped) > 0);
+  });
+
+  await step("reference axes and points from picks", async () => {
+    await block(80, 30, 60);
+    await view(5);
+    const k = 0.68 * Math.min(gl.width / 80, gl.height / 60);
+    const datum = async () => (await doc()).datums.at(-1);
+    const same = (a, b, label) => a.forEach((x, i) => near(x, b[i], 0.01, label));
+    await more("Reference Plane", "Reference Axis");
+    await choose("type", "Two Planes");
+    assert.ok(await disabled());
+    await choose("plane1", "Front");
+    await choose("plane2", "Right");
+    await ok();
+    same((await datum()).direction.map(Math.abs), [0, 1, 0], "two planes");
+    await more("Reference Plane", "Reference Axis");
+    await choose("type", "Two Points/Vertices");
+    await at(-40 * k + 2, 30 * k - 2);
+    assert.ok(await disabled());
+    await at(40 * k - 2, -30 * k + 2);
+    await ok();
+    same((await datum()).direction.map(Math.abs), [0.8, 0, 0.6], "two points");
+    await more("Reference Plane", "Reference Point");
+    await choose("type", "Center of Face");
+    await at(60, 40);
+    await ok();
+    same((await datum()).center, [0, 15, 0], "center of face");
+    await more("Reference Plane", "Reference Point");
+    await choose("type", "Along Edge");
+    await field("percent").fill("25");
+    await at(30, 30 * k - 1);
+    await ok();
+    const c = (await datum()).center;
+    same([Math.abs(c[0]), c[1], c[2]], [20, 15, -30], "along edge");
   });
   assert.deepEqual(errors, []);
   console.log(done.length + " feature workflows passed: " + done.join(", ") + ".");

@@ -84,7 +84,7 @@ export function patternCommand(cmd, f, { size, box, datums = [], sketches, opInd
     ? sketches.filter((s) =>
         fill
           ? extractSketchShapes(s).length
-          : s.entities.some((e) => !e.construction &&
+          : (curve && s.space) || s.entities.some((e) => !e.construction &&
               (curve ? ["line", "arc", "spline"] : ["point", "circle"]).includes(e.kind)))
     : [];
   if (driven) {
