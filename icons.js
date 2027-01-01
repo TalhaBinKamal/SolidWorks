@@ -544,6 +544,15 @@ const ICONS = {
 
   // Standard Views
   Isometric: BLUE_CUBE,
+  Dimetric: BLUE_CUBE,
+  Trimetric: BLUE_CUBE,
+  HLR: `<path d="M4 10 15 5 26 10V21L15 26 4 21Z" fill="#fff" stroke="#2c5385" stroke-width="1.5"/><path d="M4 10 15 15 26 10M15 15V26" fill="none" stroke="#2c5385" stroke-width="1.5"/>`,
+  HLV: `<path d="M4 10 15 5 26 10V21L15 26 4 21Z" fill="#fff" stroke="#2c5385" stroke-width="1.5"/><path d="M4 21 15 16 26 21M15 5V16" fill="none" stroke="#9aa5b1" stroke-width="1.3"/><path d="M4 10 15 15 26 10M15 15V26" fill="none" stroke="#2c5385" stroke-width="1.5"/>`,
+  Shadows: `<ellipse cx="18" cy="24" rx="10" ry="3.5" fill="#9aa5b1"/><path d="M6 9 14 5 22 9V19L14 23 6 19Z" fill="url(#sw-blue)" stroke="#1d5ca8"/>`,
+  "Zoom to Selection": `<circle cx="12" cy="12" r="8" fill="#eef5fc" stroke="#2c5385" stroke-width="2"/><path d="M18 18 27 27" stroke="#2c5385" stroke-width="3"/><path d="M8 12 12 9 16 12 12 15Z" fill="#ffd666" stroke="#855e14"/>`,
+  Back: `<rect x="5" y="5" width="20" height="20" fill="#d8ecff" stroke="#1d5ca8" stroke-width="1.4" stroke-dasharray="3 2"/><path d="M25 5 5 25" stroke="#1d5ca8"/>`,
+  Left: `<rect x="5" y="5" width="20" height="20" fill="#d8ecff" stroke="#1d5ca8" stroke-width="1.4" stroke-dasharray="3 2"/><path d="M5 15H25" stroke="#1d5ca8"/>`,
+  Bottom: `<rect x="5" y="5" width="20" height="20" fill="#d8ecff" stroke="#1d5ca8" stroke-width="1.4" stroke-dasharray="3 2"/><path d="M15 5V25" stroke="#1d5ca8"/>`,
   Front: `<rect x="5" y="5" width="20" height="20" fill="#d8ecff" stroke="#1d5ca8" stroke-width="1.4"/><rect x="5" y="5" width="20" height="20" fill="url(#sw-blue)" fill-opacity=".6"/>`,
   Top: `<polygon points="4,12 15,6 26,12 15,18" fill="url(#sw-blue)" stroke="#1d5ca8" stroke-width="1.3"/><path d="M4,12 V20 L15,26 L26,20 V12" fill="none" stroke="#7c96b8" stroke-width="1.2"/>`,
   Right: `<polygon points="15,6 26,11 26,22 15,27" fill="url(#sw-blue)" stroke="#1d5ca8" stroke-width="1.3"/><path d="M15,6 L4,11 V22 L15,27" fill="none" stroke="#7c96b8" stroke-width="1.2"/>`,

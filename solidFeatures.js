@@ -24,6 +24,7 @@ import {
 import { supportFromHit } from "./faces";
 import { meshOf, triangles } from "./surfaces";
 import { distance, offsetChain } from "./sketchCurves";
+import { geometry } from "./model";
 
 const V = T.Vector3,
   P = T.Vector2,
@@ -649,6 +650,8 @@ export function formPanel(command, { items, item, edit, face }) {
   const labels = (list) => list.map((s) => s.name);
   const pos = (list) => Math.max(0, list.indexOf(item));
   const cut = command.endsWith(" Cut");
+  // Built from sketches, rather than from the sample profiles of a new part.
+  const driven = () => sketches.length > 0;
   const make = (v, parts = {}) => ({
     ...base,
     type: "Form",
@@ -1107,7 +1110,7 @@ export function formPanel(command, { items, item, edit, face }) {
               merge: flag(
                 "merge",
                 "Merge result",
-                (command === "Rib" && (!!item?.support || paths.length > 0)) ||
+                (command === "Rib" ? !!item?.support || paths.length > 0 : driven()) ||
                   solids.some((s) => s.cadId && s.cadId === (item?.support?.body ?? null)),
               ),
             }
@@ -1138,12 +1141,19 @@ export function formPanel(command, { items, item, edit, face }) {
         return pickProfile(picked, v);
       }),
     plan(v) {
-      const parts = resolve(v),
-        source = edit
+      const parts = resolve(v);
+      let source = edit
           ? base.source
           : cut || v.merge
             ? solids[v.target]
             : undefined;
+      // Merge result joins a body the feature touches. Without one, the
+      // feature stays a body of its own.
+      if (source && !edit && !cut && command !== "Rib" && driven()) {
+        const box = bounds(geometry(make(v, { ...parts, source: undefined, cut: false }))).expandByScalar(1e-4);
+        const touches = (s) => bounds(geometry(s)).intersectsBox(box);
+        if (!touches(source)) source = solids.find(touches);
+      }
       return {
         items: [make(v, { ...parts, source, cut })],
         hide: edit

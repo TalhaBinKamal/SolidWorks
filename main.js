@@ -37,6 +37,7 @@ import { openIges } from "./iges";
 import { sensorStatus, sensorDialog } from "./measureSensors";
 import { openMeasure } from "./measure";
 import { sheetDimensionEdit, sheetPick, sheetSketch, sheetPreview, deleteSheetEntity, referenceView } from "./sheetDimensions";
+import { axisTypes, pointTypes, picksNeeded, usable, axisFrom, pointFrom } from "./datums";
 import * as sheetViews from "./drawingCommands";
 import { attach as attachToView, byId, dragged, midOf, viewAt } from "./drawingViews";
 import { annotation, balloonShapes } from "./drawingSymbols";
@@ -562,7 +563,7 @@ function beginOrbit() {
 }
 
 const VIEW_VECTORS = {
-  Isometric: [1, 0.82, 1],
+  Isometric: [1, 1, 1],
   Trimetric: [0.85, 0.62, 1.15],
   Dimetric: [1, 0.52, 1],
   Front: [0, 0, 1],
@@ -704,7 +705,15 @@ function editDatum(axis, index = -1) {
           },
         ]),
       );
+  const types = axis ? axisTypes : pointTypes, typed = types.length - 1;
+  const principal = ["Front", "Top", "Right", ...(doc.planes || []).map((p) => p.name)];
+  const planes = () => ({ options: ["Pick in view", ...principal], value: 0 });
   const groups = [
+    ...(prev ? [] : [{ title: "Selections", fields: {
+      type: { label: "Type", options: types, value: selectedFace ? typed : 0 },
+      ...(axis ? { plane1: { label: "First plane", ...planes() }, plane2: { label: "Second plane", ...planes() } }
+        : { percent: { label: "Along edge (%)", value: 50, min: 0, max: 100 } }),
+    } }]),
     { title: "Location", fields: group("p", start, unit.factor) },
   ];
   if (axis)
@@ -722,7 +731,26 @@ function editDatum(axis, index = -1) {
     direction: axis ? [v.v0, v.v1, v.v2] : null,
     hidden: v.hidden,
   });
-  let link = null;
+  let link = null, picks = [], lastType = selectedFace ? typed : 0;
+  const plane = (i) => {
+    const name = principal[i - 1], cp = doc.planes?.find((p) => p.name === name);
+    return { support: { matrix: profileFrame(cp ? { plane: cp.base, planeOffset: cp.offset, support: cp.support } : { plane: name }).toArray() }, planeName: name };
+  };
+  // Work the reference out from the picks and show it as coordinates.
+  const solve = (v) => {
+    if (v.type == null || v.type === typed) return true;
+    const chosen = axis && v.type === 1 ? [v.plane1 ? plane(v.plane1) : picks[0], v.plane2 ? plane(v.plane2) : picks[v.plane1 ? 0 : 1]] : picks;
+    const count = picksNeeded(axis, v.type);
+    if (chosen.filter(Boolean).length < count) return false;
+    const made = axis ? axisFrom(v.type, chosen) : { center: pointFrom(v.type, chosen, v) };
+    "012".split("").forEach((k) => {
+      propForm.elements["p" + k].value = +(made.center.toArray()[k] * unit.factor).toPrecision(8);
+      if (axis) propForm.elements["v" + k].value = +made.direction.toArray()[k].toPrecision(8);
+      v["p" + k] = +propForm.elements["p" + k].value;
+      if (axis) v["v" + k] = +propForm.elements["v" + k].value;
+    });
+    return true;
+  };
   const clear = () => {
     previewGroup.children.forEach((o) => {
       o.geometry.dispose();
@@ -755,8 +783,27 @@ function editDatum(axis, index = -1) {
       onCleanup() { setReferencePicker(null); clear(); },
       onPreview(v) {
         clear();
+        const info = propForm.querySelector(".pm-info"), form = propForm.elements;
+        if (v.type != null) {
+          if (v.type !== lastType) [picks, link, lastType] = [[], null, v.type];
+          const show = (key, on) => { if (form[key]) form[key].closest(".pm-row").hidden = !on; };
+          show("plane1", v.type === 1);
+          show("plane2", v.type === 1);
+          show("percent", v.type === 5);
+          for (const el of form) if (/^[pv][012]$/.test(el.name)) el.readOnly = v.type !== typed;
+        }
+        let waiting = false, problem = "";
+        try {
+          waiting = !solve(v);
+        } catch (error) {
+          problem = error.message;
+          picks = picks.slice(0, 1);
+        }
+        info.textContent = problem || (waiting
+          ? `${types[v.type]}: pick ${picksNeeded(axis, v.type) - picks.length} more.`
+          : "Pick a vertex, edge, circular rim or face to set the reference.");
         const ref = value(v);
-        const invalid = axis && !Math.hypot(...ref.direction);
+        const invalid = waiting || !!problem || (axis && !Math.hypot(...ref.direction));
         propForm.querySelector(".pm-ok").disabled = invalid;
         if (!invalid && !v.remove && !v.hidden)
           previewGroup.add(datumVisual(ref, 95));
@@ -764,7 +811,24 @@ function editDatum(axis, index = -1) {
       },
     },
   );
-  setReferencePicker(({hit, edge, support, vertex, patch, item}) => {
+  setReferencePicker((picked) => {
+    const {hit, edge, support, vertex, patch, item} = picked;
+    const type = propForm.elements.type ? +propForm.elements.type.value : typed;
+    if (type !== typed) {
+      const full = picksNeeded(axis, type);
+      const list = picks.length >= full ? [] : picks;
+      const bad = usable(axis, type, picked, list.length);
+      if (bad) return notice(bad);
+      // The getters read the model, so keep what they say now.
+      picks = [...list, { edge, support, vertex, patch, item }];
+      link = null;
+      if (full === 1 && (type === 0 || type === 3 || (type === 4 && !axis))) {
+        const made = axis ? axisFrom(type, picks) : { center: pointFrom(type, picks) };
+        const frame = axis ? axisFrame(made.direction, made.center) : new T.Matrix4().setPosition(made.center);
+        link = { item, kind: !axis && type === 4 ? "point" : "axis", center: made.center.toArray(), direction: made.direction?.toArray(), where: { matrix: frame.toArray() } };
+      }
+      return propForm.oninput();
+    }
     let point = hit.point, direction = support?.matrix.slice(8, 11), kind = "plane";
     const cylinder = cylinderAxis(patch);
     if (edge?.ring) {
@@ -1137,6 +1201,8 @@ function rebuild() {
         const baseColor = isHLR || isHLV ? "#f8fafd" : f.color || bodyMat.color;
         const finish = !isHLR && !isHLV && f.sourceAppearance;
         mat = new T.MeshPhongMaterial({
+          // Line styles show flat white faces, whatever the light.
+          emissive: isHLR || isHLV ? 0xffffff : 0x000000,
           color: baseColor,
           specular:
             finish ? new T.Color().setScalar(finish.specular * 0.18) : isHLR || isHLV ? 0x000000 : realView ? bodyMat.specular : 0x333a44,
@@ -1145,8 +1211,8 @@ function rebuild() {
           // Keep a pickable mesh while drawing only CAD edges in wireframe.
           colorWrite: !isWire,
           depthWrite: !isWire,
-          transparent: !!(f.transparent || isHLV),
-          opacity: isHLV ? 0.55 : f.transparent ? 1 - (finish?.transparency || 0.52) : 1,
+          transparent: !!f.transparent,
+          opacity: f.transparent ? 1 - (finish?.transparency || 0.52) : 1,
           polygonOffset: true,
           polygonOffsetFactor: 1,
           polygonOffsetUnits: 1,
@@ -1167,6 +1233,14 @@ function rebuild() {
             }),
           ),
         );
+        // Edges behind the faces, in gray.
+        if (isHLV)
+          obj.add(
+            new T.LineSegments(
+              edgeGeom,
+              new T.LineBasicMaterial({ depthFunc: T.GreaterDepth, depthWrite: false, color: 0x9aa5b1 }),
+            ),
+          );
       }
     }
 
@@ -1641,7 +1715,7 @@ const ribbons = {
   Assembly:
     "Insert Part,Mate,Linear Pattern,|,Move Component,Duplicate,Hide/Show,|,Extruded Cut,Reference Plane,Bill of Materials,|,Exploded View,Interference Detection,New Motion Study,Delete",
   Drawing: "New 2D Drawing:DrawingDoc,Make Drawing,|,Section View,Measure,Mass Properties,FileProperties",
-  View: "Isometric,Front,Top,Right,NormalTo,|,Zoom to Fit,Zoom to Area,Previous View,Section View,|,Wireframe,Edges,Hide/Show",
+  View: "Isometric,Trimetric,Dimetric,|,Front,Back,Left,Right,Top,Bottom,NormalTo,|,Zoom to Fit,Zoom to Area,Zoom to Selection,Previous View,Section View,|,Shaded With Edges:Edges,Shaded:PartDoc,Hidden Lines Removed:HLR,Hidden Lines Visible:HLV,Wireframe,Shadows,|,Hide/Show",
 };
 
 const drawingRibbons = {
@@ -1684,6 +1758,10 @@ function renderButtons(list, mode = "") {
         (actName === "Grid Snap" && snap) ||
         (actName === "Edges" && displayStyle === "Shaded With Edges") ||
         (actName === "Wireframe" && displayStyle === "Wireframe") ||
+        (actName === displayStyle) ||
+        (actName === "Hidden Lines Removed" && displayStyle === "HLR") ||
+        (actName === "Hidden Lines Visible" && displayStyle === "HLV") ||
+        (actName === "Shadows" && showShadows) ||
         (actName === "Flatten" && item()?.flat) ||
         (actName === item()?.analysis?.command) ||
         (actName === "Measure" && !!measuring) ||
@@ -7777,7 +7855,7 @@ function editRevolve(f, cut, editing = false, opIndex = -1) {
     },
     midTurn: { label: "Mid plane", type: "checkbox", value: !!f.midTurn },
     ...(canMerge
-      ? { merge: { label: "Merge result", type: "checkbox", value: owner >= 0 } }
+      ? { merge: { label: "Merge result", type: "checkbox", value: true } }
       : {}),
     ...(!editing && targets.length
       ? {
@@ -7817,6 +7895,7 @@ function editRevolve(f, cut, editing = false, opIndex = -1) {
     previewGroup.traverse((o) => o.geometry?.dispose());
     previewGroup.clear();
   };
+  let touched = -1;
   openPropertyManager(
     cut ? "Cut-Revolve" : "Revolve",
     [{ title: "Axis of Revolution and Direction", fields },
@@ -7832,7 +7911,7 @@ function editRevolve(f, cut, editing = false, opIndex = -1) {
           sketchName: f.name,
           name: nextFeatureName(cut ? "Cut-Revolve" : "Revolve"),
         };
-        if (cut || v.merge) combine(targets[v.target], index, cut, profile);
+        if (cut || (v.merge && touched >= 0)) combine(targets[cut ? v.target : touched], index, cut, profile);
         else change(() => Object.assign(f, profile), true);
       }
       tab = "Features";
@@ -7855,9 +7934,12 @@ function editRevolve(f, cut, editing = false, opIndex = -1) {
         try {
           if (!propForm.checkValidity())
             throw Error("Check the axis and angle.");
-          previewGroup.add(
-            new T.Mesh(geometry({ ...f, ...params(v), ops: editing&&opIndex<0?f.ops:[] }), mat),
-          );
+          const made = geometry({ ...f, ...params(v), ops: editing&&opIndex<0?f.ops:[] });
+          previewGroup.add(new T.Mesh(made, mat));
+          if (canMerge) {
+            touched = touchedTarget(made, targets, v.target);
+            if (v.merge && touched >= 0) propForm.elements.target.value = touched;
+          }
           ok.disabled = false;
           msg.textContent =
             (v.angle + (v.midTurn ? 0 : v.angle2)) +
@@ -8011,7 +8093,7 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
               merge: {
                 label: "Merge result",
                 type: "checkbox",
-                value: match >= 0,
+                value: true,
               },
             }
           : {}),
@@ -8130,6 +8212,7 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
   if (editing && !embedded && sourceMesh) sourceMesh.visible = false;
   const fields = propForm.elements;
   const targetOf = (v) => (editing ? sourceIndex : targets[v.target]);
+  let touched = canMerge ? Math.max(0, match) : -1;
   openPropertyManager(
     name,
     groups,
@@ -8146,8 +8229,8 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
           sketchName: f.name,
           name: nextFeatureName(name),
         });
-        if (cut || v.merge) {
-          combine(targets[v.target], sourceIndex, cut, build);
+        if (cut || (v.merge && touched >= 0)) {
+          combine(targets[cut ? v.target : touched], sourceIndex, cut, build);
           expandedNodes.add("feat-" + sel);
           presentFace({}, null, null);
         } else change(() => Object.assign(f, build()), true);
@@ -8223,6 +8306,10 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
               cut,
               item: { ...f, ...params, ops: editing && !embedded ? f.ops : [] },
             });
+            if (canMerge) {
+              touched = touchedTarget(g, targets, v.target);
+              if (v.merge && touched >= 0) fields.target.value = touched;
+            }
             if (cut && !editing) {
               const overlap = new T.Box3()
                 .setFromBufferAttribute(g.attributes.position)
@@ -8255,6 +8342,7 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
           : through
             ? both ? "Through All in both directions." : "Through All · Click the arrow to reverse."
             : grown ? condition + " · Click the arrow to reverse."
+              : canMerge && v.merge && touched < 0 ? "Touches no other body, so it becomes a body of its own."
               : "Drag the arrow to set depth. Click it to reverse.");
         render();
       },
@@ -8305,6 +8393,16 @@ function editExtrusion(f, cut, editing = false, opIndex = -1) {
     fields.depth.focus();
     fields.depth.select();
   }
+}
+// Merge result joins the bodies a new feature touches. A feature that
+// touches nothing stays a body of its own.
+function touchedTarget(g, targets, chosen) {
+  const box = new T.Box3().setFromBufferAttribute(g.attributes.position).expandByScalar(1e-4);
+  const touches = (i) => {
+    const mesh = model.children.find((o) => o.isMesh && o.userData.id === targets[i]);
+    return mesh && box.intersectsBox(new T.Box3().setFromBufferAttribute(mesh.geometry.attributes.position));
+  };
+  return touches(chosen) ? chosen : targets.findIndex((_, i) => touches(i));
 }
 // Shared by extrusions, revolves and sweeps.
 const thinTypes = ["One-Direction", "Mid-Plane", "Two-Direction"];
@@ -9547,7 +9645,31 @@ function act(n) {
     case "NormalTo":
       return normalTo();
     case "Isometric":
-      return fit("Isometric");
+    case "Trimetric":
+    case "Dimetric":
+    case "Back":
+    case "Left":
+    case "Bottom":
+      return fit(n);
+    case "Zoom to Selection": {
+      const mesh = model.children.find((o) => o.isMesh && o.userData.id === sel);
+      if (!mesh) return notice("Select a body or a face to zoom to.");
+      // A stand-in parent, so that the body itself is measured.
+      const only = new T.Group();
+      only.children = [selectedFace?.patch ? new T.Mesh(new T.BufferGeometry().setFromPoints(selectedFace.patch.vertices)) : mesh];
+      return fit(null, only);
+    }
+    case "Shaded With Edges":
+    case "Shaded":
+    case "Hidden Lines Removed":
+    case "Hidden Lines Visible":
+      displayStyle = { "Hidden Lines Removed": "HLR", "Hidden Lines Visible": "HLV" }[n] || n;
+      ui();
+      return rebuild();
+    case "Shadows":
+      showShadows = !showShadows;
+      ui();
+      return rebuild();
     case "Wireframe":
       if (displayStyle === "Wireframe") displayStyle = priorShading;
       else { priorShading=displayStyle; displayStyle="Wireframe"; }

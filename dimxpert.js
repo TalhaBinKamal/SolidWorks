@@ -131,7 +131,7 @@ export function dimxpertCommand(app, name) {
   need(solids.length, "Create or show a solid body first.");
   const factor = app.unit().factor;
   if (name === "Delete All Tolerances") {
-    need(doc.dimxpert, "There are no DimXpert dimensions to delete.");
+    need(doc.dimxpert, "No DimXpert dimensions to delete.");
     return app.change(() => { delete doc.dimxpert; });
   }
   if (name === "Show Tolerance Status") {

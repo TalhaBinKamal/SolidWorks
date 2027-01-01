@@ -13,10 +13,6 @@ const need = (ok, text) => {
   if (!ok) throw Error(text);
 };
 const round = (x) => Math.round(x * 1000) / 1000;
-const iso = (az, el) => {
-  const a = T.MathUtils.degToRad(az), e = T.MathUtils.degToRad(el);
-  return [Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e)];
-};
 // Direction toward the viewer, and up on the sheet.
 export const orientations = {
   Front: [[0, 0, 1], [0, 1, 0]],
@@ -25,9 +21,9 @@ export const orientations = {
   Back: [[0, 0, -1], [0, 1, 0]],
   Left: [[-1, 0, 0], [0, 1, 0]],
   Bottom: [[0, -1, 0], [0, 0, 1]],
-  Isometric: [iso(45, 35.264), [0, 1, 0]],
-  Trimetric: [iso(30, 25), [0, 1, 0]],
-  Dimetric: [iso(20, 20), [0, 1, 0]],
+  Isometric: [[1, 1, 1], [0, 1, 0]],
+  Trimetric: [[0.85, 0.62, 1.15], [0, 1, 0]],
+  Dimetric: [[1, 0.52, 1], [0, 1, 0]],
 };
 export const styles = ["Hidden Lines Removed", "Hidden Lines Visible", "Wireframe"];
 export function axes({ to, up }) {

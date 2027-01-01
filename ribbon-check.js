@@ -279,6 +279,8 @@ try {
     "End Cap",
     "Gusset",
     "Show Tolerance Status",
+    "Delete All Tolerances",
+    "Zoom to Selection",
     "Export Flat DXF",
     "Knit Surface",
     "Clear Analysis",
@@ -289,7 +291,8 @@ try {
   assert.deepEqual(bad, []);
   for (const { t, name, state } of rows) {
     const label = t + " / " + name;
-    if (["Export STL", "Export Selected STL"].includes(name))
+    if (name === "New Motion Study") assert.match(state, /^Motion Study 1/, label);
+    else if (["Export STL", "Export Selected STL"].includes(name))
       assert.match(state, /^download .+\.stl$/i, label);
     else if (
       !/^(panel|toggle|choice|dialog|model|sketch|plane|measure|download .+|redraw|picker|drawer|view)$/.test(

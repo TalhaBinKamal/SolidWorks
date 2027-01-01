@@ -16,7 +16,7 @@ Use Node.js 22.13+ or 24+. Run `npm ci` and `npm run dev`. Run `npm test` to bui
 ## SOLIDWORKS 2014 Interface & Features
 
 - **Startup New SOLIDWORKS Document Dialog**: Just like SOLIDWORKS 2014, launching the app (or choosing `File → New`) presents the 3 document templates — **Part** (`.SLDPRT`), **Assembly** (`.SLDASM`), and **Drawing** (`.SLDDRW` standalone 2D engineering drawing with sheet size selection).
-- **Standalone 2D Engineering Drawing Workspace (`.SLDDRW`)**: Full 2D drafting & detailing directly on ISO/ANSI sheets (`A4`, `A3`, `A2`, `ANSI-A`, `ANSI-B`) with double borders, zone grids, third-angle projection symbol, and editable title blocks. Includes `View Layout`, `Annotation`, and `Sketch` ribbons with Line, Hidden Line, Centerline, Corner/Center Rectangle, Circle (with auto center marks), 3-Point Arc, Straight Slot, Polygon, ANSI31 Area Hatch, Trim Entities, Smart Dimension (linear, aligned, angular, diameter and radius), Note, Balloon, Center Mark, Datum Feature, Section Line, Detail View, BOM Table, optional 3D Model View insertion, and PNG/SVG export.
+- **Standalone 2D Engineering Drawing Workspace (`.SLDDRW`)**: Full 2D drafting & detailing directly on ISO/ANSI sheets (`A4`, `A3`, `A2`, `ANSI-A`, `ANSI-B`) with double borders, zone grids, third-angle projection symbol, and editable title blocks. Includes `View Layout`, `Annotation`, and `Sketch` ribbons with Line, Hidden Line, Centerline, Corner/Center Rectangle, Circle (with auto center marks), 3-Point Arc, Straight Slot, Polygon, ANSI31 Area Hatch, Trim Entities, Smart Dimension (linear, aligned, angular, diameter and radius), and PNG/SVG export. Model views are vector linework at a true scale. See [Drawing views and annotations](#drawing-views-and-annotations).
 - **Menu Bar & Standard Toolbar**: Classic Windows 7 metallic chrome with pinnable `File / Edit / View / Insert / Tools / Window / Help` menus, Quick Access icons (New, Open, Save, Print, Undo, Redo, Select, traffic-light Rebuild, File Properties, Options), Search Commands box, and Help button.
 - **CommandManager & Tabs**: Full-color shaded 2014-style icons across `Features`, `Sketch`, `Evaluate`, `Sheet Metal`, `Surfaces`, `Mold Tools`, `Structure System`, `Weldments`, `DimXpert`, `Assembly`, `Drawing`, and `View`.
 - **FeatureManager Design Tree**: 5 manager tabs (`FeatureManager`, `PropertyManager`, `ConfigurationManager`, `DimXpertManager`, `DisplayManager`), expandable **Display Pane (`>>`)** for per-feature visibility/wireframe/color/transparency, tree filter, collapsible splitter (`F9`), and interactive **Blue Rollback Bar** (`▲`/`▼`) to step through feature history.
@@ -61,7 +61,7 @@ The part CommandManager uses stacked tools and split buttons. Click the small ar
 - Start a feature before selecting geometry, or preselect its input. Click in the graphics area or expand the flyout tree for commands that accept bodies and sketches. With several bodies visible, select the body to modify first. Drag to rotate without adding a selection. Use **Esc** to discard a preview.
 - **Extruded Boss/Base**, **Extruded Cut**, **Revolved Boss/Base** and **Revolved Cut** can start from an existing sketch in the tree. For separate closed regions, use **Selected Contours** to pick inside the sketch or toggle individual contours. A nested hole stays with its outer contour. Clear **Pick in view** to pick a target body under the profile.
 - For **Up to Surface** or **Offset from Surface**, click a planar face parallel to the sketch. The extrusion follows the direction of the picked face and stores its position at selection time. Set a positive clearance to stop short of the face, or negative to extend past it. Reselect the end face if you move the reference body.
-- **Reference Plane** previews an offset from a principal plane or a picked planar face. Select the saved plane in the tree to sketch on it. Pick a straight edge, circular rim or face for a **Reference Axis** or **Reference Point**.
+- **Reference Plane** previews an offset from a principal plane or a picked planar face. Select the saved plane in the tree to sketch on it. **Reference Axis** and **Reference Point** offer the desktop types, such as two planes, two points, center of face, intersection, projection and a position along an edge.
 
 - **Revolved Boss/Base** and **Revolved Cut** accept a horizontal, vertical or sketched centerline axis. Set a partial or full turn and optionally reverse it or center it on the sketch plane. A partial turn has closed ends. Use **Edit Feature** to change the axis or angle.
 - For **Swept Boss/Base** or **Swept Cut**, draw an open path and optionally a separate closed profile. The sweep centers its section normal to the path and interpolates through the path points. With no path sketch, use the spline controls or enable **Helical path** to set pitch, radius, turns and handedness.
@@ -74,7 +74,8 @@ The part CommandManager uses stacked tools and split buttons. Click the small ar
 - Use **Linear Pattern** for a grid. Pick an edge or face normal for each direction. Use **Circular Pattern** with a selected rim, edge, face normal or datum axis. **Mirror** accepts a flat face or a reference plane. A sketch-driven pattern places body centers at sketch points or circle centers. A curve-driven pattern spaces centers along a connected path. **Reference Plane** also offers reference points and axes for circular patterns. Edit those references from the tree.
 
 - **Block**, **Cylinder** and **Sphere** preview at the origin or at a clicked face location. Use **Move/Copy** to preview a body and its cuts in a new pose. **Combine** and **Subtract** take a main body and a tool body. Select **Keep tool body** to retain the original tool.
-- In **Mate**, pick a flat face on the moving component and a second flat face on the target. The preview aligns their normals in opposite directions with an optional distance offset. The result is a one-time placement. The assembly will not maintain a mate during later moves.
+- **Mate** keeps its relationship. Pick faces, edges, axes, points or planes on two components and choose a standard, advanced or mechanical mate. Mates are listed in the tree, hold while you drag components, and can be edited, flipped, suppressed or deleted. The first component is fixed. Path, cam, slot and universal joint mates are not available.
+- Drag a component to move it within its free directions. **Fix** and **Float** are in the right-click menu. **Exploded View** stores steps. **Motion Study** runs rotary and linear motors through the mates.
 
 This is a mesh-based implementation. Save a `.scadweb` project to keep editable parameters. New linked pattern and mirror instances follow edits to the seed body. Editing an individual instance detaches it. Supported derived features track their source sketches or bodies when rebuilt. Sketch copies, reference placements and older projects can still contain independent snapshots. Check wall thickness, clearance, self-intersections and exported geometry before manufacturing. The software does not implement the complete desktop SOLIDWORKS constraint solver or Parasolid modeling kernel.
 
@@ -82,26 +83,26 @@ This is a mesh-based implementation. Save a `.scadweb` project to keep editable 
 
 Open a **Part** and use the CommandManager tabs above the viewport. For worked examples, choose **SOLIDWORKS Resources → Sample Parts Library** on the right and open **Sheet Metal Tray**, **Lofted Surface**, **Split Mold** or **Welded Frame**. Save your current work before opening a sample.
 
-The PropertyManager previews changes before you accept them. Use **Esc** to cancel, **Ctrl+Z** to undo, and **Edit Feature** to change parameters. Save a `.scadweb` project to reopen editable features. Features in the Features tab follow their source sketches and bodies. Features in other tabs can still store copies of their inputs.
+The PropertyManager previews changes before you accept them. Use **Esc** to cancel, **Ctrl+Z** to undo, and **Edit Feature** to change parameters. Save a `.scadweb` project to reopen editable features. Features in the Features tab follow their source sketches and bodies. Surfaces, mold tools and members follow their source sketches too. An L, U or Z base flange and Convert to Sheet Metal keep a copy of their inputs.
 
 ### Sheet Metal
 
 1. Select a closed sketch and choose **Base Flange/Tab**, or start with a dimensioned rectangle. **Convert to Sheet Metal** uses the thinnest direction of a plain block.
-2. On rectangular blanks, choose **Edge Flange** or **Hem**. Pick a side near the base edge in the preview or choose it by name. Set the straight length beyond the bend and optionally reverse direction. Use the children in the feature tree to edit or remove a bend.
-3. **Unfold** and **Fold** work on one bend or all bends. **Flatten** toggles the complete flat pattern. Bend allowance equals the angle in radians times the sum of the inside radius and K-factor times thickness.
+2. Choose **Edge Flange** or **Hem** and pick a straight side. Set the length from the outer or inner virtual sharp, the flange position, an angle up to 179°, offsets with reliefs for a partial flange, and the hem type. Use the children in the feature tree to edit or remove a bend.
+3. **Unfold** and **Fold** work on one bend or all bends. **Flatten** toggles the complete flat pattern. Use a K-factor, a bend allowance or a bend deduction. With a K-factor, bend allowance equals the angle in radians times the sum of the inside radius and K-factor times thickness.
 4. **Export Flat DXF** writes a millimeter blank with CUT, BEND_UP and BEND_DOWN layers. Include holes in the base sketch. Circular sketches export as DXF circles, while slots and other curved contours export as line segments. Flattening and flat export exclude sheets with subsequent solid operations.
 
-Flanges use straight rectangular sides and angles up to 90°. Open hems use a 180° return. Corners stay open. Check reliefs, clearance, bend tooling and shop-specific allowances before fabrication.
+Corners stay open. Miter Flange, Jog, Sketched Bend, Lofted Bend, Closed Corner, Rip, Vent and forming tools are not available. Check reliefs, clearance, bend tooling and shop-specific allowances before fabrication.
 
 ### Surfaces
 
-Select a sketch or flat face for a planar sheet or open-ended extrusion. Select a chain of lines for a revolution or circular sweep. Create two single-contour closed sketches for a loft. Without preselection, use the built-in profiles and guide dimensions. **Offset Surface** also accepts a picked face. **Trim Surface** cuts at a coordinate plane, **Knit Surface** joins sheets with matching boundary vertices, and **Thicken** closes an open sheet into a solid. Surface bodies contribute area and have zero mass. Use STEP for open surface exchange. Offsets and thickness are computed on mesh geometry and can self-intersect on tight curves.
+Select a sketch or flat face for a planar sheet or open-ended extrusion. Select a chain of lines for a revolution or circular sweep. Create two single-contour closed sketches for a loft. Without preselection, use the built-in profiles and guide dimensions. **Offset Surface** also accepts a picked face. **Trim Surface** cuts with a plane or a flat surface, **Knit Surface** joins sheets and can form a solid, and **Thicken** closes an open sheet into a solid on one or both sides. **Boundary**, **Filled**, **Extend**, **Ruled**, **Delete Face**, **Thickened Cut** and **Cut With Surface** are also available. Surface bodies contribute area and have zero mass. Use STEP for open surface exchange. Offsets and thickness are computed on mesh geometry and can self-intersect on tight curves.
 
 ### Mold Tools
 
 Select the pattern solid. **Draft Analysis** colors triangles by their angle to the pull direction. Green indicates positive draft, red negative draft, and yellow insufficient draft. **Parting Lines** shows closed contours on a flat section. **Clear Analysis** removes the inspection overlay. **Parting Surfaces** builds an outside sheet, and **Shut-off Surfaces** fills inner loops on a picked flat face.
 
-**Scale** makes a uniformly scaled copy. **Cavity** subtracts the pattern from stock. **Tooling Split** generates two independent bodies from rectangular stock using a planar split. Set the opening gap to zero for a closed mold. Shrinkage is a percentage increase on the original pattern. Avoid compensating twice. A fully enclosed cavity cannot be exported as Parasolid by this writer. Inspect the halves for undercuts, release and fit. The planar split does not automate slider design or account for complex parting sheets.
+**Scale** works about the centroid or origin, uniformly or per axis. **Undercut Analysis** colors faces that block release. **Cavity** subtracts the pattern from stock. **Tooling Split** generates two independent bodies from rectangular stock using a planar split. Set the opening gap to zero for a closed mold. Shrinkage is a percentage increase on the original pattern. Avoid compensating twice. A fully enclosed cavity cannot be exported as Parasolid by this writer. Inspect the halves for undercuts, release and fit. The planar split does not automate slider design or account for complex parting sheets.
 
 ### Structure System and Weldments
 
@@ -133,7 +134,7 @@ Open **Evaluate → Measure** or press **M**. Drag the title bar to reposition t
 - Use **Arc/Circle Measurements** for center, minimum, maximum or custom distances between circular edges. **Show XYZ Measurements** toggles the signed components from the first measurement point to the second. **Project On** projects the measured segment. **XYZ Relative To** changes the coordinate frame. For a face reference, the pick location is the local origin.
 - Set length units, angular units, decimal places and optional dual units under **Units/Precision**. These choices apply only to Measure. Drag the callout for a clear view, copy the results, or review recent readings in **Measurement History**.
 - Select **Create Sensor** on supported 3D geometry to save a measurement in the project. Set an optional upper or lower limit. Expand **Sensors** in the tree to check the current reading, edit its limit, or delete it. Sensors use document units and model coordinates.
-- On an active sketch or drawing sheet, Measure reads the sketch or sheet geometry. Raster images of model views have no selectable model edges.
+- On an active sketch or drawing sheet, Measure reads the sketch or sheet geometry.
 
 The tool uses the displayed mesh and recognizes common circular geometry. Curved or heavily modified surfaces can yield approximate values. Section cuts affect picking while measurements still refer to complete source entities. Sensor references depend on mesh topology. Check readings after features change, and recreate a sensor if its reference becomes unavailable.
 
@@ -160,6 +161,16 @@ Sections affect the display and selection only. The underlying solid, mass prope
 The sketch solver closes all dimensions and relations together. A new dimension that would over define the sketch is added as **Driven**. Splines can be tangent to a line or arc that shares an endpoint. Patterns and offsets follow their original while **Link to original** is checked. Spacing and offset distance are dimensions you can edit. Patterns and mirrors of an offset ellipse, spline, lettering or rounded rectangle are independent copies. Verify the preview before using a dimensioned sketch for a feature.
 
 
+## Drawing views and annotations
+
+Design a part or assembly, then switch to **2D Drawing**.
+
+- **Standard 3 View** places the front, top and right views in third-angle projection and picks a sheet scale. **Model View** places any standard orientation. **Projected View** folds a view to a side, or to a corner for a pictorial view. **Auxiliary View** looks square to a picked edge.
+- **Section View** needs two clicks for the cutting line and one to place the view. **Detail View** needs a center, a radius and a position. **Crop View** keeps what lies inside a circle. Double-click a view to set its display style, scale or alignment.
+- Views are projected again when the model changes. Folded views stay in line with their parent, and annotations follow the view they point at. Dimensions on a view report model sizes. **Model Items** inserts sketch dimensions from the model.
+- **Hole Callout**, **Hole Table**, **Auto Balloon** and **BOM Table** read the model. Surface finish, weld, geometric tolerance, datum and revision symbols are edited by double-clicking.
+- Broken-out Section, Break, Aligned Section, Alternate Position and multiple sheets are not available.
+
 ## Modeling from a face
 
 1. Hover over a body for the orange preselection highlight. Left-click a planar face to select it in blue. The small toolbar beside the pointer offers Sketch, Normal To, Extruded Boss/Base, Extruded Cut and Hole Wizard. You can also start a feature first and select a plane or face when prompted.
@@ -174,11 +185,11 @@ The app stores editable projects as .scadweb JSON. The document type labels desc
 
 ## Automated checks
 
-The command audit covers 12 model tabs (203 buttons and menu entries, including repeated commands) and four drawing tabs (42 entries). Run `npm test -- ribbon-check.js drawing-tabs-check.js` for these two suites.
+The command audit covers 12 model tabs (274 buttons and menu entries, including repeated commands) and four drawing tabs. Run `npm test -- ribbon-check.js drawing-tabs-check.js` for these two suites.
 
 - The ribbon suite exercises each command and checks for a response such as a panel, a selection prompt, a view update or a download request. It also verifies saved component movement and rotation. A response alone cannot establish that the resulting geometry is correct.
 - The drawing suite creates entities on a sheet, checks dimensions and measurement values, verifies view counts and BOM data, and reads exported files. It intercepts the browser print request without sending a job to a printer.
-- The other suites check specific modeling workflows and geometry. The tests have no Windows SOLIDWORKS reference installation. Known differences include raster drawing projections, a Detail View circle without an enlarged linked view, sheet Trim Entities removing a whole entity, and a Motion Study tab that provides guidance without running a motion solver.
+- The other suites check specific modeling workflows and geometry. The tests have no Windows SOLIDWORKS reference installation. Motion Study moves parts through their mates without forces or contact.
 
 [CAD checks](https://github.com/TalhaBinKamal/SolidWorks/actions/workflows/cad-checks.yml) runs on pushes to main and pull requests targeting main. Each of four jobs builds the site and runs a subset of the suites. Open a job summary to see which suites failed, then expand the named log group for the assertion and stack trace. The checks run independently of GitHub Pages publishing.
 

@@ -198,6 +198,9 @@ try {
   await field("endCondition").selectOption({ label: "Up to Surface" });
   assert.ok(await p.isDisabled("#prop-form .pm-ok"));
   await center();
+  // Merge result is on by default and would join the block.
+  assert.ok(await field("merge").isChecked());
+  await field("merge").uncheck();
   await ok();
   const end = (await state()).items[1];
   near(end.depth, 10);

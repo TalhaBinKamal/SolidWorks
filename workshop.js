@@ -44,7 +44,7 @@ export const specialtyCommands = new Set(
   [...formCommands, ...inspections, ...Object.values(specialtyTabs)]
     .join(",")
     .split(",")
-    .filter((n) => !["|", "Edit Feature", "Reference Plane", "Extruded Cut", "Extruded Boss/Base", "Hole Wizard", "Chamfer", "Fillet", "Draft", "Split"].includes(n)),
+    .filter((n) => !["|", "Edit Feature", "Reference Plane", "Extruded Cut", "Extruded Boss/Base", "Hole Wizard", "Chamfer", "Fillet"].includes(n)),
 );
 export const isSurface = (f) =>
   f?.type === "Surface" || f?.command === "Parting Surfaces";
@@ -734,7 +734,7 @@ function surfacePanel(cmd, ctx) {
         p.clone().applyMatrix4(face.object.matrixWorld).toArray(),
       );
     } else if (!base.patch) {
-      requirePart(isSurface(source), "Select a surface body first.");
+      requirePart(isSurface(source), "Select a face or a surface body first.");
       fixedInput.source = source;
     }
     {
