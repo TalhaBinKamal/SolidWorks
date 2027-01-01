@@ -66,6 +66,7 @@ The part CommandManager uses stacked tools and split buttons. Click the small ar
 - **Revolved Boss/Base** and **Revolved Cut** accept a horizontal, vertical or sketched centerline axis. Set a partial or full turn and optionally reverse it or center it on the sketch plane. A partial turn has closed ends. Use **Edit Feature** to change the axis or angle.
 - For **Swept Boss/Base** or **Swept Cut**, draw an open path and optionally a separate closed profile. The sweep centers its section normal to the path and interpolates through the path points. With no path sketch, use the spline controls or enable **Helical path** to set pitch, radius, turns and handedness.
 - **Loft** and **Boundary** bosses and cuts join two single closed profiles on parallel planes. One sketch creates a scaled end section at the specified separation. Boundary defaults to normal end transitions. These tools do not implement guide curves or a two-direction boundary network.
+- **3D Sketch**, on the Sketch tab, draws lines and splines in space by clicking or by typing coordinates. Press Tab to change the sketch plane. Lines can stay along an axis, take a length, and have filleted corners. Use the result as a sweep path, a pattern curve or the lines of structural members. Arcs, and dimensions between two entities, are not available in a 3D sketch.
 - **Rib** builds a web from a single line or a triangular gusset. **Draft** tapers the whole body from a bounding plane. Click a principal face to choose the neutral end. In **Dome**, pick a convex planar face without holes while the panel is open. **Wrap** embosses or debosses a closed sketch on a straight cylinder. Sketch X follows the circumference. **Intersect** keeps the shared volume. **Split** creates two bodies along a principal plane.
 - Open **Fillet** or **Chamfer** and click a sharp edge or complete circular rim. A click inside a face selects its sharp perimeter edges. You can also preselect an edge or face. Click additional edges to add them, click again to remove them, and drag to rotate the model. **Clear selections** lets you start over or switch bodies.
 - Adjust the radius or equal distance, then choose **OK** or press **Esc** to cancel. Click the new Fillet or Chamfer entry under the body in the feature tree to change the size or selection later. The optional block preset dropdown retains the older single-edge and all-edge parameters.
@@ -92,7 +93,9 @@ The PropertyManager previews changes before you accept them. Use **Esc** to canc
 3. **Unfold** and **Fold** work on one bend or all bends. **Flatten** toggles the complete flat pattern. Use a K-factor, a bend allowance or a bend deduction. With a K-factor, bend allowance equals the angle in radians times the sum of the inside radius and K-factor times thickness.
 4. **Export Flat DXF** writes a millimeter blank with CUT, BEND_UP and BEND_DOWN layers. Include holes in the base sketch. Circular sketches export as DXF circles, while slots and other curved contours export as line segments. Flattening and flat export exclude sheets with subsequent solid operations.
 
-Corners stay open. Miter Flange, Jog, Sketched Bend, Lofted Bend, Closed Corner, Rip, Vent and forming tools are not available. Check reliefs, clearance, bend tooling and shop-specific allowances before fabrication.
+**Miter Flange** puts one flange on every edge you click and miters the corners between them. Draw an open line profile on a plane square to an edge for a flange with several bends. **Sketched Bend** and **Jog** bend the sheet along a line sketched on it, or along a line parallel to an edge. The line must not cross a flange. **Lofted Bend** joins two open profiles on parallel planes and can be flattened. Round its sharp corners first.
+
+Edge Flange corners stay open. Closed Corner, Cross-Break, Rip, Vent and forming tools are not available. Check reliefs, clearance, bend tooling and shop-specific allowances before fabrication.
 
 ### Surfaces
 
@@ -107,6 +110,8 @@ Select the pattern solid. **Draft Analysis** colors triangles by their angle to 
 ### Structure System and Weldments
 
 Create a **Primary Member** or **Structural Member** from endpoints or straight sketch segments. Choose rectangular tube, pipe, angle, channel, I beam, solid bar or round bar. **Frame** creates separate posts and rails. **Secondary Member** spans aligned parallel members. Use **Trim/Extend** to move the cut planes and **Corner Management** to miter either end. Add a **Gusset** or **End Cap** on a selected member. **Cut List** groups members and downloads CSV with centerline cut lengths in millimeters. Check miters, allowances, cope geometry and joint fit separately. Structure System uses the classic UI styling for a workflow introduced after the 2014 desktop release.
+
+**Weld Bead** joins two touching bodies. Pick a face beside the joint and then the other body, and weld one side, both sides or all around. Set a start and length, or an intermittent weld. Beads are cosmetic, follow the bodies, and are listed with their lengths in the Weld Folder.
 
 ## Materials and appearance
 
@@ -169,7 +174,8 @@ Design a part or assembly, then switch to **2D Drawing**.
 - **Section View** needs two clicks for the cutting line and one to place the view. **Detail View** needs a center, a radius and a position. **Crop View** keeps what lies inside a circle. Double-click a view to set its display style, scale or alignment.
 - Views are projected again when the model changes. Folded views stay in line with their parent, and annotations follow the view they point at. Dimensions on a view report model sizes. **Model Items** inserts sketch dimensions from the model.
 - **Hole Callout**, **Hole Table**, **Auto Balloon** and **BOM Table** read the model. Surface finish, weld, geometric tolerance, datum and revision symbols are edited by double-clicking.
-- Broken-out Section, Break, Aligned Section, Alternate Position and multiple sheets are not available.
+- **Broken-out Section** opens an area of a view. Click points around it, click the first point again, then set the depth from the front of the model. **Break** shortens a long view between two break lines, and dimensions across it keep the true length. Double-click the view to edit or remove either one.
+- Aligned Section, Alternate Position and multiple sheets are not available.
 
 ## Modeling from a face
 

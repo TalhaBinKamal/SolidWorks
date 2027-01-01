@@ -24,6 +24,17 @@ const frame =
   '<g fill="none" stroke-linejoin="round"><path d="M3 8 15 3 27 8 15 14Z M3 8V22L15 28 27 22V8M15 14V28M15 3V16L3 22M15 16L27 22" stroke="#365678" stroke-width="3"/><path d="M3 8 15 3 27 8 15 14Z M3 8V22L15 28 27 22V8M15 14V28M15 3V16L3 22M15 16L27 22" stroke="#b0cfed" stroke-width="1.3"/></g>';
 const icons = {
   "Base Flange/Tab": plate + flange,
+  "Weld Bead":
+    plate + '<path d="M14 11V2l14 5v9Z" fill="url(#sw-gold)"/><path d="M12 13q-1-4 3-3 0-1 2 0 1-1 3 1 1-1 3 1 2-1 3 1 3 0 2 3l-4 2Z" fill="#8d9299" stroke="#4b4f55" stroke-width=".8"/>',
+  "Lofted Bend":
+    '<path d="M2 22Q3 8 12 9T22 3l6 4Q20 14 15 15T9 27Z" fill="url(#sw-gold)"/><path d="M2 22Q3 8 12 9T22 3M9 27q-1-11 6-12T28 7" fill="none" stroke="#245889" stroke-width="1.5"/>',
+  "Miter Flange":
+    plate +
+    '<path d="M14 11V3l14 5v8Z" fill="url(#sw-gold)"/><path d="M2 17V9l12-6v8Z" fill="#ffe798"/><path d="M14 11V3" stroke="#cf301a" stroke-width="1.6"/>' + arrow,
+  Jog:
+    '<path d="M2 21 10 17V9l12-6 6 3-11 6v8L8 25Z" fill="url(#sw-gold-top)"/><path d="M10 17V9l7 3v8Z" fill="url(#sw-gold)"/><path d="M23 12v11m-3-8 3-3 3 3m-6 5 3 3 3-3" stroke="#2066bc" stroke-width="1.6" fill="none"/>',
+  "Sketched Bend":
+    plate + '<path d="M14 18 9 5l9-3 10 14Z" fill="url(#sw-gold)"/><path d="M8 20 21 14" stroke="#cf301a" stroke-width="1.6" stroke-dasharray="3 2"/>',
   Hem:
     plate +
     '<path d="M3 17Q0 12 4 10l13-6q4-1 6 3l-13 6-6-2 3 6Z" fill="url(#sw-gold)"/>',

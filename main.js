@@ -26,6 +26,9 @@ import {
   trace,
 } from "./sketchCurves";
 import { edits, editPanel, replaceEdges, toggleConstruction } from "./sketchEdits";
+import { weldCommand, drawWelds, weldName } from "./welds";
+import { sketch3dCommand } from "./sketch3d";
+import { foldName } from "./sheetCommands";
 import { specialtyTabs, specialtyCommands, isSurface } from "./workshop";
 import { straightEdges } from "./sheetMetal";
 import { openWorkshop, decorations } from "./workshopUI";
@@ -352,7 +355,10 @@ const explodeLines = new T.Group();
 const evalGroup = new T.Group();
 const comMarkerGroup = new T.Group();
 const dimxpertGroup = new T.Group();
-scene.add(model, helpers, previewGroup, explodeLines, evalGroup, comMarkerGroup, dimxpertGroup);
+const weldGroup = new T.Group();
+const sketch3dLayer = new T.Group();
+let weldState = [];
+scene.add(model, helpers, previewGroup, explodeLines, evalGroup, comMarkerGroup, dimxpertGroup, weldGroup, sketch3dLayer);
 
 let evalMode = "";
 let showComMarker = false;
@@ -1289,6 +1295,7 @@ function rebuild() {
 
   rebuildHelpers();
   schemeShown = null;
+  weldState = drawWelds(assemblyApp(), weldGroup, !isDrawingDoc() && !exploded);
   updateComMarker();
   totalRebuildMs = performance.now() - tRebuildStart;
   if (sectionEditor) sectionEditor.refresh();
@@ -1720,7 +1727,7 @@ const ribbons = {
 
 const drawingRibbons = {
   "View Layout":
-    "Standard 3 View,Model View,Projected View,Auxiliary View,|,Section View:Section Line,Detail View,Crop View,|,Sheet Format,FileProperties,|,Export PNG:Save,Export SVG:Export STL,Print",
+    "Standard 3 View,Model View,Projected View,Auxiliary View,|,Section View:Section Line,Broken-out Section,Break,Detail View,Crop View,|,Sheet Format,FileProperties,|,Export PNG:Save,Export SVG:Export STL,Print",
   Annotation:
     "Smart Dimension,Model Items,Note,Balloon,Auto Balloon,|,Surface Finish,Weld Symbol,Hole Callout,|,Geometric Tolerance,Datum Feature,Datum Target,|,Area Hatch,Revision Symbol,Revision Cloud,|,Center Mark,Centerline,|,BOM Table,Hole Table,Revision Table,General Table,|,Select,Delete",
   Sketch:
@@ -2314,6 +2321,19 @@ function tree() {
       html += makeRow(`Cut List(${members.length})`, "Cut List", "Cut List", {
         indent: 1,
       });
+    if (doc.welds?.length) {
+      const open = expandedNodes.has("welds");
+      html += makeRow("Weld Folder(" + doc.welds.length + ")", "Folder", "Weld Bead", { indent: 1, twisty: open ? "▾" : "▸", twistyId: "welds" });
+      if (open)
+        doc.welds.forEach((w, i) => {
+          const made = weldState[i];
+          html += makeRow(
+            (made?.error ? "⚠ " : w.hidden ? "(Hidden) " : "") + w.name + (made?.length ? " (" + weldName(made) + " " + fmtLen(w.size) + " " + activeUnit().len + ", length " + fmtLen(made.length) + " " + activeUnit().len + ")" : ""),
+            "Weld Bead", "weld:" + i,
+            { indent: 2, cls: made?.error ? "feature-error" : "", title: made?.error || "" },
+          );
+        });
+    }
     const solidsOpen = expandedNodes.has("solids");
     html += makeRow(
       `Solid Bodies(${solids.length})`,
@@ -2418,16 +2438,24 @@ function tree() {
           f.bends.forEach((bend, k) => {
             if (bend)
               html += makeRow(
-                (bend.hem || bend.angle === 180 ? "Hem" : "Edge-Flange") +
+                (bend.miter ? "Miter-Flange" : bend.hem || bend.angle === 180 ? "Hem" : "Edge-Flange") +
                   (k + 1) +
                   " (" +
                   bend.angle +
                   "°)" +
                   (bend.unfolded ? " · Unfolded" : ""),
-                bend.hem || bend.angle === 180 ? "Hem" : "Edge Flange",
+                bend.miter ? "Miter Flange" : bend.hem || bend.angle === 180 ? "Hem" : "Edge Flange",
                 "flange:" + i + ":" + k,
                 { indent: 2 },
               );
+          });
+          f.folds?.forEach((fold, k) => {
+            html += makeRow(
+              foldName(f.folds, k) + " (" + fold.angle + "°)" + (fold.unfolded ? " · Unfolded" : ""),
+              fold.kind === "jog" ? "Jog" : "Sketched Bend",
+              "fold:" + i + ":" + k,
+              { indent: 2 },
+            );
           });
           html += makeRow(
             "Flat-Pattern" + (f.flat ? "" : " (Suppressed)"),
@@ -6531,6 +6559,30 @@ function presentFace(e, hit, patch) {
     ) + "px";
   faceBar.style.top = Math.max(40, e.offsetY - 42) + "px";
 }
+function start3dSketch(edited) {
+  clearFace();
+  sketch3dCommand({
+    ...assemblyApp(), canvas, layer: sketch3dLayer,
+    setSpacePicker(fn) {
+      clearHover();
+      solidSelection = {
+        move(e) { fn.move(e, e ? pickRadius(e) : 0); },
+        select(e, tolerance) {
+          // A model corner under the pointer takes the point.
+          let vertex;
+          const { hit, ray } = pick(e), patch = hit && hit.object.isMesh && facePatch(hit);
+          let limit = tolerance / camera.zoom;
+          for (const edge of patch?.boundary || [])
+            for (const p of [edge.a, edge.b]) {
+              const d = ray.ray.distanceToPoint(p);
+              if (d < limit) [vertex, limit] = [p, d];
+            }
+          fn.select(e, tolerance, vertex);
+        },
+      };
+    },
+  }, edited, nextFeatureName("3DSketch"));
+}
 function selectSourceBody(command, solids) {
   const targets = solids.map(o => doc.items[o.userData.id]);
   const start = (item, hit, patch) => {
@@ -7663,14 +7715,25 @@ window.addEventListener("pointerup", (e) => {
   }
 });
 
-sheet2d.addEventListener("dblclick", () => {
+// Selecting redraws the sheet, and a browser sends no dblclick when the
+// clicked element was replaced. Two quick presses in one place count as well.
+let sheetPress = { t: 0 };
+sheet2d.addEventListener("pointerup", (e) => {
+  const now = performance.now(), last = sheetPress;
+  sheetPress = { t: now, x: e.clientX, y: e.clientY };
+  if (drwTool || e.button || now - last.t > 450 || Math.hypot(e.clientX - last.x, e.clientY - last.y) > 4) return;
+  sheetPress = { t: 0 };
+  setTimeout(() => { if (!propOpen && !drwTool) sheetDoubleClick(); });
+});
+sheet2d.addEventListener("dblclick", () => { if (!propOpen) sheetDoubleClick(); });
+function sheetDoubleClick() {
   if (!modifyDimEl.hidden) return;
   if (drwTool) {
     if (drwPts.length && ["Line", "Hidden Line", "Centerline", "Polygon"].includes(drwTool)) endPlacement();
     return;
   }
   if (drwSel >= 0) editDrawingEntity(drwSel);
-});
+}
 
 sheet2d.addEventListener("contextmenu", (e) => {
   e.preventDefault();
@@ -8718,6 +8781,8 @@ function workshopContext(command, f, index, edit) {
               expandedNodes.add("feat-" + sel);
             } else if (result.replaceBody) {
               doc.items[doc.items.indexOf(result.replaceBody)] = result.items[0];
+              for (const used of result.absorb || []) used.hidden = true;
+              if (result.items[0].type === "SheetMetal") expandedNodes.add("feat-" + doc.items.indexOf(result.items[0]));
               for (const used of [result.consume, ...(result.consumeMore || [])])
                 if (used) removeItem(doc.items.indexOf(used));
               sel = doc.items.indexOf(result.items[0]);
@@ -9009,12 +9074,28 @@ function act(n) {
     n = item().edgeBlends[editBlend].round ? "Fillet" : "Chamfer";
     clearFace();
   }
-  if (/^(flange|flat):/.test(n) && !propOpen && !inSketchMode) {
+  let weldEdit = -1;
+  if (/^weld:/.test(n)) {
+    weldEdit = +n.split(":")[1];
+    n = "Weld Bead";
+  }
+  if (/^(flange|flat|fold):/.test(n) && !propOpen && !inSketchMode) {
     const [kind, i, k] = n.split(":");
     sel = +i;
     clearFace();
     if (kind === "flat") return act("Flatten");
+    if (kind === "fold") {
+      const { folds } = item(), jog = folds[+k].kind;
+      act(jog === "jog" ? "Jog" : "Sketched Bend");
+      const which = propForm.elements.which;
+      if (which) {
+        which.value = folds.slice(0, +k + 1).filter((f) => f.kind === jog).length;
+        which.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      return;
+    }
     const bend = item()?.bends?.[+k];
+    if (bend?.miter) return act("Miter Flange");
     act(bend?.hem || bend?.angle === 180 ? "Hem" : "Edge Flange");
     const edge = propForm.elements.edge;
     if (edge) {
@@ -9127,6 +9208,7 @@ function act(n) {
 
   // Standalone 2D Engineering Drawing commands
   if (isDrawingDoc()) {
+    if (n === "Break") return runSheet(() => sheetViews.breakTool(sheetApp()));
     if (DRW_TOOLS.includes(n)) {
       if (propOpen) closePropertyManager();
       dismissSize();
@@ -9260,6 +9342,15 @@ function act(n) {
     }
   }
 
+  const in3d = line(item()) && item().space;
+  if (n === "3D Sketch" || (in3d && !inSketchMode && (n === "Edit Sketch" || n === "Edit Feature"))) {
+    if (inSketchMode && !endSketch()) return;
+    if (propOpen) closePropertyManager();
+    if (exploded) return notice("Collapse the exploded view first.");
+    return start3dSketch(n === "3D Sketch" ? null : item());
+  }
+  if (in3d && /^(Extruded|Revolved) (Boss\/Base|Cut|Surface)$/.test(n))
+    return notice("Use a 2D sketch for this feature. A 3D sketch can be a sweep path, a pattern curve or the lines of structural members.");
   // Edit Sketch on any selected Sketch / Extrude / Revolve feature!
   if (n === "Edit Sketch" && inSketchMode) return;
   if (n === "Edit Sketch") {
@@ -9298,7 +9389,7 @@ function act(n) {
     entityPaneDismissed = false;
     if (!inSketchMode) {
       if (selectedFace && !selectedFace.support) return chooseSupport();
-      const existing = sel >= 0 && line(doc.items[sel]) ? sel : -1;
+      const existing = sel >= 0 && line(doc.items[sel]) && !doc.items[sel].space ? sel : -1;
       enterSketchMode(existing, n);
     } else {
       sketchSel = [];
@@ -9863,6 +9954,11 @@ function act(n) {
       if (propOpen) return notice("Accept or cancel the current command first.");
       if (exploded) return notice("Collapse the exploded view first.");
       return tryAssembly(assembly.openMate);
+    case "Weld Bead":
+      if (propOpen) return notice("Finish or cancel the current command first.");
+      if (exploded) return notice("Collapse the exploded view first.");
+      clearFace();
+      return tryAssembly(weldCommand, weldGroup, weldEdit);
     case "Auto Dimension Scheme":
     case "Location Dimension":
     case "Size Dimension":

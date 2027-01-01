@@ -1,4 +1,5 @@
 import * as T from "three";
+import { spaceSegments } from "./sketch3d";
 import { profileFrame } from "./extrusion";
 
 const V = T.Vector3;
@@ -145,6 +146,7 @@ export function sketchMembers(sk) {
   const frame = profileFrame(sk);
   const lines = [];
   const pt = ([x, y]) => new V(x, y, 0).applyMatrix4(frame);
+  if (sk.space) lines.push(...spaceSegments(sk.space).map((p) => endpoints(...p.map((v) => v.clone().applyMatrix4(frame)))));
   for (const e of sk.entities) {
     if (e.kind === "line")
       lines.push(endpoints(pt([e.x1, e.y1]), pt([e.x2, e.y2])));

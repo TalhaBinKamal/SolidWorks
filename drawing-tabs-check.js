@@ -182,7 +182,7 @@ try {
     }
   }
   // drawing-views-check.js uses these on real model views.
-  const elsewhere = ["Projected View", "Auxiliary View", "Crop View", "Model Items", "Auto Balloon", "Surface Finish", "Weld Symbol", "Hole Callout", "Geometric Tolerance", "Datum Target", "Revision Symbol", "Revision Cloud", "Hole Table", "Revision Table", "General Table"];
+  const elsewhere = ["Projected View", "Auxiliary View", "Crop View", "Broken-out Section", "Break", "Model Items", "Auto Balloon", "Surface Finish", "Weld Symbol", "Hole Callout", "Geometric Tolerance", "Datum Target", "Revision Symbol", "Revision Cloud", "Hole Table", "Revision Table", "General Table"];
   assert.deepEqual([...pending].filter((n) => !elsewhere.includes(n.split("/")[1])), []);
   await click('#modes [data-act="Model"]');
   await tab("Drawing");

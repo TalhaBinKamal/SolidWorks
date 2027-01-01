@@ -1,4 +1,5 @@
 import * as T from "three";
+import { spacePath } from "./sketch3d";
 import {
   SUBTRACTION,
   ADDITION,
@@ -128,6 +129,7 @@ function loft(f) {
   });
 }
 export function pathPoints(sk) {
+  if (sk.space) return spacePath(sk.space).map((p) => p.applyMatrix4(profileFrame(sk)));
   const list = sk.entities
     .filter(
       (e) => !e.construction && ["line", "arc", "spline"].includes(e.kind),
@@ -643,9 +645,9 @@ export function formPanel(command, { items, item, edit, face }) {
   const paths = sketches.filter(
     (sk) =>
       !profiles.includes(sk) &&
-      sk.entities.some(
+      (sk.space || sk.entities.some(
         (e) => !e.construction && ["arc", "spline", "line"].includes(e.kind),
-      ),
+      )),
   );
   const labels = (list) => list.map((s) => s.name);
   const pos = (list) => Math.max(0, list.indexOf(item));

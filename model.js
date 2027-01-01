@@ -3,6 +3,7 @@ import { applyBlend } from "./edgeBlends";
 import { blockBlend, cavityTool } from "./modifiers";
 import { formGeometry, revolveGeometry } from "./solidFeatures";
 import { wirePoints } from "./sketcher";
+import { spaceLines } from "./sketch3d";
 import { sheetGeometry } from "./sheetMetal";
 import { memberGeometry, boxFrame } from "./members";
 import { meshOf, surfaceGeometry } from "./surfaces";
@@ -718,6 +719,7 @@ function shape(f) {
       return g;
     }
     case "Sketch": {
+      if (f.space) return new T.BufferGeometry().setFromPoints(spaceLines(f.space));
       ensureSketchEntities(f);
       let shapes = f.thin
         ? extractThinFeatureShapes(f)

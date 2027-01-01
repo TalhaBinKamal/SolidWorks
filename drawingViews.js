@@ -2,7 +2,8 @@ import * as T from "three";
 import { MeshBVH } from "three-mesh-bvh";
 import { modelEdges, updateSilhouette } from "./modelEdges";
 import { sliceMesh } from "./section";
-import { planeCut } from "./solidOps";
+import { planeCut, csg } from "./solidOps";
+import { SUBTRACTION, INTERSECTION } from "three-bvh-csg";
 import { bodyFeatures } from "./dimxpert";
 
 // Drawing views as vector linework. Each view keeps its direction, scale and
@@ -32,6 +33,43 @@ export function axes({ to, up }) {
   return { x, y: z.clone().cross(x), z };
 }
 
+// A closed curve through the points clicked for a broken-out section.
+export const outlineOf = (points) =>
+  new T.CatmullRomCurve3(points.map(([u, v]) => new V(u, v, 0)), true, "centripetal").getPoints(points.length * 6).slice(0, -1).map((p) => [p.x, p.y]);
+// Broken-out sections remove material behind a closed outline, down to a
+// depth from the front of the model. Returns the cut bodies and their cut faces.
+function breakOut(list, view, mid, { x, y, z }, flat) {
+  const hatch = [], rings = [];
+  let front = -Infinity;
+  for (const g of list) for (let i = 0; i < g.attributes.position.count; i++) front = Math.max(front, new V().fromBufferAttribute(g.attributes.position, i).dot(z));
+  front -= mid.dot(z);
+  for (const { outline, depth } of view.broken) {
+    const ring = outlineOf(outline), floor = front - depth;
+    rings.push(ring);
+    const frame = new M().makeBasis(x, y, z).setPosition(mid);
+    const tool = new T.ExtrudeGeometry(new T.Shape(ring.map((p) => new T.Vector2(...p))), { depth: depth + 1, bevelEnabled: false }).translate(0, 0, floor).applyMatrix4(frame);
+    const level = frame.clone().multiply(new M().makeTranslation(0, 0, floor + depth * 1e-4));
+    let met = false;
+    list = list.map((g) => {
+      const inside = csg(g, tool, INTERSECTION);
+      if (!inside.attributes.position?.count) return g;
+      met = true;
+      for (const { loop } of sliceMesh(new T.Mesh(inside), level).loops) hatch.push(loop.map((p) => flat(new V(p.x, p.y, 0).applyMatrix4(level))));
+      return csg(g, tool, SUBTRACTION);
+    }).filter((g) => g.attributes.position?.count);
+    need(met, "The broken-out section does not reach the model.");
+  }
+  return { list, hatch, rings };
+}
+function onRing(ring, [x1, y1, x2, y2], tol) {
+  const near = (px, py) => ring.some(([ax, ay], i) => {
+    const [bx, by] = ring[(i + 1) % ring.length], dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L));
+    return Math.hypot(ax + dx * t - px, ay + dy * t - py) < tol;
+  });
+  return near(x1, y1) && near(x2, y2) && near((x1 + x2) / 2, (y1 + y2) / 2);
+}
+
 // Project visible bodies. Lines come back in view units relative to the
 // middle of the model, with Y up.
 export function projectView(meshes, view) {
@@ -42,8 +80,13 @@ export function projectView(meshes, view) {
   const mid = box.getCenter(new V()), size = box.getSize(new V()).length() || 1;
   const flat = (p) => [p.clone().sub(mid).dot(x), p.clone().sub(mid).dot(y)];
   const hatch = [], parts = [];
-  for (const m of meshes) {
-    let g = m.geometry;
+  let bodies = meshes.map((m) => m.geometry), rings = [];
+  if (view.broken?.length) {
+    const made = breakOut(bodies, view, mid, { x, y, z }, flat);
+    ({ list: bodies, rings } = made);
+    if (!view.cut) hatch.push(...made.hatch);
+  }
+  for (let g of bodies) {
     if (view.cut) {
       // Remove what lies between the viewer and the cutting plane.
       const n = new V(...view.cut.normal), o = new V(...view.cut.origin);
@@ -77,14 +120,15 @@ export function projectView(meshes, view) {
     ray.origin.copy(p).addScaledVector(z, eps);
     return !bvh.raycastFirst(ray, T.DoubleSide);
   };
-  const visible = [], hidden = [], used = new Set();
+  const visible = [], hidden = [], thin = [], used = new Set();
   const add = (list, a, b) => {
     const line = [...flat(a), ...flat(b)].map(round);
     if (Math.hypot(line[0] - line[2], line[1] - line[3]) < size * 1e-4) return;
     const key = [line.slice(0, 2).join(), line.slice(2).join()].sort().join("|");
     if (used.has(key)) return;
     used.add(key);
-    list.push(line);
+    // The edge of a broken-out section is a thin break line.
+    (rings.some((r) => onRing(r, line, size * 2e-4 + 2e-3)) ? thin : list).push(line);
   };
   const later = [];
   for (const g of parts) {
@@ -143,7 +187,7 @@ export function projectView(meshes, view) {
         circles.push(arc ? { ...circle, arc } : circle);
       }
     }
-  return { visible: joined(visible), hidden: joined(hidden), circles, hatch, mid: mid.toArray().map(round) };
+  return { visible: joined(visible), hidden: joined(hidden), thin, circles, hatch, mid: mid.toArray().map(round) };
 }
 export const onCircle = (c, [x1, y1, x2, y2]) =>
   [[x1, y1], [x2, y2]].every(([x, y]) => Math.abs(Math.hypot(x - c.x, y - c.y) - c.r) < Math.max(0.01, c.r * 0.004));
@@ -201,13 +245,98 @@ export function fitScale(size, width, height) {
   return scales.find((s) => (size.x + size.z) * s <= width && (size.y + size.z) * s <= height) || scales.at(-1);
 }
 
+// Break lines shorten a long view. Each break removes the part between `a`
+// and `b`, in view units, and leaves a gap in sheet millimetres. What is
+// left moves together around the middle.
+const along = (breaks, axis, scale) => (breaks || []).filter((b) => b.axis === axis).sort((p, q) => p.a - q.a).map((b) => ({ ...b, drop: b.b - b.a - b.gap / scale }));
+const halfDrop = (list) => list.reduce((n, b) => n + b.drop, 0) / 2;
+function shorten(list, u) {
+  let s = u + halfDrop(list);
+  for (const b of list) s -= u >= b.b ? b.drop : u > b.a ? (b.drop * (u - b.a)) / (b.b - b.a) : 0;
+  return s;
+}
+function lengthen(list, s) {
+  let u = s - halfDrop(list);
+  for (const b of list) {
+    if (u <= b.a) return u;
+    const gap = b.b - b.a - b.drop;
+    if (u < b.a + gap) return b.a + ((u - b.a) * (b.b - b.a)) / gap;
+    u += b.drop;
+  }
+  return u;
+}
+const broken = (e, scale = e.scaleValue) => (e.breaks?.length ? [0, 1].map((k) => along(e.breaks, k, scale)) : null);
+// The pieces of a line outside every break.
+function outside(lists, l) {
+  let parts = [[0, 1]];
+  lists.forEach((list, k) => {
+    for (const { a, b } of list) {
+      const p = l[k], d = l[k + 2] - p;
+      if (Math.abs(d) < 1e-9) {
+        if (p > a + 1e-6 && p < b - 1e-6) parts = [];
+        continue;
+      }
+      const [t0, t1] = [(a - p) / d, (b - p) / d].sort((m, n) => m - n);
+      parts = parts.flatMap(([m, n]) => [[m, Math.min(n, t0)], [Math.max(m, t1), n]]).filter(([m, n]) => n - m > 1e-6);
+    }
+  });
+  const at = (t) => [l[0] + (l[2] - l[0]) * t, l[1] + (l[3] - l[1]) * t];
+  return parts.map(([m, n]) => ({ line: [...at(m), ...at(n)], whole: m > 0 || n < 1 ? l : null }));
+}
+function keepSide(loop, k, limit, sign) {
+  const out = [], d = (p) => sign * (p[k] - limit);
+  loop.forEach((p, i) => {
+    const q = loop[(i + 1) % loop.length], a = d(p), b = d(q);
+    if (a <= 0) out.push(p);
+    if (a * b < 0) { const t = a / (a - b); out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]); }
+  });
+  return out;
+}
+function breakView(drawn, lists) {
+  const map = ([u, v]) => [shorten(lists[0], u), shorten(lists[1], v)];
+  const whole = { visible: {}, hidden: {} };
+  const cut = (name) => {
+    const out = [];
+    for (const l of drawn[name] || []) for (const p of outside(lists, l)) {
+      if (p.whole && whole[name]) whole[name][out.length] = p.whole;
+      out.push([...map(p.line.slice(0, 2)), ...map(p.line.slice(2))]);
+    }
+    return out;
+  };
+  let loops = drawn.hatch;
+  lists.forEach((list, k) => {
+    for (const { a, b } of list) loops = loops.flatMap((loop) => [keepSide(loop, k, a, 1), keepSide(loop, k, b, -1)]).filter((l) => l.length > 2);
+  });
+  const clear = (c, k) => lists[k].every(({ a, b }) => c[k] + c.r <= a + 1e-6 || c[k] - c.r >= b - 1e-6);
+  return {
+    ...drawn, visible: cut("visible"), hidden: cut("hidden"), thin: cut("thin"), whole, hatch: loops.map((l) => l.map(map)),
+    circles: drawn.circles.filter((c) => [0, 1].every((k) => clear({ 0: c.x, 1: c.y, r: c.r }, k))).map((c) => { const [x, y] = map([c.x, c.y]); return { ...c, x, y }; }),
+  };
+}
+export const breakStyles = ["Straight Cut", "Curve Cut", "Zig Zag Cut", "Small Zig Zag Cut"];
+function breakLine(style, from, to, at, axis) {
+  const n = style === 1 ? 24 : style === 3 ? Math.max(4, 2 * Math.round((to - from) / 6)) : 0, L = to - from, mid = (from + to) / 2;
+  const pts = style === 1 ? Array.from({ length: n + 1 }, (_, i) => [from + (L * i) / n, 1.6 * Math.sin((2 * Math.PI * i) / n)])
+    : style === 2 ? [[from, 0], [mid - 2, 0], [mid - 1, 2.5], [mid + 1, -2.5], [mid + 2, 0], [to, 0]]
+      : style === 3 ? Array.from({ length: n + 1 }, (_, i) => [from + (L * i) / n, i === 0 || i === n ? 0 : i % 2 ? 1 : -1])
+        : [[from, 0], [to, 0]];
+  return pts.map(([s, d]) => (axis ? [s, at + d] : [at + d, s]));
+}
+
 // Put a projection on the sheet. The middle of the model stays at `center`.
 export function placeView(e, drawn, scale, center) {
+  const lists = broken(e, scale);
+  if (lists) {
+    need(!e.clip, "Remove the crop before breaking this view.");
+    need(lists.flat().every((b) => b.drop > 0), "The break removes less than its gap. Place the break lines further apart.");
+    drawn = breakView(drawn, lists);
+    need(drawn.visible.length, "The break removes the whole view.");
+  }
   const clip = e.clip && { r: e.clip.r * scale };
   const shift = e.clip || { x: 0, y: 0 };
   const map = (l) => [(l[0] - shift.x) * scale, -(l[1] - shift.y) * scale, (l[2] - shift.x) * scale, -(l[3] - shift.y) * scale];
   const cut = (list) => (clip ? list.map(map).map((l) => inCircle(l, clip.r)).filter(Boolean) : list.map(map));
-  const lines = cut(drawn.visible), hidden = cut(drawn.hidden);
+  const lines = cut(drawn.visible), hidden = cut(drawn.hidden), thin = cut(drawn.thin || []);
   const hatch = drawn.hatch.map((loop) => loop.map(([x, y]) => [(x - shift.x) * scale, -(y - shift.y) * scale]));
   const xs = clip ? [-clip.r, clip.r] : [...lines, ...hidden].flatMap((l) => [l[0], l[2]]);
   const ys = clip ? [-clip.r, clip.r] : [...lines, ...hidden].flatMap((l) => [l[1], l[3]]);
@@ -220,10 +349,20 @@ export function placeView(e, drawn, scale, center) {
   Object.assign(e, {
     scaleValue: scale, lines: lines.map(local), hidden: hidden.map(local), circles,
     hatch: hatch.map((loop) => loop.map(([x, y]) => [round(x - x0), round(y - y0)])),
+    thin: thin.map(local),
     c: [round(-x0), round(-y0)], x: center[0] + x0, y: center[1] + y0, w: x1 - x0, h: y1 - y0, mid: drawn.mid,
     ...(clip ? { round: clip.r } : {}),
   });
   delete e.img;
+  delete e.breakLines;
+  delete e.whole;
+  if (lists) {
+    // Break lines reach a little past the outline. Cut lines remember their
+    // full length, so that dimensions on them stay true.
+    e.breakLines = lists.flatMap((list, k) => list.flatMap(({ a, b, style }) => [a, b].map((u) =>
+      breakLine(style, k ? x0 - 3 : y0 - 3, k ? x1 + 3 : y1 + 3, (k ? -1 : 1) * shorten(list, u) * scale, k).map(([x, y]) => [round(x - x0), round(y - y0)]))));
+    e.whole = { ...drawn.whole.visible, ...Object.fromEntries(Object.entries(drawn.whole.hidden).map(([i, l]) => [+i + lines.length, l])) };
+  }
   return e;
 }
 function inCircle([x1, y1, x2, y2], r) {
@@ -249,10 +388,12 @@ export function numbered(items, e) {
 // From a sheet point to view units and back, and to a point in the model.
 export function toView(e, p) {
   const c = midOf(e);
-  return [(p[0] - c[0]) / e.scaleValue, -(p[1] - c[1]) / e.scaleValue];
+  const at = [(p[0] - c[0]) / e.scaleValue, -(p[1] - c[1]) / e.scaleValue], lists = broken(e);
+  return lists ? at.map((s, k) => lengthen(lists[k], s)) : at;
 }
 export function toSheet(e, [u, v]) {
-  const c = midOf(e);
+  const c = midOf(e), lists = broken(e);
+  if (lists) [u, v] = [shorten(lists[0], u), shorten(lists[1], v)];
   return [c[0] + u * e.scaleValue, c[1] - v * e.scaleValue];
 }
 export function toModel(e, p) {
@@ -315,7 +456,7 @@ export function viewScale(drawing, e) {
 function derive(items, e) {
   const parent = byId(items, e.parent), source = byId(items, e.source);
   if (!parent?.view) return;
-  const keep = { style: e.view?.style };
+  const keep = { style: e.view?.style, ...(e.view?.broken ? { broken: e.view.broken } : {}) };
   if (source?.type === "Section Line") e.view = { ...sectionView(parent, source.p1, source.p2, e.flip).view, ...keep };
   else if (source?.type === "Detail View") {
     e.view = { ...parent.view, ...keep };

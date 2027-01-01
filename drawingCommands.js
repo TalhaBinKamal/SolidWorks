@@ -1,5 +1,5 @@
 import * as T from "three";
-import { orientations, styles, axes, fitScale, scaleText, readScale, placeView, projectView, viewAt, midOf, toView, toSheet, toModel, attach, byId, numbered, sectionView, foldedView, cornerView, refreshViews, settleSheet } from "./drawingViews";
+import { orientations, styles, axes, fitScale, scaleText, readScale, placeView, projectView, outlineOf, breakStyles, viewAt, midOf, toView, toSheet, toModel, attach, byId, numbered, sectionView, foldedView, cornerView, refreshViews, settleSheet } from "./drawingViews";
 import { annotation, balloonShapes, modelDimensionSpots } from "./drawingSymbols";
 import { sheetSketch, sheetReference, referenceView } from "./sheetDimensions";
 import { resolveReference } from "./dimensions";
@@ -8,13 +8,15 @@ import { billOfMaterials } from "./assembly";
 // Commands of the drawing tabs that work on model views.
 const len = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const sheetDir = (angle) => [Math.cos(angle), -Math.sin(angle)];
-export const sheetTools = ["Projected View", "Auxiliary View", "Section View", "Detail View", "Crop View", "Hole Callout", "Surface Finish", "Weld Symbol", "Geometric Tolerance", "Datum Target", "Revision Symbol", "Revision Cloud"];
+export const sheetTools = ["Projected View", "Auxiliary View", "Section View", "Detail View", "Broken-out Section", "Break", "Crop View", "Hole Callout", "Surface Finish", "Weld Symbol", "Geometric Tolerance", "Datum Target", "Revision Symbol", "Revision Cloud"];
 export const sheetPrompts = {
   "Model View": "Click on the sheet to place the view.",
   "Projected View": "Select a view to project, then click where the projected view goes. A diagonal position gives a pictorial view.",
   "Auxiliary View": "Select an edge in a view to look square to it, then place the view.",
   "Section View": "Click both ends of the cutting line across a view, then click where the section view goes. Its side sets the arrows.",
   "Detail View": "Click the center and then the radius of the detail circle on a view, then place the enlarged view.",
+  "Broken-out Section": "Click points around the area to open on a view. Click the first point again to close the outline.",
+  "Break": "Click both break lines on a view. The part between them is removed.",
   "Crop View": "Draw a circle on a view. Everything outside it is removed.",
   "Hole Callout": "Select the edge of a hole in a view, then place the callout.",
   "Surface Finish": "Click an edge to place the surface finish symbol.",
@@ -143,6 +145,30 @@ export function sheetClick(app, tool, pts, pt) {
     addView(app, { name: `Detail View ${letter}`, caption: `DETAIL ${letter}`, parent: parent.sheetId, source: circle.sheetId, factor: 2, clip: { x, y, r: r / parent.scaleValue }, view: { ...parent.view } }, pt, [circle]);
     return [];
   }
+  if (tool === "Broken-out Section") {
+    const view = parentAt(first || pt);
+    if (!view) return fail("Start the outline on a model view.");
+    if (!first && view.view.cut) return fail("Select a view that is not a section view.");
+    if (pts.length < 3 || len(first, pt) > Math.max(app.tol * 1.5, 2)) return pts.length && len(pts.at(-1), pt) < 0.5 ? pts : [...pts, pt];
+    const outline = pts.map((p) => toView(view, p)), { z } = axes(view.view);
+    const box = new T.Box3();
+    for (const m of app.meshes()) box.union(new T.Box3().setFromObject(m));
+    const s = box.getSize(new T.Vector3()), deep = Math.abs(s.x * z.x) + Math.abs(s.y * z.y) + Math.abs(s.z * z.z), f = app.unit.factor;
+    app.panel("Broken-out Section", [{ title: "Depth", fields: { depth: depthField(app, deep / 2) } }], (v) => {
+      const next = { ...view.view, broken: [...(view.view.broken || []), { outline, depth: v.depth / f }] };
+      changeView(app, view, { view: next });
+    }, { icon: "Broken-out Section", info: "The depth is measured from the front of the model in this view. Half the depth cuts through the middle." });
+    return [];
+  }
+  if (tool === "Break") {
+    if (!first) return parentAt(pt) ? [pt] : fail("Click inside a model view.");
+    const view = parentAt(first), { axis, gap, style } = app.pending;
+    const [a, b] = [toView(view, first)[axis], toView(view, pt)[axis]].sort((m, n) => m - n);
+    if (b - a < 1e-3) return pts;
+    if ((view.breaks || []).some((k) => k.axis === axis && a < k.b && b > k.a)) return fail("Breaks cannot overlap.");
+    if (changeView(app, view, { breaks: [...(view.breaks || []), { axis, a, b, gap, style }] })) app.finish();
+    return [];
+  }
   if (tool === "Hole Callout") {
     if (!first) return holeAt(items, pt, app.tol) ? [pt] : fail("Select the edge of a hole seen square on.");
     const { view, circle } = holeAt(items, first, app.tol);
@@ -211,6 +237,26 @@ function holeText(app, view, circle) {
     ...steps.slice(1).map((c) => `⌴ ⌀${size(c.r * 2)} ↧${depth(c)}`)].join("\n");
 }
 
+const depthField = (app, value, label = "Depth") => ({ label: `${label} (${app.unit.len})`, value: +(value * app.unit.factor).toPrecision(6), min: 1e-4, max: 1e5 });
+// Try the change first, so that a failure leaves the view as it was.
+function changeView(app, view, change) {
+  try {
+    const e = { ...view, ...change };
+    placeView(e, projectView(app.meshes(), e.view), view.scaleValue, midOf(view));
+    app.commit(() => { Object.assign(view, change); refreshViews(app.drw, app.meshes()); });
+    return true;
+  } catch (error) {
+    app.notice(error.message);
+  }
+}
+export function breakTool(app) {
+  app.panel("Break", [{ title: "Broken View Settings", fields: {
+    axis: { label: "Cut direction", options: ["Add vertical break lines", "Add horizontal break lines"], value: 0 },
+    gap: { label: "Gap size (mm on the sheet)", value: 10, min: 0.5, max: 100 },
+    style: { label: "Break line style", options: breakStyles, value: 2 },
+  } }], (v) => app.start("Break", v), { icon: "Break", info: "Press OK, then click the two break lines on a view." });
+}
+
 export function sheetPreviewView(app, tool, pts, cur) {
   if (!cur) return "";
   const items = app.drw.entities, dash = 'fill="rgba(18,128,255,.06)" stroke="#1280ff" stroke-width="0.4" stroke-dasharray="3 2"';
@@ -218,10 +264,18 @@ export function sheetPreviewView(app, tool, pts, cur) {
   const line = (a, b) => `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="#1280ff" stroke-width="0.4"/>`;
   if (tool === "Model View") return box(cur, 60, 45);
   if (!pts.length) return "";
+  if (tool === "Broken-out Section") {
+    const all = [...pts, cur];
+    return all.length < 3 ? line(pts[0], cur) : `<polygon points="${outlineOf(all).map((p) => p.join()).join(" ")}" ${dash}/><circle cx="${pts[0][0]}" cy="${pts[0][1]}" r="1.5" ${dash}/>`;
+  }
   const parent = items[viewAt(items, pts[0], 3)];
   if (tool === "Projected View" && parent) {
     const p = projection(parent, cur), c = p.corner ? cur : along(parent, p.fold, cur);
     return box(c, parent.w, parent.h) + line(midOf(parent), c);
+  }
+  if (tool === "Break" && parent) {
+    const k = app.pending?.axis, cut = (p) => (k ? line([parent.x - 3, p[1]], [parent.x + parent.w + 3, p[1]]) : line([p[0], parent.y - 3], [p[0], parent.y + parent.h + 3]));
+    return cut(pts[0]) + cut(cur);
   }
   if (tool === "Auxiliary View") return line(pts[0], cur) + box(cur, 40, 30);
   if (tool === "Section View" && pts.length === 2) return line(pts[0], pts[1]) + box(cur, 50, 40);
@@ -257,12 +311,20 @@ export function editView(app, e) {
       name: { label: "Name", value: e.name }, caption: { label: "Label", value: e.caption || "" },
       ...(e.fold != null ? { free: { type: "checkbox", label: "Break alignment", value: !!e.free } } : {}),
       ...(e.flip != null ? { flip: { type: "checkbox", label: "Flip section direction", value: !!e.flip } } : {}),
+      ...Object.fromEntries((e.view.broken || []).flatMap((b, i) => [["depth" + i, depthField(app, b.depth, "Broken-out depth " + (i + 1))], ["fill" + i, { type: "checkbox", label: "Remove broken-out section " + (i + 1), value: false }]])),
+      ...(e.breaks?.length ? { unbreak: { type: "checkbox", label: "Un-break view", value: false }, breakGap: { label: "Break gap (mm)", value: e.breaks[0].gap, min: 0.5, max: 100 }, breakStyle: { label: "Break line style", options: breakStyles, value: e.breaks[0].style } } : {}),
       ...(e.clip && !detail ? { uncrop: { type: "checkbox", label: "Remove crop", value: false } } : {}),
     } },
   ];
   app.panel(e.name, groups, (v) => app.commit(() => {
     if (v.orientation != null) [e.view.to, e.view.up] = orientations[names[v.orientation]];
     e.view = { ...e.view, style: v.style };
+    if (e.view.broken) {
+      e.view.broken = e.view.broken.map((b, i) => ({ ...b, depth: v["depth" + i] / app.unit.factor })).filter((_, i) => !v["fill" + i]);
+      if (!e.view.broken.length) delete e.view.broken;
+    }
+    if (v.unbreak) delete e.breaks;
+    else if (e.breaks) e.breaks = e.breaks.map((b) => ({ ...b, gap: v.breakGap, style: v.breakStyle }));
     if (detail) e.factor = v.factor;
     else e.ownScale = v.own ? readScale(v.scale) : undefined;
     Object.assign(e, { name: v.name, caption: v.caption, free: v.free || undefined });

@@ -7,7 +7,7 @@ import {
   referenceSvg,
 } from "./dimensions";
 
-import { dependents, onCircle } from "./drawingViews";
+import { dependents, onCircle, toView } from "./drawingViews";
 
 // Reuse sketch measurement rules in sheet coordinates (positive Y down).
 // Persist only IDs on source geometry so moving or resizing a view entity
@@ -15,7 +15,7 @@ import { dependents, onCircle } from "./drawingViews";
 const flip = ([x, y]) => [x, -y];
 const screen = ([x, y]) => [x * 3.5, -y * 3.5];
 export function sheetSketch(items, assign = false, views = false) {
-  const entities = [],
+  const entities = [], real = [],
     scales = new Map();
   let next = Math.max(0, ...items.map((e) => e.sheetId || 0));
   for (const e of items) {
@@ -26,6 +26,7 @@ export function sheetSketch(items, assign = false, views = false) {
     if (e.type === "Model View") {
       if (!views || !e.lines) continue;
       scales.set(key, e.scaleValue);
+      const from = entities.length;
       e.circles.forEach((c, i) => {
         const g = { id: id + ".c" + i, cx: e.x + c.x, cy: -(e.y + c.y), r: c.r };
         if (!c.arc) return entities.push({ ...g, kind: "circle" });
@@ -37,6 +38,17 @@ export function sheetSketch(items, assign = false, views = false) {
         if (e.circles.some((c) => onCircle(c, l))) return;
         entities.push({ id: id + "." + i, kind: "line", x1: e.x + l[0], y1: -(e.y + l[1]), x2: e.x + l[2], y2: -(e.y + l[3]) });
       });
+      // Behind break lines, lengths are those of the unbroken view.
+      for (const g of e.breaks?.length ? entities.slice(from) : []) {
+        const s = e.scaleValue, at = (x, y) => toView(e, [x, -y]).map((v) => v * s);
+        if (g.kind === "circle") {
+          const [cx, cy] = at(g.cx, g.cy);
+          real.push({ ...g, cx, cy });
+        } else if (g.kind === "line") {
+          const l = e.whole?.[g.id.split(".")[1]]?.map((v) => v * s) || [...at(g.x1, g.y1), ...at(g.x2, g.y2)];
+          real.push({ ...g, x1: l[0], y1: l[1], x2: l[2], y2: l[3] });
+        } else real.push(g);
+      }
     } else if (e.type === "Circle")
       entities.push({ id, kind: "circle", cx: e.cx, cy: -e.cy, r: e.r });
     else if (["Rectangle", "Center Rectangle"].includes(e.type))
@@ -79,7 +91,7 @@ export function sheetSketch(items, assign = false, views = false) {
         });
     }
   }
-  return { entities, scales };
+  return { entities, scales, real };
 }
 // The view a reference belongs to, as its number on the sheet.
 export const referenceView = (sk, refs) => {
@@ -148,6 +160,8 @@ export function sheetDimensionSvg(sk, e, units, selected, preview = false) {
   // Dimensions on a model view report the model, not the paper.
   if (view) {
     d.driven = false;
+    const ids = (d.refs || []).filter((r) => r.id).map((r) => r.id);
+    if (ids.length && ids.every((id) => sk.real.some((g) => g.id === id))) d.value = measureDimension({ entities: sk.real }, d);
     if (d.kind !== "angle") d.value /= sk.scales.get(view);
   }
   const factor = { IPS: 1 / 25.4, MKS: 0.001, CGS: 0.1 }[units] || 1;

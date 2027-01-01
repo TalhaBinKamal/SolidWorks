@@ -41,6 +41,7 @@ export const partTabs = {
   ],
   Sketch: [
     "Sketch",
+    "3D Sketch",
     "Smart Dimension",
     "|",
     ["Line", "Rectangle", "Straight Slot"],

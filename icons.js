@@ -644,6 +644,16 @@ const ICONS = {
     <path d="M15 4 26 15 21 20 10 9Z" fill="#fff" stroke="#1d4d8a" stroke-dasharray="2 1"/>
     <path d="M9 19 13 15" stroke="#c92420" stroke-width="1.5"/>
   `,
+  "Broken-out Section": `
+    <path d="M3 5H27V25H3Z" fill="url(#sw-steel)" stroke="#2c5385"/>
+    <path d="M9 9Q17 5 21 11T19 21Q10 24 8 17T9 9Z" fill="#ffebad" stroke="#c92420"/>
+    <path d="M10 18 18 9M12 21 21 12" stroke="#855e14"/>
+  `,
+  "Break": `
+    <path d="M2 9H11L9 13 13 17 11 21H2Z" fill="url(#sw-steel)" stroke="#2c5385"/>
+    <path d="M28 9H19L17 13 21 17 19 21H28Z" fill="url(#sw-steel)" stroke="#2c5385"/>
+    <path d="M12 5 9 13 13 17 10 26M20 5 17 13 21 17 18 26" fill="none" stroke="#c92420"/>
+  `,
   "Crop View": `
     <path d="M8 3V22H27M3 8H22V27" fill="none" stroke="#2c5385" stroke-width="2"/>
     <circle cx="15" cy="15" r="5" fill="#ffebad" stroke="#855e14"/>

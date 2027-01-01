@@ -270,6 +270,7 @@ try {
     "Display/Delete Relations",
     "Section Properties",
     "Convert to Sheet Metal",
+    "Lofted Bend",
     "Unfold",
     "Fold",
     "Flatten",

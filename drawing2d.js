@@ -453,6 +453,8 @@ export function renderSheetSvgContent(doc, opts = {}) {
             ${e.hatch?.length ? `<path ${clip ? `clip-path="url(#${clip})"` : ""} d="${e.hatch.map((loop) => "M" + loop.map((p) => p.join(" ")).join("L") + "Z").join("")}" fill="url(#ansi31)" fill-rule="evenodd" stroke="none"/>` : ""}
             ${e.hidden.length ? `<path d="${path(e.hidden)}" stroke-width="0.25" stroke-dasharray="2 1"/>` : ""}
             <path d="${path(e.lines)}" stroke-width="0.5"/>
+            ${e.thin?.length ? `<path d="${path(e.thin)}" stroke-width="0.25"/>` : ""}
+            ${e.breakLines ? `<path d="${e.breakLines.map((l) => "M" + l.map((p) => p.join(" ")).join("L")).join("")}" stroke-width="0.25"/>` : ""}
           </g>`;
           if (isSel) svg += `<rect x="${e.x - 3}" y="${e.y - 3}" width="${e.w + 6}" height="${e.h + 6}" fill="none" stroke="#1280ff" stroke-width="0.45" stroke-dasharray="3 2"/>`;
           const own = e.factor || e.ownScale;

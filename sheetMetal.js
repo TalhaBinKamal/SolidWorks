@@ -1,6 +1,8 @@
 import * as T from "three";
 import { extractSketchShapes } from "./sketcher";
 import { profileFrame } from "./extrusion";
+import { foldTriangles, foldLayout, foldPoint } from "./sheetFolds";
+import { loftedSheet, loftedLayout } from "./loftedBend";
 
 export const edges = ["Front", "Right", "Back", "Left"];
 const V = T.Vector3;
@@ -43,6 +45,48 @@ export const allowance = (f, b) => {
   }
   return T.MathUtils.degToRad(angle) * (r + f.kFactor * f.thickness);
 };
+
+// The bends of a flange in order. A miter flange can have several, drawn by
+// its profile. Their lengths run between the corners of that profile, which
+// lies on the outside of the first bend.
+function flangeParts(f, b) {
+  const first = bendSpec(f, b), sign = b.reverse ? -1 : 1;
+  const parts = [{ angle: first.angle, sign, r: first.r, straight: first.straight, ba: allowance(f, b) }];
+  for (const c of b.chain || []) {
+    const r = c.radius ?? first.r, inward = !c.reverse;
+    const cut = (r + (inward ? f.thickness : 0)) * halfTan(c.angle);
+    parts.at(-1).straight -= cut;
+    parts.push({ angle: c.angle, sign: inward ? sign : -sign, r, straight: c.length - cut, ba: allowance(f, { angle: c.angle, radius: r, length: 1e6 }) });
+  }
+  if (parts.some((p) => p.straight < (b.hem ? 0 : 0.01))) throw Error("Make the flange longer than its bend, or reduce the bend radius.");
+  return parts;
+}
+// The middle of the sheet along a flange: distance out from the web, height,
+// direction and developed length.
+function stations(f, b) {
+  const out = [{ x: 0, z: 0, theta: 0, s: 0, part: -1 }];
+  let { x, z, theta, s } = out[0], part = 0;
+  for (const p of flangeParts(f, b)) {
+    const R = p.r + f.thickness / 2, n = Math.ceil(p.angle / 5), total = T.MathUtils.degToRad(p.angle) * p.sign;
+    const x0 = x, z0 = z, t0 = theta, s0 = s;
+    for (let k = 1; k <= n; k++) {
+      theta = t0 + (total * k) / n;
+      x = x0 + p.sign * R * (Math.sin(theta) - Math.sin(t0));
+      z = z0 + p.sign * R * (Math.cos(t0) - Math.cos(theta));
+      s = s0 + (p.ba * k) / n;
+      out.push({ x, z, theta, s, part });
+    }
+    part++;
+    if (p.straight > 0) {
+      x += p.straight * Math.cos(theta);
+      z += p.straight * Math.sin(theta);
+      s += p.straight;
+      out.push({ x, z, theta, s, part });
+    }
+    part++;
+  }
+  return out;
+}
 
 export function sheetFrame(f) {
   const frame = f.frame ? new T.Matrix4().fromArray(f.frame)
@@ -112,8 +156,9 @@ export function nearestEdge(f, point) {
   const { loop } = blank(f);
   let best = 0, low = Infinity;
   for (const i of straightEdges(f)) {
-    const seg = new T.Line3(loop[i], loop[(i + 1) % loop.length]);
-    const d = seg.closestPointToPoint(new V(point.x, point.y, 0), true, new V()).distanceTo(new V(point.x, point.y, 0));
+    const at = (k) => foldPoint(f, loop[i].clone().lerp(loop[(i + 1) % loop.length], k), allowance);
+    const p = f.folds?.length ? point : new V(point.x, point.y, 0);
+    const d = Math.min(...[0, 1, 2, 3].map((k) => new T.Line3(at(k / 4), at((k + 1) / 4)).closestPointToPoint(p, true, new V()).distanceTo(p)));
     if (d < low) [best, low] = [i, d];
   }
   return best;
@@ -141,12 +186,31 @@ function web(f) {
     const o = s.a.clone().addScaledVector(q.out, -q.insetEnd);
     return p.addScaledVector(s.u, o.sub(p).dot(q.out) / along);
   });
-  const points = [], marks = new Map();
+  const points = [], marks = new Map(), miters = new Map();
   side.forEach((s, i) => {
     const c = corner[i], d = corner[(i + 1) % n];
     if (!rect && s.bend && d.clone().sub(c).dot(s.u) < 1e-6) throw Error("This edge is too short for the flange.");
     points.push(c);
     if (!s.bend) return;
+    if (s.bend.miter) {
+      // Ends next to another miter flange follow the line halfway between.
+      const end = (other, at, dir) => {
+        if (!other.bend?.miter || !!other.bend.reverse !== !!s.bend.reverse) return [0, at];
+        const turn = Math.atan2(s.u.clone().cross(other.u).z * dir, s.u.dot(other.u)) / 2;
+        if (Math.abs(turn) < 1e-6) return [0, at];
+        return [Math.tan(turn), at.clone().addScaledVector(s.u, (-dir * s.bend.gap) / (2 * Math.cos(turn)))];
+      };
+      const [k0, a] = end(side[(i + n - 1) % n], c, -1), [k1, b] = end(side[(i + 1) % n], d, 1);
+      const { startOffset = 0, endOffset = 0 } = s.bend;
+      a.addScaledVector(s.u, startOffset);
+      b.addScaledVector(s.u, -endOffset);
+      if (b.clone().sub(a).dot(s.u) < 1) throw Error("The miter flange leaves no width on this edge.");
+      if (a.distanceTo(c) > 1e-7) points.push(a);
+      marks.set(points.length - 1, i);
+      miters.set(i, [k0, k1]);
+      if (b.distanceTo(d) > 1e-7) points.push(b);
+      return;
+    }
     if (!s.partial) {
       marks.set(points.length - 1, i);
       return;
@@ -178,11 +242,14 @@ function web(f) {
     if (marks.has(i)) kept.set(ring.length, marks.get(i));
     ring.push(p);
   });
-  return { loop: ring, marks: kept, holes, outline: loop };
+  return { loop: ring, marks: kept, miters, holes, outline: loop };
 }
 
+// A new end point of a mitered edge, `x` away from the web.
+const mitered = (p, u, k, x) => (k ? p.clone().addScaledVector(u, k * x) : p);
 export function sheetLayout(f) {
-  const { loop, marks, holes } = web(f);
+  if (f.sections) return loftedLayout(f);
+  const { loop, marks, miters, holes } = web(f);
   const perimeter = [],
     bends = [];
   for (let i = 0; i < loop.length; i++) {
@@ -191,21 +258,29 @@ export function sheetLayout(f) {
     perimeter.push(a);
     const bend = f.bends[marks.get(i)];
     if (!bend) continue;
-    const out = b.clone().sub(a).normalize().cross(new V(0, 0, 1));
-    const ba = allowance(f, bend), { straight, angle } = bendSpec(f, bend);
-    const shift = (p, s) => p.clone().addScaledVector(out, s);
-    perimeter.push(shift(a, ba + straight), shift(b, ba + straight), b);
-    bends.push({
-      edge: marks.get(i),
-      a: shift(a, ba / 2),
-      b: shift(b, ba / 2),
-      up: !bend.reverse,
-      ba,
-      angle,
-    });
+    const u = b.clone().sub(a).normalize(), out = u.clone().cross(new V(0, 0, 1));
+    const [k0, k1] = miters.get(marks.get(i)) || [0, 0];
+    const path = stations(f, bend), parts = flangeParts(f, bend);
+    const at = (p, k, q) => mitered(p, u, k, q.x).clone().addScaledVector(out, q.s);
+    const shown = k0 || k1 ? path.slice(1) : path.slice(-1);
+    perimeter.push(...shown.map((q) => at(a, -k0, q)), ...shown.toReversed().map((q) => at(b, k1, q)), b);
+    let s = 0;
+    for (const p of parts) {
+      const mid = s + p.ba / 2, near = path.reduce((x, q) => (Math.abs(q.s - mid) < Math.abs(x.s - mid) ? q : x));
+      bends.push({
+        edge: marks.get(i),
+        a: at(a, -k0, { x: near.x, s: mid }),
+        b: at(b, k1, { x: near.x, s: mid }),
+        up: p.sign > 0,
+        ba: p.ba,
+        angle: p.angle,
+      });
+      s += p.ba + p.straight;
+    }
   }
-  const size = new T.Box3().setFromPoints(perimeter).getSize(new V());
-  return { perimeter, holes, bends, size };
+  const flat = f.folds?.length ? foldLayout(f, { perimeter, holes, bends }, allowance) : { perimeter, holes, bends };
+  const size = new T.Box3().setFromPoints(flat.perimeter).getSize(new V());
+  return { ...flat, size };
 }
 
 function checkBends(f, outline) {
@@ -217,7 +292,7 @@ function checkBends(f, outline) {
     const next = f.bends[(i + 1) % n];
     const a = outline[i], b = outline[(i + 1) % n], c = outline[(i + 2) % n];
     const turn = b.clone().sub(a).cross(c.clone().sub(b)).z;
-    if (next && next.reverse === bend.reverse && !bend.endOffset && !next.startOffset) {
+    if (next && !(bend.miter && next.miter) && next.reverse === bend.reverse && !bend.endOffset && !next.startOffset) {
       if (turn < 0) throw Error("Flanges meet at an inside corner. Add an offset to one of them.");
       if (angle > 90 && bendSpec(f, next).angle > 90 && straight + r > 0)
         throw Error("Adjacent flanges or hems past 90° would intersect. Add an offset to one of them.");
@@ -235,10 +310,11 @@ function checkBends(f, outline) {
 }
 
 export function sheetGeometry(f) {
+  if (f.sections) return loftedSheet(f);
   const { shape } = blank(f);
   const t = f.thickness,
     frame = sheetFrame(f);
-  if (shape && !f.bends.some(Boolean)) {
+  if (shape && !f.bends.some(Boolean) && !f.folds?.length) {
     return new T.ExtrudeGeometry(shape, {
       depth: t,
       bevelEnabled: false,
@@ -247,7 +323,7 @@ export function sheetGeometry(f) {
       .translate(0, 0, -t / 2)
       .applyMatrix4(frame);
   }
-  const { loop, marks, holes, outline } = web(f);
+  const { loop, marks, miters, holes, outline } = web(f);
   checkBends(f, outline);
   const vertices = [],
     ends = [];
@@ -279,34 +355,19 @@ export function sheetGeometry(f) {
       b = loop[(i + 1) % loop.length];
     const out = b.clone().sub(a).normalize().cross(z);
     const bend = f.bends[marks.get(i)];
-    const strips = [[base(a, 0), base(b, 0), base(b, t), base(a, t)]];
+    const strips = [[base(a, 0), base(b, 0), base(b, t), base(a, t)]], parts = [-1];
+    const [k0, k1] = miters.get(marks.get(i)) || [0, 0];
     if (bend) {
-      const { angle: degrees, r: inner, straight } = bendSpec(f, bend);
-      const sign = bend.reverse ? -1 : 1;
-      const angle = T.MathUtils.degToRad(degrees);
-      if (f.flat || bend.unfolded) {
-        const length = straight + allowance(f, bend);
-        strips.push(
-          strips[0].map((p) => p.clone().addScaledVector(out, length)),
-        );
-      } else {
-        const n = Math.ceil(degrees / 5);
-        const station = (theta, length) =>
-          strips[0].map((p, j) => {
-            const r = inner + (j < 2 === sign > 0 ? t : 0);
-            return p
-              .clone()
-              .addScaledVector(
-                out,
-                r * Math.sin(theta) + length * Math.cos(theta),
-              )
-              .addScaledVector(
-                z,
-                sign * (r * (1 - Math.cos(theta)) + length * Math.sin(theta)),
-              );
-          });
-        for (let k = 1; k <= n; k++) strips.push(station((angle * k) / n, 0));
-        if (straight > 0) strips.push(station(angle, straight));
+      const u = b.clone().sub(a).normalize(), flat = f.flat || bend.unfolded;
+      const path = stations(f, bend);
+      for (const q of flat && !k0 && !k1 ? path.slice(-1) : path.slice(1)) {
+        parts.push(flat ? 0 : q.part);
+        strips.push(strips[0].map((p, j) => {
+          const h = j < 2 ? -t / 2 : t / 2;
+          const x = flat ? q.s : q.x - h * Math.sin(q.theta);
+          const end = mitered(p, u, j % 3 ? k1 : -k0, flat ? q.x : x);
+          return end.clone().addScaledVector(out, x).addScaledVector(z, flat ? 0 : q.z + h * Math.cos(q.theta) - h);
+        }));
       }
     }
     // Join corresponding stations directly to avoid touching or overlapping
@@ -317,23 +378,21 @@ export function sheetGeometry(f) {
         const p = strips[j - 1],
           q = strips[j];
         quad(p[side], p[next], q[next], q[side]);
-        if (
-          j === strips.length - 1 ||
-          (j === strips.length - 2 && side % 2 === 0)
-        )
+        if (j === strips.length - 1 || (parts[j + 1] !== parts[j] && (side % 2 === 0 || k0 || k1)))
           endFace();
       }
     }
     quad(...strips.at(-1));
     endFace();
   }
-  const g = new T.BufferGeometry().setFromPoints(vertices).applyMatrix4(frame);
+  const bent = f.folds?.length ? foldTriangles(f, vertices, ends, allowance) : { points: vertices, ends };
+  const g = new T.BufferGeometry().setFromPoints(bent.points).applyMatrix4(frame);
   g.computeVertexNormals();
   g.setAttribute(
     "uv",
-    new T.BufferAttribute(new Float32Array(vertices.length * 2), 2),
+    new T.BufferAttribute(new Float32Array(bent.points.length * 2), 2),
   );
-  if (!f.flat) g.userData.faceEnds = ends;
+  if (!f.flat) g.userData.faceEnds = bent.ends;
   return g;
 }
 

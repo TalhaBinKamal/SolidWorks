@@ -13,6 +13,7 @@ import {
   openProfile,
   blank,
 } from "./sheetMetal";
+import { miterPanel, foldPanel, loftedBendPanel, foldName } from "./sheetCommands";
 import {
   boxFrame,
   endpoints,
@@ -29,7 +30,7 @@ import {
 const V = T.Vector3;
 export const specialtyTabs = {
   "Sheet Metal":
-    "Base Flange/Tab,Convert to Sheet Metal,|,Edge Flange,Hem,|,Extruded Cut,Hole Wizard,|,Unfold,Fold,Flatten,|,Export Flat DXF,|,Edit Feature",
+    "Base Flange/Tab,Convert to Sheet Metal,Lofted Bend,|,Edge Flange,Miter Flange,Hem,Jog,Sketched Bend,|,Extruded Cut,Hole Wizard,|,Unfold,Fold,Flatten,|,Export Flat DXF,|,Edit Feature",
   Surfaces:
     "Extruded Surface,Revolved Surface,Swept Surface,Lofted Surface,Boundary Surface,Filled Surface,|,Planar Surface,Offset Surface,Ruled Surface,|,Delete Face,Extend Surface,Trim Surface,Knit Surface,|,Thicken,Thickened Cut,Cut With Surface,|,Reference Plane,Edit Feature",
   "Mold Tools":
@@ -37,14 +38,14 @@ export const specialtyTabs = {
   "Structure System":
     "Primary Member,Secondary Member,Frame,|,Corner Management,Trim/Extend,|,Gusset,End Cap,Cut List,|,Edit Feature",
   Weldments:
-    "Structural Member,Trim/Extend,Extruded Boss/Base,|,End Cap,Gusset,|,Extruded Cut,Hole Wizard,Chamfer,Reference Plane,|,Frame,Cut List,|,Edit Feature",
+    "Structural Member,Trim/Extend,Extruded Boss/Base,|,End Cap,Gusset,Weld Bead,|,Extruded Cut,Hole Wizard,Chamfer,Reference Plane,|,Frame,Cut List,|,Edit Feature",
 };
 export const inspections = ["Thickness Analysis", "Symmetry Check"];
 export const specialtyCommands = new Set(
   [...formCommands, ...inspections, ...Object.values(specialtyTabs)]
     .join(",")
     .split(",")
-    .filter((n) => !["|", "Edit Feature", "Reference Plane", "Extruded Cut", "Extruded Boss/Base", "Hole Wizard", "Chamfer", "Fillet"].includes(n)),
+    .filter((n) => !["|", "Edit Feature", "Weld Bead", "Reference Plane", "Extruded Cut", "Extruded Boss/Base", "Hole Wizard", "Chamfer", "Fillet"].includes(n)),
 );
 export const isSurface = (f) =>
   f?.type === "Surface" || f?.command === "Parting Surfaces";
@@ -80,7 +81,11 @@ function placedMember(f) {
 const hemTypes = ["closed", "open", "teardrop", "rolled"],
   measures = ["outer", "inner", "straight"],
   positions = ["inside", "outside", "bend"];
-function sheetPanel(cmd, { item, face, edit, orientation }) {
+function sheetPanel(cmd, ctx) {
+  const { item, face, edit, orientation } = ctx;
+  if (cmd === "Miter Flange") return miterPanel(ctx);
+  if (cmd === "Jog" || cmd === "Sketched Bend") return foldPanel(cmd, ctx);
+  if (cmd === "Lofted Bend") return loftedBendPanel(ctx);
   const existing = item?.type === "SheetMetal";
   if (
     existing &&
@@ -96,8 +101,10 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
     const choices = item.bends
       .map((b, i) => (b && !!(item.flat || b.unfolded) !== unfold ? i : -1))
       .filter((i) => i >= 0);
+    const folds = item.folds || [];
+    const more = folds.map((_, i) => i).filter((i) => !!(item.flat || folds[i].unfolded) !== unfold);
     requirePart(
-      choices.length,
+      choices.length + more.length,
       unfold
         ? "Select a sheet with a folded bend."
         : "Select a sheet with an unfolded bend.",
@@ -109,6 +116,7 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
           bend: select("Selection", [
             "All bends",
             ...choices.map((i) => edgeName(item, i)),
+            ...more.map((i) => foldName(folds, i)),
           ]),
         }),
       ],
@@ -118,6 +126,9 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
           {
             ...item,
             flat: false,
+            ...(folds.length
+              ? { folds: folds.map((b, i) => ({ ...b, unfolded: v.bend === 0 || i === more[v.bend - 1 - choices.length] ? unfold : !!(item.flat || b.unfolded) })) }
+              : {}),
             bends: item.bends.map(
               (b, i) =>
                 b && {
@@ -137,6 +148,7 @@ function sheetPanel(cmd, { item, face, edit, orientation }) {
     const hem = cmd === "Hem";
     requirePart(existing, "Select a sheet metal body first.");
     requirePart(!item.flat, "Fold the sheet before changing a flange.");
+    requirePart(!item.sections, "A Lofted Bend can be flattened, but other bends cannot be added to it.");
     const choices = straightEdges(item);
     requirePart(choices.length, "This sheet has no straight edge.");
     let edge = choices.find((i) => !item.bends[i]) ?? choices[0];
@@ -1187,6 +1199,10 @@ export function featurePanel(cmd, ctx) {
       "Fold",
       "Unfold",
       "Convert to Sheet Metal",
+      "Miter Flange",
+      "Jog",
+      "Sketched Bend",
+      "Lofted Bend",
     ].includes(cmd)
   )
     return sheetPanel(cmd, ctx);

@@ -9,11 +9,11 @@ import { threadLines } from "./holeWizard";
 import { geometry, massProperties } from "./model";
 
 export function decorations(obj, f) {
-  if (f.type === "SheetMetal" && (f.flat || f.bends.some((b) => b?.unfolded))) {
+  if (f.type === "SheetMetal" && (f.flat || [...f.bends, ...(f.folds || [])].some((b) => b?.unfolded))) {
     const frame = profileFrame(f).multiply(sheetFrame(f));
     const points = [];
-    for (const { a, b, edge } of sheetLayout(f).bends) {
-      if (!f.flat && !f.bends[edge].unfolded) continue;
+    for (const { a, b, edge, fold } of sheetLayout(f).bends) {
+      if (!f.flat && !(fold == null ? f.bends[edge] : f.folds[fold]).unfolded) continue;
       for (const h of [1, -1])
         for (const p of [a, b])
           points.push(
@@ -119,7 +119,7 @@ export function openWorkshop(cmd, ctx) {
     const flat = !item.flat;
     ctx.change(() => {
       item.flat = flat;
-      item.bends.forEach((b) => {
+      [...item.bends, ...(item.folds || [])].forEach((b) => {
         if (b) b.unfolded = false;
       });
     }, true);
@@ -417,13 +417,18 @@ export function openWorkshop(cmd, ctx) {
       setFields(panel.pickReference(ref, lastValues));
       form.oninput();
     }, true);
-  if (panel.onSelect?.edge) {
-    const inverse = profileFrame(item).multiply(sheetFrame(item)).invert();
+  if (panel.onSelect?.edge || panel.toggleEdge) {
+    const sheet = panel.sheet || item;
+    const inverse = profileFrame(sheet).multiply(sheetFrame(sheet)).invert();
     ctx.setEdgePicker((world) => {
       const point = world.clone().applyMatrix4(inverse);
-
+      const edge = nearestEdge(sheet, point);
+      if (panel.toggleEdge) {
+        const box = form.elements[panel.toggleEdge(edge)];
+        if (box) box.click();
+        return;
+      }
       const e = form.elements.edge;
-      const edge = nearestEdge(item, point);
       e.value = panel.edges ? panel.edges.indexOf(edge) : edge;
       e.dispatchEvent(new Event("input", { bubbles: true }));
     });
