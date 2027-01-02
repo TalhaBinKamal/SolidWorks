@@ -1,5 +1,5 @@
 // Heads-up view toolbar, its dropdowns and the view selector cube.
-import { isDrawingDoc } from "../currentDocument";
+import { gridSnap, isDrawingDoc } from "../currentDocument";
 import { $, ico, viewSelector } from "../dom";
 import { draw } from "../sketch/sketchView";
 import { state } from "../state";
@@ -24,7 +24,7 @@ export function renderHeadsUp() {
       .map((entry) => {
         if (entry[0] === "|") return '<i class="sep"></i>';
         const [actName, tip, , iconOverride] = entry;
-        const on = actName === "Grid Snap" && state.snap;
+        const on = actName === "Grid Snap" && gridSnap();
         return `<button type="button" class="${on ? "active" : ""}" data-act="${actName}" title="${tip}">${ico(iconOverride || actName)}</button>`;
       })
       .join("");

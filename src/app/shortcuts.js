@@ -9,12 +9,19 @@ import { toggleViewSelector } from "./shell/headsUpToolbar";
 import { closePopups } from "./shell/popups";
 import { ui } from "./shell/refresh";
 import { closeModifyDim } from "./sketch/dimensionPanel";
-import { draw, endPlacement } from "./sketch/sketchView";
+import { copyPaste } from "./sketch/sketchSession";
+import { draw, endPlacement, toggleChainArc } from "./sketch/sketchView";
 import { canTypeSize, dismissSize, typeSize } from "./sketch/typedSize";
+import { flyouts } from "../ui/partRibbon";
 import { state } from "./state";
 import { fit } from "./viewport/camera";
 import { normalTo, stopPicking } from "./viewport/picking";
 import { rebuild } from "./viewport/rebuild";
+
+const toolStyles = Object.fromEntries(
+  ["Line", "Rectangle", "Straight Slot", "Circle", "3 Point Arc", "Ellipse", "Polygon"]
+    .flatMap((group) => flyouts[group].map((name) => [name, true])),
+);
 
 // Connects the page to the functions above. Called once at startup.
 export function wireShortcuts() {
@@ -142,6 +149,9 @@ export function wireShortcuts() {
       ui();
       return;
     }
+    if (state.inSketchMode && !state.propOpen && !state.tool && (e.ctrlKey || e.metaKey) && !e.shiftKey &&
+        "cv".includes(e.key.toLowerCase()) && copyPaste(e.key.toLowerCase() === "v"))
+      return e.preventDefault();
     if (!e.ctrlKey && !e.metaKey && (/^[0-9.]$/.test(e.key) || e.key === "Tab")) {
       if (canTypeSize(false)) {
         e.preventDefault();
@@ -171,6 +181,15 @@ export function wireShortcuts() {
         if (state.tool !== shortcut) act(shortcut);
         return;
       }
+      if (e.key.toLowerCase() === "a" && state.tool && !state.propOpen) {
+        e.preventDefault();
+        // Between a line and a tangent arc, or to the next style of the tool.
+        if (toggleChainArc()) return draw(state.lastSketchCursor);
+        const styles = Object.values(flyouts).find((list) => list.includes(state.tool));
+        if (!state.points.length && styles && state.tool in toolStyles)
+          act(styles[(styles.indexOf(state.tool) + 1) % styles.length]);
+        return;
+      }
     }
     if (state.propOpen && isDelete && propForm.querySelector(".blend-list")) {
       e.preventDefault();
@@ -180,6 +199,11 @@ export function wireShortcuts() {
     // Deleting a shape also closes the panel that edits it.
     if (isDelete && state.inSketchMode && state.editedEntity) closePropertyManager();
     if (e.key === "Enter" && state.propOpen) return propForm.requestSubmit();
+    if (e.key === "Enter" && state.inSketchMode && !state.tool && !state.propOpen && state.lastTool) {
+      if (e.target.matches("button:focus-visible") || e.repeat) return;
+      e.preventDefault();
+      return act(state.lastTool);
+    }
     if (e.key === "Enter" && ((isDrawingDoc() && state.drwTool) || (state.inSketchMode && state.tool))) {
       if (e.target.matches("button:focus-visible")) return;
       e.preventDefault();

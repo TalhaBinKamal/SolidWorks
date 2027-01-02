@@ -240,3 +240,19 @@ export function sketchIssues(sk) {
   }
   return issues;
 }
+
+// Every line, arc and open spline joined end to end with the given shapes.
+export function connectedChain(sk, ids) {
+  const ends = new Map();
+  for (const e of sk.entities)
+    if (["line", "centerline", "arc", "spline"].includes(e.kind) && !e.closed) {
+      const t = trace(e);
+      ends.set(e.id, [t[0], t.at(-1)]);
+    }
+  const chain = new Set(ids);
+  for (const id of chain)
+    for (const [other, list] of ends)
+      if (ends.has(id) && list.some((p) => ends.get(id).some((q) => distance(p, q) < 1e-3)))
+        chain.add(other);
+  return [...chain];
+}

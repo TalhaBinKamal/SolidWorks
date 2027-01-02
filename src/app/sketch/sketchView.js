@@ -46,7 +46,9 @@ function curveSnap(sk, raw, tol, guide) {
   return at(T.MathUtils.clamp(t, 0, 1));
 }
 export function sketchCursor(e) {
-  state.inferOff = !!e.altKey;
+  // Ctrl or Alt draws without snapping or relations.
+  const free = e.altKey || (!!state.tool && (e.ctrlKey || e.metaKey));
+  state.inferOff = free;
   const [w, h] = dims();
   const r = draft.getBoundingClientRect();
   const rawX = (e.clientX - r.left - w / 2 - state.panX) / state.scale,
@@ -69,7 +71,7 @@ export function sketchCursor(e) {
 
   state.lastSnap = null;
   let nearest = tol;
-  if (!e.altKey)
+  if (!free)
     for (const s of snaps) {
       const d = Math.hypot(s.pt[0] - rawX, s.pt[1] - rawY);
       if (d < nearest) {
@@ -82,15 +84,15 @@ export function sketchCursor(e) {
   let x = rawX,
     y = rawY;
   // Horizontal / Vertical alignment inference to previous sketch point
-  if (!e.altKey && state.points.length && state.tool && state.tool !== "Smart Dimension") {
+  if (!free && state.points.length && state.tool && state.tool !== "Smart Dimension") {
     const last = state.points[state.points.length - 1];
     if (Math.abs(y - last[1]) < tol * 0.7) y = last[1];
     if (Math.abs(x - last[0]) < tol * 0.7) x = last[0];
   }
-  const step = state.snap && !e.altKey ? 5 : 0.01;
+  const step = state.sketchSnap && !free ? 5 : 0.01;
   const rounded = [Math.round(x / step) * step, Math.round(y / step) * step];
   const curve =
-    !e.altKey && sk && curveSnap(sk, [rawX, rawY], 5 / state.scale, state.points.at(-1));
+    !free && sk && curveSnap(sk, [rawX, rawY], 5 / state.scale, state.points.at(-1));
   if (curve) {
     // A grid point on the same curve gives a round coordinate.
     const near = curveSnap(sk, rounded, 5 / state.scale);
@@ -104,9 +106,43 @@ export function sketchCursor(e) {
   return rounded;
 }
 
+// The line chain that is being drawn, if it continues a line or an arc.
+function lineChain() {
+  const at = state.points[0];
+  if (state.tool !== "Line" || state.points.length !== 1) return null;
+  if (state.chain?.at !== at)
+    state.chain = {
+      at, arc: false, left: false, back: false,
+      joined: !!activeSketch()?.entities.some((e) => ["line", "arc"].includes(e.kind) &&
+        [[e.x1, e.y1], [e.x2, e.y2]].some((q) => dist(q, at) < 1e-3)),
+    };
+  return state.chain.joined ? state.chain : null;
+}
+export const arcNext = () => !!lineChain()?.arc;
+export function toggleChainArc() {
+  const chain = lineChain();
+  if (!chain) return false;
+  chain.arc = !chain.arc;
+  liveDimPill.hidden = true;
+  return true;
+}
+// Moving away from the last point, back to it and away again also switches
+// between a line and a tangent arc.
+export function followChain(p) {
+  const chain = lineChain();
+  if (!chain) return;
+  const d = dist(p, chain.at) * state.scale;
+  if (d < 6) chain.back = chain.left;
+  else if (d > 16) {
+    if (chain.back) toggleChainArc();
+    chain.left = true;
+    chain.back = false;
+  }
+}
+
 // Ending a chain releases its last point. Each line segment has already
 // been saved, while polygons and splines still need to be committed.
-function placementLabel(name, count) {
+export function placementLabel(name, count) {
   if (!count) return "";
   if (["Line", "Centerline", "Hidden Line"].includes(name)) return "End Chain";
   if (name === "Polygon" && count >= 3) return "Finish Polygon";
@@ -191,9 +227,9 @@ export function draw(cur) {
     ],
     panX: state.panX,
     panY: state.panY,
-    showGrid: state.snap,
+    showGrid: state.sketchSnap,
     supportLoops: state.sketchSupport?.loops,
-    tool: state.tool,
+    tool: arcNext() ? "Tangent Arc" : state.tool,
     points: state.points,
     cursor: cur,
     snapInfo: state.lastSnap,

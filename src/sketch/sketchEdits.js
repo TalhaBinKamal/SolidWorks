@@ -37,6 +37,30 @@ export const edits = [
   "Mirror Entities",
   "Offset Entities",
 ];
+
+// Copies shapes with the relations they have among themselves. Returns the
+// ids of the copies.
+export function copyInto(sk, source, [dx, dy]) {
+  const ids = new Map();
+  for (const e of source.entities) {
+    const copy = { ...transformEntity(structuredClone(e), ([x, y]) => [x + dx, y + dy]), id: nextEntId(sk) };
+    delete copy._defined;
+    ids.set(e.id, copy.id);
+    sk.entities.push(copy);
+  }
+  const kept = ["Horizontal", "Vertical", "Coincident", "Tangent", "Parallel", "Perpendicular",
+    "Equal", "Midpoint", "Concentric", "Collinear", "Coradial", "Symmetric"];
+  for (const r of source.relations) {
+    const refs = [r.ra, r.rb].filter(Boolean);
+    if (!kept.includes(r.type) || r.toOrigin || refs.some((x) => !ids.has(x.id)) ||
+        [r.a, r.b, r.c].some((id) => id && !ids.has(id))) continue;
+    const copy = structuredClone(r);
+    for (const k of ["a", "b", "c"]) if (copy[k]) copy[k] = ids.get(copy[k]);
+    for (const k of ["ra", "rb"]) if (copy[k]) copy[k].id = ids.get(copy[k].id);
+    sk.relations.push(copy);
+  }
+  return [...ids.values()];
+}
 const rad = T.MathUtils.degToRad;
 
 // Swap entities for their pieces. Relations and dimensions that still make
