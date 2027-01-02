@@ -145,15 +145,40 @@ const SECOND_TRIES = [
   { relativeDeflection: 0.0001, angle: 0.08, maxFaceVertices: 1000 },
 ];
 
+// Faces on a torus that crosses itself, near a sphere, can be meshed with far
+// more of the surface than they have. Leave them for OpenCascade.
+function crossedFaces(step) {
+  const surfaces = new Set(
+    Array.from(step.matchAll(/^#(\d+)=DEGENERATE_TOROIDAL_SURFACE\(/gm), (m) => m[1]),
+  );
+  const faces = new Set();
+  if (surfaces.size)
+    for (const [, face, surface] of step.matchAll(/^#(\d+)=ADVANCED_FACE\('[^']*',\([^)]*\),#(\d+),/gm))
+      if (surfaces.has(surface)) faces.add(+face);
+  return faces;
+}
+function meshSafely(model, crossed, quality) {
+  const bodies = model.bodies.map((body) => ({
+    ...body,
+    faces: body.faces.filter((face) => !crossed.has(face)),
+  }));
+  const meshes = tessellateSTEP({ ...model, bodies }, quality);
+  for (const [i, { faces }] of model.bodies.entries())
+    for (const id of faces)
+      if (crossed.has(id)) meshes[i].failures.push({ id, reason: "a surface that crosses itself" });
+  return meshes;
+}
+
 // Meshes one body. Returns its mesh with the faces that still fail.
-function meshBody(model, quality) {
-  const mesh = tessellateSTEP(model, quality)[0];
+function meshBody(model, crossed, quality) {
+  const mesh = meshSafely(model, crossed, quality)[0];
   for (const finer of SECOND_TRIES) {
     if (!mesh.failures.length) break;
     if (finer.angle > quality.angle) continue;
     const faces = mesh.failures.map((f) => f.id);
-    const more = tessellateSTEP(
+    const more = meshSafely(
       { ...model, bodies: [{ ...model.bodies[0], faces }] },
+      crossed,
       finer,
     )[0];
     if (!more.indices.length) continue;
@@ -209,6 +234,7 @@ function stepOfFaces(step, ids) {
 
 // Why a face failed, in the words shown to the user.
 function causeOf(reason) {
+  if (/crosses itself/.test(reason)) return "unsupported shapes";
   if (/cross/.test(reason)) return "crossing edges";
   if (/never defined|no bounds/.test(reason)) return "unreadable edges";
   if (/no point|NaN|finite/.test(reason)) return "points that cannot be calculated";
@@ -266,6 +292,7 @@ export function streamParasolid({ faces, placements, bodyFile }, { limit, onItem
     }
     for (const note of [...notes, ...model.warnings])
       if (warnings.length < 20) warnings.push(note);
+    const crossed = crossedFaces(step);
     const damaged = notes.some((note) => /left out|not built/.test(note));
     entry.lost = Math.max(0, all - model.bodies.reduce((n, b) => n + b.faces.length, 0));
     for (const [i, { body: part, matrix }] of model.instances.entries()) {
@@ -276,7 +303,7 @@ export function streamParasolid({ faces, placements, bodyFile }, { limit, onItem
       const share = Math.max(2000, (3 * Math.max(0, limit - triangles) * solid.faces.length) / left);
       let mesh;
       for (let at = level; ; at++) {
-        mesh = meshBody(one, QUALITY[at]);
+        mesh = meshBody(one, crossed, QUALITY[at]);
         if (at === QUALITY.length - 1 || (mesh.indices.length / 3) * uses.get(body) <= share) {
           coarsest = Math.max(coarsest, at);
           break;
@@ -352,7 +379,7 @@ export function readParasolid(bytes) {
     step = barrelsAsSplines(step);
     model = parseSTEP(step);
   }
-  let meshes = tessellateSTEP(model, QUALITY[0]);
+  let meshes = meshSafely(model, crossedFaces(step), QUALITY[0]);
   const failed = (list) => list.reduce((n, mesh) => n + mesh.failures.length, 0);
   if (failed(meshes)) {
     // The normalizer also prepares edges that the converter leaves out.
@@ -360,7 +387,7 @@ export function readParasolid(bytes) {
       const other = xtToSTEP(normalizeParasolid(bytes));
       const otherStep = barrelsAsSplines(other.step),
         otherModel = parseSTEP(otherStep);
-      const otherMeshes = tessellateSTEP(otherModel, QUALITY[0]);
+      const otherMeshes = meshSafely(otherModel, crossedFaces(otherStep), QUALITY[0]);
       if (otherModel.instances.length === model.instances.length && failed(otherMeshes) < failed(meshes)) {
         meshes = otherMeshes;
         model = otherModel;
