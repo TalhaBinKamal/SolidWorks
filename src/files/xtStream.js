@@ -55,8 +55,19 @@ export async function streamParasolid(
         copies: uses,
       };
       let entry = await read(file, how);
-      if (entry.gaps.size) {
-        file = await bodyFile(body, entry.gaps);
+      // The converter says what it could not follow. Try those another way, as
+      // long as that is something new.
+      const fixes = { gaps: [], fillets: [], edges: [] };
+      const seen = new Set();
+      for (let tries = 0; tries < 5 && entry.fixes; tries++) {
+        const before = seen.size;
+        for (const [kind, list] of Object.entries(entry.fixes))
+          for (const fix of list) {
+            const key = kind + [fix].flat()[0];
+            if (!seen.has(key)) seen.add(key), fixes[kind].push(fix);
+          }
+        if (seen.size === before) break;
+        file = await bodyFile(body, fixes);
         entry = await read(file, how);
       }
       return { ...entry, all };

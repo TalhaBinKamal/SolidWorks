@@ -383,21 +383,26 @@ const kindOf = (note) =>
 // An edge may miss its own ends by more than the file says, but not by more than
 // this, in metres.
 const WIDEST_GAP = 1e-4;
-function gapsIn(notes) {
-  const gaps = new Map();
+// What the notes say that a second try can mend. See prepareBody.
+function fixesIn(notes) {
+  const fixes = { gaps: [], fillets: [], edges: [] };
   for (const note of notes) {
-    const edge = /#(\d+): tolerant edge not built/.exec(note)?.[1];
-    if (!edge) continue;
-    const gap = Math.min(...Array.from(note.matchAll(/passes ([\d.e+-]+) m from/g), (m) => +m[1]));
-    if (gap <= WIDEST_GAP) gaps.set(+edge, gap * 1.01);
+    const [, number, what] = /#(\d+): (tolerant edge not built|tolerant edge whose fins|rolling-ball blend)/.exec(note) || [];
+    if (!number) continue;
+    if (what === "rolling-ball blend") fixes.fillets.push(+number);
+    else if (what === "tolerant edge whose fins") fixes.edges.push(+number);
+    else {
+      const gap = Math.min(...Array.from(note.matchAll(/passes ([\d.e+-]+) m from/g), (m) => +m[1]));
+      if (gap <= WIDEST_GAP) fixes.gaps.push([+number, gap * 1.01]);
+    }
   }
-  return gaps;
+  return fixes;
 }
 
 // Meshes the file of one body. Coarser levels of detail follow while it takes
 // more than its share of triangles. Returns the placed copies of each part.
 export function readBody({ text, faces }, { level, share, copies }) {
-  const entry = { lost: {}, notes: {}, warnings: [], gaps: new Map(), level, triangles: 0, parts: [] };
+  const entry = { lost: {}, notes: {}, warnings: [], fixes: undefined, level, triangles: 0, parts: [] };
   const lose = (cause, n = 1) => {
     if (n > 0) entry.lost[cause] = (entry.lost[cause] || 0) + n * copies.length;
   };
@@ -405,7 +410,7 @@ export function readBody({ text, faces }, { level, share, copies }) {
   let model, step, lines, damaged;
   try {
     const made = xtToSTEP(text);
-    entry.gaps = gapsIn(made.warnings);
+    entry.fixes = fixesIn(made.warnings);
     damaged = made.warnings.some((note) => /left out|not built/.test(note));
     const { step: whole, broken } = dropBrokenFaces(made.step);
     step = markClosed(barrelsAsSplines(whole));

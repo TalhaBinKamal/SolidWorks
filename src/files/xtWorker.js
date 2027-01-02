@@ -22,8 +22,8 @@ const jobs = {
       }
     return { result: readParasolid(bytes) };
   },
-  bodyFile({ body, gaps }) {
-    const { text, faces } = index.bodyFile(body, gaps);
+  bodyFile({ body, fixes }) {
+    const { text, faces } = index.bodyFile(body, fixes);
     return { text: encode(text), faces };
   },
   read: ({ file, how }) => readBody(file, how),

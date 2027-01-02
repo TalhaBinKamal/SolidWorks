@@ -117,6 +117,40 @@ for (const u_closed of [true, false]) {
   prepareBody(nodes);
   assert.equal(nodes.get(4).fields.periodic, u_closed);
 }
+// A fillet ring between a plane and a cylinder of radius 10, and a smaller one
+// that rolls inside it. Every point must be one ball radius from the spine. The
+// small one is given a path with few points, as in files, or an exact one.
+for (const [type, radius, ring, height] of [[38, 2, 12, 2], [31, 2, 12, 2], [38, 0.5, 12 - Math.SQRT2, 1.5], [31, 0.5, 12 - Math.SQRT2, 1.5]]) {
+  const circle = (r, z) => ({ sense: "+", centre: [0, 0, z], normal: [0, 0, 1], x_axis: [1, 0, 0], radius: r });
+  const turn = (i) => [ring * Math.cos((i * Math.PI) / 12), ring * Math.sin((i * Math.PI) / 12), height];
+  const small = radius < 1;
+  const list = [
+    [14, { surface: 2, loop: 0 }],
+    [56, { sense: "-", surface: [3, 4], spine: 5, range: [radius, -radius] }],
+    [50, { sense: "+", pvec: [0, 0, small ? 1 : 0], normal: [0, 0, 1], x_axis: [1, 0, 0] }],
+    small
+      ? [56, { sense: "+", surface: [8, 9], spine: 7, range: [2, 2] }]
+      : [51, { sense: "+", pvec: [0, 0, 0], axis: [0, 0, 1], radius: 10, x_axis: [1, 0, 0] }],
+    [type, type === 31 ? circle(ring, height) : { sense: "+", chart: 6 }],
+    [40, { base_parameter: 0, base_scale: 1, hvec: Array.from({ length: 25 }, (_, i) => turn(i % 24)) }],
+    [31, circle(12, 2)],
+  ];
+  const nodes = new Map(list.map(([type, fields], i) => [i + 1, { type, index: i + 1, fields }]));
+  prepareBody(nodes, { fillets: [2] });
+  const made = nodes.get(2);
+  assert.equal(made.type, 124);
+  const { vertices } = nodes.get(nodes.get(made.fields.nurbs).fields.bspline_vertices).fields;
+  assert.deepEqual(vertices.slice(0, 12), vertices.slice(-12));
+  for (let i = 0; i < vertices.length; i += 12) {
+    const row = [0, 4, 8].map((k) => vertices.slice(i + k, i + k + 4));
+    // The middle of the arc, from its three weighted points.
+    const middle = [0, 1, 2, 3].map((k) => row[0][k] + 2 * row[1][k] + row[2][k]);
+    for (const [x, y, z, w] of [row[0], middle, row[2]])
+      assert.ok(Math.abs(Math.hypot(Math.hypot(x / w, y / w) - ring, z / w - height) - radius) < 2e-3 * radius);
+    // v counts from the second surface.
+    assert.ok(Math.abs(row[2][2] - (small ? 1 : 0)) < 1e-3);
+  }
+}
 // The converter calls a periodic spline open.
 {
   const points = [0, 1, 2, 0].map((x, i) => `#${i + 1}=CARTESIAN_POINT('',(${x}.,0.,0.));\n`).join("");
