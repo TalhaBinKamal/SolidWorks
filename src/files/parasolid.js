@@ -28,6 +28,13 @@ export function facesMissing({ missing, expected, count }, { items, coveredFaces
   return coveredFaces > expected - missing && coveredFaces <= expected ? expected - coveredFaces : null;
 }
 
+// Files above this size are read one body at a time, with at most this many
+// triangles in all. A browser on a tablet reloads the page when it runs out of
+// memory, long before one on a computer does.
+const touch = () => typeof navigator !== "undefined" && navigator.maxTouchPoints > 1;
+const streaming = () =>
+  touch() ? { size: 8e6, limit: 1.5e6 } : { size: 20e6, limit: 5e6 };
+
 // Keep conversion off the UI thread. Terminating the worker also releases
 // its schema, triangulation data and any abandoned import on cancellation.
 export async function convertXT(request) {
@@ -43,6 +50,9 @@ export async function convertXT(request) {
   cancel.textContent = "Cancel";
   progress.append(status, cancel);
   document.body.append(progress);
+  const streamed = [];
+  const { size, limit } = streaming();
+  if (request.bytes?.length > size) request = { ...request, limit };
   try {
     progress.showModal();
     const run = (input, transfer = []) =>
@@ -56,7 +66,8 @@ export async function convertXT(request) {
             ),
           );
         worker.onmessage = ({ data }) => {
-          if (data.progress)
+          if (data.item) streamed.push(data.item);
+          else if (data.progress)
             status.textContent = `Opening Parasolid model… body ${data.progress.done} of ${data.progress.total} `;
           else if (data.error) reject(Error(data.error));
           else resolve(data);
@@ -67,6 +78,7 @@ export async function convertXT(request) {
       request,
       request.bytes ? [request.bytes.buffer] : [],
     );
+    if (streamed.length) result.items = streamed;
     if (!result.retry) return result;
     const { step, missing, expected } = result.retry;
     worker.terminate();

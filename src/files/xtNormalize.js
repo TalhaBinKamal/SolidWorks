@@ -630,45 +630,62 @@ const STANDARD_PROFILES = [
   },
 ];
 
+const profilesFor = (version) =>
+  [...STANDARD_PROFILES].sort(
+    (a, b) => Math.abs(a.ver - version) - Math.abs(b.ver - version),
+  );
+
 const UNSET_DOUBLE = -314158e8;
 const UNSET_INT = -32764;
 
+// Reads from the bytes themselves. A large file as one string, next to its
+// lines and its numbers, would not fit in the memory of a tablet's browser.
 class TextReader {
-  constructor(str) {
-    this.s = str;
+  constructor(bytes, offset) {
+    this.bytes = bytes;
     this.binary = false;
-    this.at = 0;
+    this.at = offset;
+    this.start = offset;
   }
   done() {
-    return this.at >= this.s.length;
+    return this.at >= this.bytes.length;
   }
   where() {
-    return `character ${this.at}`;
+    return `character ${this.at - this.start}`;
   }
   token() {
-    const s = this.s;
-    if (this.at >= s.length) throw TypeError("Unexpected end of Parasolid file");
-    if (s[this.at] === "?") {
+    const b = this.bytes;
+    if (this.at >= b.length) throw TypeError("Unexpected end of Parasolid file");
+    if (b[this.at] === 63) {
       this.at++;
       return "?";
     }
-    const start = this.at;
-    while (this.at < s.length && s[this.at] !== " ") this.at++;
-    const tok = s.slice(start, this.at);
+    let tok = "";
+    while (this.at < b.length && b[this.at] !== 32)
+      tok += String.fromCharCode(b[this.at++]);
     this.at++;
     if (!tok) throw TypeError(`Empty token at ${this.where()}`);
     return tok;
   }
   number() {
+    // Most numbers are short whole ones, such as pointers.
+    const b = this.bytes;
+    let v = 0,
+      i = this.at;
+    while (b[i] >= 48 && b[i] <= 57) v = v * 10 + b[i++] - 48;
+    if (b[i] === 32 && i > this.at && i - this.at < 15) {
+      this.at = i + 1;
+      return v;
+    }
     const tok = this.token();
     if (tok === "?") return null;
-    const v = Number(tok);
+    v = Number(tok);
     if (!Number.isFinite(v))
       throw TypeError(`"${tok.slice(0, 20)}" is not a number at ${this.where()}`);
     return v;
   }
   skipUnset() {
-    while (this.s[this.at] === "?") this.at++;
+    while (this.bytes[this.at] === 63) this.at++;
   }
   pointer() {
     return this.number() ?? 0;
@@ -680,9 +697,9 @@ class TextReader {
     return this.number() ?? 0;
   }
   char() {
-    if (this.at >= this.s.length)
+    if (this.at >= this.bytes.length)
       throw TypeError("Parasolid file ends inside a node");
-    return this.s[this.at++];
+    return String.fromCharCode(this.bytes[this.at++]);
   }
   logical() {
     const c = this.char();
@@ -705,6 +722,20 @@ class TextReader {
     }
     return out;
   }
+}
+
+// Removes the line breaks, which carry no meaning, and the spaces some tools
+// add before them. Works in place and returns the shorter array.
+function joinLines(bytes, offset, stripTrailingSpaces) {
+  let to = offset;
+  for (let i = offset; i < bytes.length; i++) {
+    const c = bytes[i];
+    if (c !== 10 && c !== 13) bytes[to++] = c;
+    else if (stripTrailingSpaces)
+      while (to > offset && bytes[to - 1] === 32) to--;
+  }
+  if (stripTrailingSpaces) while (to > offset && bytes[to - 1] === 32) to--;
+  return bytes.subarray(0, to);
 }
 
 class BinaryReader {
@@ -827,7 +858,7 @@ function readEmbeddedField(reader) {
   return { name, type, count, transmit };
 }
 
-function decodeBodyStream(bytes, stripTrailingSpaces = true) {
+function decodeBodyStream(bytes, stripTrailingSpaces = true, inPlace = false) {
   let start = 0;
   // Strip UTF-8 BOM if present
   if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
@@ -857,20 +888,18 @@ function decodeBodyStream(bytes, stripTrailingSpaces = true) {
   if (bytes[offset] === 66) {
     throw TypeError("Bare machine-dependent binary Parasolid files are not supported");
   }
-  const rawBody = new TextDecoder("latin1").decode(bytes.subarray(offset));
-  const joined = rawBody
-    .split(/\r\n|\r|\n/)
-    .map((line) => (stripTrailingSpaces ? line.replace(/ +$/, "") : line))
-    .join("");
-  const reader = new TextReader(joined);
+  const text = inPlace
+    ? joinLines(bytes, offset, stripTrailingSpaces)
+    : joinLines(bytes.slice(offset), 0, stripTrailingSpaces);
+  const reader = new TextReader(text, inPlace ? offset : 0);
   if (reader.char() !== "T") throw TypeError("No T flag after Parasolid header");
   const modeller = reader.chars(reader.byte());
   const schema = reader.chars(reader.byte());
   return { reader, modeller, schema };
 }
 
-function parseWithProfile(bytes, overrideMap, stripTrailingSpaces = true) {
-  const { reader, modeller, schema } = decodeBodyStream(bytes, stripTrailingSpaces);
+// Opens a stream: next() reads the nodes in order, readAt() reads one again.
+function openNodes({ reader, modeller, schema }, overrideMap) {
   const schMatch = /^SCH_(\d+)_(\d+)(?:_(\d+))?$/.exec(schema.trim());
   if (!schMatch) throw TypeError(`Unrecognized Parasolid schema "${schema}"`);
   const effectiveVer = Number(schMatch[2]);
@@ -931,18 +960,7 @@ function parseWithProfile(bytes, overrideMap, stripTrailingSpaces = true) {
     return def;
   };
 
-  const nodes = new Map();
-  let sawTerminator = false;
-  for (let iter = 0; !reader.done() && iter < 1e8; iter++) {
-    const nodeType = reader.binary ? reader.int16() : (reader.number("int") ?? 0);
-    if (nodeType === 1) {
-      sawTerminator = true;
-      break;
-    }
-    if (!(nodeType > 1 && nodeType < 1000)) {
-      throw TypeError(`node type ${nodeType} at ${reader.where()}`);
-    }
-    const def = getDef(nodeType);
+  const readBody = (type, def) => {
     const hasVar =
       def.fields.length > 0 && def.fields[def.fields.length - 1].count === 1;
     const varLen = hasVar
@@ -961,7 +979,7 @@ function parseWithProfile(bytes, overrideMap, stripTrailingSpaces = true) {
     for (const f of def.fields) {
       // Some writers mark each end of an unset interval. The number after the
       // extended intervals is never unset, so any "?" left here is theirs.
-      if (nodeType === 125 && f.name === "self_int" && !reader.binary)
+      if (type === 125 && f.name === "self_int" && !reader.binary)
         reader.skipUnset();
       if (f.count === 0) {
         fields[f.name] = readFieldValue(reader, f.type);
@@ -969,20 +987,175 @@ function parseWithProfile(bytes, overrideMap, stripTrailingSpaces = true) {
         fields[f.name] = reader.chars(f.count === 1 ? varLen : f.count);
       } else {
         const cnt = f.count === 1 ? varLen : f.count;
-        const arr = new Array(cnt);
-        for (let k = 0; k < cnt; k++) arr[k] = readFieldValue(reader, f.type);
+        const arr = [];
+        for (let k = 0; k < cnt; k++) arr.push(readFieldValue(reader, f.type));
         fields[f.name] = arr;
       }
     }
     if (userFieldSize > 0) {
       for (let u = 0; u < userFieldSize; u++) reader.number("int");
     }
-    nodes.set(index, { type: nodeType, name: def.name, index, fields });
-  }
-  if (!sawTerminator || !nodes.size) {
-    throw TypeError("Parasolid stream ended without terminator");
-  }
+    return { type, name: def.name, index, fields };
+  };
+  return {
+    modeller,
+    schema,
+    effectiveVer,
+    hasEmbedded,
+    offset: 0,
+    // The next node, or null at the terminator.
+    next() {
+      if (reader.done())
+        throw TypeError("Parasolid stream ended without terminator");
+      const type = reader.binary ? reader.int16() : (reader.number("int") ?? 0);
+      if (type === 1) return null;
+      if (!(type > 1 && type < 1000)) {
+        throw TypeError(`node type ${type} at ${reader.where()}`);
+      }
+      const def = getDef(type);
+      this.offset = reader.at;
+      return readBody(type, def);
+    },
+    links: (type) =>
+      resolvedDefs
+        .get(type)
+        .fields.filter(
+          ({ name, type: kind }) =>
+            kind === "p" && (SHAPE_LINKS.has(name) || (name === "next" && CHAINED.has(type))),
+        ),
+    readAt(type, offset) {
+      reader.at = offset;
+      return readBody(type, resolvedDefs.get(type));
+    },
+  };
+}
+
+function parseWithProfile(bytes, overrideMap, stripTrailingSpaces = true) {
+  const stream = openNodes(decodeBodyStream(bytes, stripTrailingSpaces), overrideMap);
+  const nodes = new Map();
+  for (let node; (node = stream.next()); ) nodes.set(node.index, node);
+  if (!nodes.size) throw TypeError("Parasolid stream ended without terminator");
+  const { modeller, schema, effectiveVer, hasEmbedded } = stream;
   return { modeller, schema, effectiveVer, hasEmbedded, nodes };
+}
+
+// Node numbers can have gaps, but a wild one means that the file was misread.
+const MAX_INDEX = 1 << 26;
+
+// The pointers that lead from a body to its shape and colours. Others, such as
+// owners and lists of all geometry, would lead to the rest of the file.
+const SHAPE_LINKS = new Set(
+  ("attributes_groups definition identifier fields region shell face front_face next_front loop fin " +
+    "forward other edge vertex point curve surface nurbs bspline_vertices knots knot_mult u_knots v_knots " +
+    "u_knot_mult v_knot_mult basis_curve b_curve section profile spine chart start end").split(" "),
+);
+// The nodes whose "next" is another part of the same body.
+const CHAINED = new Set([13, 14, 15, 19, 81, 90]);
+
+// Reads a large file with little memory. Notes where each node is, and then
+// writes one body at a time as a small file of its own. The lines of the given
+// bytes are joined in place.
+export function indexParasolid(bytes) {
+  const decoded = decodeBodyStream(bytes, true, true);
+  const { reader, schema } = decoded;
+  const start = reader.at;
+  const match = /^SCH_(\d+)_(\d+)(?:_(\d+))?$/.exec(schema.trim());
+  if (!match) throw TypeError(`Unrecognized Parasolid schema "${schema}"`);
+  const profiles = match[3] !== undefined ? [{ map: {} }] : profilesFor(Number(match[2]));
+
+  let offsets, types, faces, stream, firstError;
+  const scan = (map) => {
+    reader.at = start;
+    offsets = new Uint32Array(1 << 16);
+    types = new Uint16Array(1 << 16);
+    faces = 0;
+    stream = openNodes(decoded, map);
+    for (let node; (node = stream.next()); ) {
+      const { index, type } = node;
+      if (index > MAX_INDEX) throw TypeError(`node index ${index}`);
+      if (index >= offsets.length) {
+        const size = Math.max(index + 1, offsets.length * 2);
+        const more = new Uint32Array(size);
+        more.set(offsets);
+        offsets = more;
+        const moreTypes = new Uint16Array(size);
+        moreTypes.set(types);
+        types = moreTypes;
+      }
+      offsets[index] = stream.offset;
+      types[index] = type;
+      if (type === 14) faces++;
+    }
+  };
+  let found = false;
+  for (const { map } of profiles) {
+    try {
+      scan(map);
+      found = true;
+      break;
+    } catch (error) {
+      firstError ||= error;
+    }
+  }
+  if (!found) throw firstError;
+
+  const get = (index) =>
+    index > 0 && types[index] ? stream.readAt(types[index], offsets[index]) : undefined;
+  const chain = function* (index, link) {
+    const seen = new Set();
+    for (let node = get(index); node && !seen.has(node.index); node = get(node.fields[link])) {
+      seen.add(node.index);
+      yield node;
+    }
+  };
+
+  // Every placed body, with the transforms that place it, outermost first.
+  const placements = [];
+  const place = (index, transforms) => {
+    const node = get(index);
+    if (node?.type === 12) placements.push({ body: index, transforms });
+    else if (node?.type === 10 && transforms.length <= 64)
+      for (const { fields } of chain(node.fields.sub_instance, "next_in_part")) {
+        const transform = get(fields.transform);
+        place(fields.part, transform ? [...transforms, transform.fields] : transforms);
+      }
+  };
+  const root = get(1);
+  if (root?.type === 74)
+    for (const { fields } of chain(1, "next_block"))
+      for (const entry of fields.entries) place(entry, []);
+  else if (root?.type === 176) for (const entry of root.fields.entries) place(entry, []);
+  else if (root?.type === 101) {
+    for (const list of ["assembly", "body"])
+      for (const node of chain(root.fields[list], "next")) place(node.index, []);
+  } else place(1, []);
+
+  return {
+    faces,
+    placements,
+    bodyText(body) {
+      const nodes = new Map(),
+        pending = [body];
+      if (body !== 1)
+        nodes.set(1, {
+          type: 74,
+          index: 1,
+          fields: { n_entries: 1, next_block: 0, entries: [body] },
+        });
+      while (pending.length) {
+        const index = pending.pop();
+        if (nodes.has(index)) continue;
+        const node = get(index);
+        // Another body or an assembly is not part of this one.
+        if (!node || (index !== body && [10, 11, 12, 101].includes(node.type))) continue;
+        nodes.set(index, node);
+        for (const { name } of stream.links(node.type))
+          for (const to of [node.fields[name]].flat())
+            if (types[to] && !nodes.has(to)) pending.push(to);
+      }
+      return emitCanonicalV13({ nodes });
+    },
+  };
 }
 
 function escapeXtString(str) {
@@ -1183,9 +1356,7 @@ export function normalizeParasolid(input) {
   }
 
   // Non-embedded standard schema (V8–V37): order candidate profiles by version closeness
-  const candidates = [...STANDARD_PROFILES].sort(
-    (a, b) => Math.abs(a.ver - effectiveVer) - Math.abs(b.ver - effectiveVer),
-  );
+  const candidates = profilesFor(effectiveVer);
 
   let lastErr = null;
   for (const strip of [true, false]) {

@@ -153,7 +153,7 @@ export function rebuild() {
       obj.receiveShadow = state.showShadows && !ultraDenseWebGL && !isWire && !isHLR && !isHLV;
 
       if (showEdges || isWire) {
-        const edgeGeom = modelEdges(g);
+        const edgeGeom = modelEdges(g, { outline: estVisibleTris < 1e6 });
         obj.add(
           new T.LineSegments(
             edgeGeom,

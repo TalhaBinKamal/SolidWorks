@@ -1,5 +1,6 @@
 import { xtToSTEP, parseSTEP, tessellateSTEP } from "@margoengine/brep";
 import { Matrix4, Matrix3, Vector3 } from "three";
+import { DISK_MESH_THRESHOLD } from "./diskStore.js";
 import { normalizeParasolid } from "./xtNormalize.js";
 
 // The inner sheet of a self-crossing torus (a barrel shape) is valid STEP, but
@@ -65,15 +66,181 @@ function barrelsAsSplines(step) {
   );
 }
 
-// XT and the reader's world transforms use metres. Model space uses mm.
-// Keep one indexed feature per placed body, including repeated instances.
-// Above this size a file gets a coarser display mesh, so that it opens in
-// minutes and within a browser's memory. Above the second one (of the STEP
-// text) OpenCascade cannot take the model in for a second try.
-const LARGE_FILE = 20e6,
-  LARGEST_RETRY = 40e6;
+// Above this size (of the STEP text) OpenCascade cannot take a model in for a
+// second try.
+const LARGEST_RETRY = 40e6;
 
-export function readParasolid(bytes, onProgress) {
+// A placed body as an imported feature. XT and the reader's world transforms
+// use metres. Model space uses mm.
+function bodyItem(mesh, placement, color, number) {
+  const normalMatrix = new Matrix3().getNormalMatrix(placement);
+  // Small meshes are saved as plain JSON, large ones as binary data.
+  const large = mesh.positions.length > DISK_MESH_THRESHOLD;
+  const positions = large ? new Float32Array(mesh.positions.length) : [],
+    normals = large ? new Float32Array(mesh.normals.length) : [],
+    indices = large ? new Uint32Array(mesh.indices) : Array.from(mesh.indices);
+  const v = new Vector3();
+  for (let i = 0; i < mesh.positions.length; i += 3) {
+    v.fromArray(mesh.positions, i)
+      .multiplyScalar(mesh.unit)
+      .applyMatrix4(placement)
+      .multiplyScalar(1000);
+    if (!Number.isFinite(v.lengthSq()))
+      throw Error("Invalid Parasolid vertex coordinates.");
+    v.toArray(positions, i);
+    v.fromArray(mesh.normals, i)
+      .applyNormalMatrix(normalMatrix)
+      .toArray(normals, i);
+  }
+  if (placement.determinant() < 0) {
+    for (let i = 0; i < indices.length; i += 3)
+      [indices[i], indices[i + 1]] = [indices[i + 1], indices[i]];
+  }
+  const item = {
+    type: "Imported",
+    name: "Parasolid" + number,
+    format: "Parasolid",
+    positions,
+    indices,
+    normals,
+  };
+  // Margo counts index entries. Store exclusive triangle ends so the
+  // original CAD faces survive project saves and viewport transforms.
+  const ranges = mesh.faces.filter((f) => f.count > 0);
+  if (
+    ranges.every(
+      (f, i) =>
+        f.first === (i ? ranges[i - 1].first + ranges[i - 1].count : 0),
+    )
+  )
+    item.faceEnds = ranges.map((f) => (f.first + f.count) / 3);
+  if (color)
+    item.color =
+      "#" +
+      color
+        .slice(0, 3)
+        .map((c) =>
+          Math.round(255 * c)
+            .toString(16)
+            .padStart(2, "0"),
+        )
+        .join("");
+  return item;
+}
+
+// From fine to coarse. The first is the usual display mesh. perFace is about
+// how many triangles a face of a large model takes at each one.
+const QUALITY = [
+  { perFace: 330, relativeDeflection: 0.0004, angle: 0.18 },
+  { perFace: 80, relativeDeflection: 0.001, angle: 0.35, maxFaceVertices: 10000 },
+  { perFace: 30, relativeDeflection: 0.003, angle: 0.6, maxFaceVertices: 2000 },
+  { perFace: 18, relativeDeflection: 0.01, angle: 0.8, maxFaceVertices: 1000 },
+];
+
+// The matrix of a chain of Parasolid transforms, in metres.
+function placementOf(transforms) {
+  const matrix = new Matrix4();
+  for (const { rotation_matrix: r, translation_vector: t, scale } of transforms) {
+    const z = new Vector3(r[2], r[5], r[8]).normalize(),
+      x = new Vector3(r[0], r[3], r[6]);
+    x.addScaledVector(z, -x.dot(z)).normalize();
+    const local = new Matrix4().makeBasis(x, new Vector3().crossVectors(z, x), z);
+    if (t) local.setPosition(new Vector3(...t).multiplyScalar(scale || 1));
+    matrix.multiply(local);
+  }
+  return matrix;
+}
+
+// Opens a large file, given its index, one body at a time, so that only the finished meshes stay
+// in memory. Each goes to onItem at once. The mesh gets coarser as the number
+// of triangles comes near the limit.
+export function streamParasolid({ faces, placements, bodyText }, { limit, onItem, onProgress }) {
+  if (!placements.length) throw Error("No Parasolid bodies were found.");
+  const uses = new Map(),
+    kept = new Map(),
+    warnings = [];
+  for (const { body } of placements) uses.set(body, (uses.get(body) || 0) + 1);
+  const bodyFaces = faces / uses.size;
+  let triangles = 0,
+    count = 0,
+    missing = 0,
+    expected = 0,
+    level = QUALITY.findIndex((q) => q.perFace * faces <= limit),
+    coarsest = 0;
+  if (level < 0) level = QUALITY.length - 1;
+  const finest = level;
+  const read = (body) => {
+    const { step, warnings: notes } = xtToSTEP(bodyText(body));
+    const model = parseSTEP(barrelsAsSplines(step));
+    const parts = model.instances.map(({ body: part, matrix }) => ({
+      model: { ...model, bodies: [model.bodies[part]] },
+      color: model.bodies[part].color,
+      faces: model.bodies[part].faces.length,
+      matrix: new Matrix4().fromArray(matrix),
+    }));
+    for (const note of [...notes, ...model.warnings])
+      if (warnings.length < 20) warnings.push(note);
+    for (const part of parts) {
+      // The share of the triangles still free that this body may take.
+      const left = Math.max(part.faces, faces - expected);
+      const share = Math.max(2000, (3 * Math.max(0, limit - triangles) * part.faces) / left);
+      const copies = uses.get(body);
+      for (let at = level; ; at++) {
+        part.mesh = tessellateSTEP(part.model, QUALITY[at])[0];
+        if (at === QUALITY.length - 1 || (part.mesh.indices.length / 3) * copies <= share) {
+          coarsest = Math.max(coarsest, at);
+          break;
+        }
+      }
+      delete part.model;
+    }
+    return parts;
+  };
+  for (const [done, { body, transforms }] of placements.entries()) {
+    onProgress?.(done + 1, placements.length);
+    let parts = kept.get(body);
+    if (!parts) {
+      try {
+        parts = read(body);
+      } catch (error) {
+        parts = [];
+        // A body of wires has no faces to show. Any other bad body must not
+        // hide the good ones.
+        if (!/no body with faces/.test(error.message)) {
+          missing += Math.max(1, Math.round(bodyFaces));
+          expected += Math.max(1, Math.round(bodyFaces));
+          warnings.push(error.message);
+        }
+      }
+    }
+    const left = uses.get(body) - 1;
+    uses.set(body, left);
+    if (left) kept.set(body, parts);
+    else kept.delete(body);
+    const world = placementOf(transforms);
+    for (const { mesh, color, faces: own, matrix } of parts) {
+      expected += own;
+      missing += mesh.failures.length;
+      if (!mesh.indices.length) continue;
+      triangles += mesh.indices.length / 3;
+      onItem(bodyItem(mesh, world.clone().multiply(matrix), color, ++count));
+    }
+    // Start the next body at the detail that keeps the whole within the limit.
+    const used = triangles / limit,
+      seen = expected / Math.max(faces, expected);
+    if (seen > 0.02 && used > seen && level < QUALITY.length - 1) level++;
+    else if (used < seen / 2 && level > finest) level--;
+  }
+  if (!count) throw Error("No displayable Parasolid solids or sheets. " + (warnings[0] || ""));
+  if (coarsest)
+    warnings.push("This is a very large file, so curved faces are shown with a coarser mesh.");
+  if (missing)
+    warnings.unshift(`${missing} of ${expected} faces could not be displayed.`);
+  return { items: [], warnings };
+}
+
+// Keep one indexed feature per placed body, including repeated instances.
+export function readParasolid(bytes) {
   let step, conversionWarnings, model;
   try {
     ({ step, warnings: conversionWarnings } = xtToSTEP(bytes));
@@ -92,91 +259,18 @@ export function readParasolid(bytes, onProgress) {
     step = barrelsAsSplines(step);
     model = parseSTEP(step);
   }
-  const large = bytes.length > LARGE_FILE;
-  const quality = large
-    ? { relativeDeflection: 0.001, angle: 0.35 }
-    : { relativeDeflection: 0.0004, angle: 0.18 };
-  // One body at a time, kept only while an instance still needs it.
-  const uses = new Map(),
-    meshes = new Map();
-  for (const { body } of model.instances)
-    uses.set(body, (uses.get(body) || 0) + 1);
-  const meshOf = (body) => {
-    const mesh =
-      meshes.get(body) ||
-      tessellateSTEP({ ...model, bodies: [model.bodies[body]] }, quality)[0];
-    const left = uses.get(body) - 1;
-    uses.set(body, left);
-    if (left) meshes.set(body, mesh);
-    else meshes.delete(body);
-    return mesh;
-  };
+  const meshes = tessellateSTEP(model, QUALITY[0]);
   const items = [];
   const warnings = [...conversionWarnings, ...model.warnings];
-  if (large)
-    warnings.push("This is a very large file, so curved faces are shown with a coarser mesh.");
   let missing = 0,
-    expected = 0,
-    done = 0;
+    expected = 0;
   for (const { body, matrix } of model.instances) {
-    onProgress?.(++done, model.instances.length);
-    const mesh = meshOf(body);
+    const mesh = meshes[body];
     expected += model.bodies[body].faces.length;
     missing += mesh.failures.length;
     if (!mesh.indices.length) continue;
     const placement = new Matrix4().fromArray(matrix);
-    const normalMatrix = new Matrix3().getNormalMatrix(placement);
-    const positions = [],
-      normals = [],
-      indices = Array.from(mesh.indices);
-    const v = new Vector3();
-    for (let i = 0; i < mesh.positions.length; i += 3) {
-      v.fromArray(mesh.positions, i)
-        .multiplyScalar(mesh.unit)
-        .applyMatrix4(placement)
-        .multiplyScalar(1000);
-      if (!Number.isFinite(v.lengthSq()))
-        throw Error("Invalid Parasolid vertex coordinates.");
-      v.toArray(positions, i);
-      v.fromArray(mesh.normals, i)
-        .applyNormalMatrix(normalMatrix)
-        .toArray(normals, i);
-    }
-    if (placement.determinant() < 0) {
-      for (let i = 0; i < indices.length; i += 3)
-        [indices[i], indices[i + 1]] = [indices[i + 1], indices[i]];
-    }
-    const color = model.bodies[body].color;
-    const item = {
-      type: "Imported",
-      name: "Parasolid" + (items.length + 1),
-      format: "Parasolid",
-      positions,
-      indices,
-      normals,
-    };
-    // Margo counts index entries. Store exclusive triangle ends so the
-    // original CAD faces survive project saves and viewport transforms.
-    const ranges = mesh.faces.filter((f) => f.count > 0);
-    if (
-      ranges.every(
-        (f, i) =>
-          f.first === (i ? ranges[i - 1].first + ranges[i - 1].count : 0),
-      )
-    )
-      item.faceEnds = ranges.map((f) => (f.first + f.count) / 3);
-    if (color)
-      item.color =
-        "#" +
-        color
-          .slice(0, 3)
-          .map((c) =>
-            Math.round(255 * c)
-              .toString(16)
-              .padStart(2, "0"),
-          )
-          .join("");
-    items.push(item);
+    items.push(bodyItem(mesh, placement, model.bodies[body].color, items.length + 1));
   }
   // Retry crossed trimming boundaries with the independent OCCT mesher.
   if (missing && step.length > LARGEST_RETRY && items.length)

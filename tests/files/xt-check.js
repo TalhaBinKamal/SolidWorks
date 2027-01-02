@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { chromium, devices } from "playwright";
 import { parseXT, readXT } from "@margoengine/brep";
-import { readParasolid } from "../../src/files/xtReader.js";
+import { indexParasolid } from "../../src/files/xtNormalize.js";
+import { readParasolid, streamParasolid } from "../../src/files/xtReader.js";
 import { writeXT } from "../../src/files/xtWriter.js";
 
 // Independent seven-node V13 sphere, 15 mm radius. One analytic face, no
@@ -26,6 +27,28 @@ for (const unset of ["??", "????"]) {
   const { items, warnings } = readParasolid(file);
   assert.deepEqual(warnings, []);
   assert.deepEqual(items, readParasolid(sphere).items);
+}
+// Large files are read one body at a time. The result must be the same, except
+// that a low limit on triangles gives a coarser mesh and says so.
+function streamed(file, limit = 1e9) {
+  const items = [];
+  const index = indexParasolid(Uint8Array.from(file));
+  const { warnings } = streamParasolid(index, { limit, onItem: (item) => items.push(item) });
+  return { items, warnings };
+}
+{
+  const box = (x) => ({
+    vertices: [0, 1, 2, 3, 4, 5, 6, 7].map((i) => [x + (i & 1) * 9, ((i >> 1) & 1) * 9, (i >> 2) * 9]),
+    triangles: [
+      [0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
+      [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5],
+    ],
+  });
+  for (const file of [sphere, Buffer.from(writeXT([box(0), box(40), box(-70)]))])
+    assert.deepEqual(streamed(file), readParasolid(file));
+  const coarse = streamed(sphere, 10);
+  assert.ok(coarse.items[0].indices.length < readParasolid(sphere).items[0].indices.length / 4);
+  assert.match(coarse.warnings.join(), /coarser mesh/);
 }
 assert.throws(
   () =>
