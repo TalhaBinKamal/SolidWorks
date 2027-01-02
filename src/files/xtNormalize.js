@@ -1133,7 +1133,8 @@ export function indexParasolid(bytes) {
   return {
     faces,
     placements,
-    bodyText(body) {
+    // The file of one body, and how many faces it has.
+    bodyFile(body) {
       const nodes = new Map(),
         pending = [body];
       if (body !== 1)
@@ -1153,7 +1154,9 @@ export function indexParasolid(bytes) {
           for (const to of [node.fields[name]].flat())
             if (types[to] && !nodes.has(to)) pending.push(to);
       }
-      return emitCanonicalV13({ nodes });
+      let faces = 0;
+      for (const node of nodes.values()) if (node.type === 14) faces++;
+      return { text: emitCanonicalV13({ nodes }), faces };
     },
   };
 }
@@ -1235,7 +1238,25 @@ function defaultFieldValue(f) {
   return [];
 }
 
+// An edge can lie on a curve that is drawn in a surface's own coordinates. The
+// converter follows such curves only from the side of a face, so hand the
+// curve to the side that runs the same way as the edge.
+function moveSurfaceCurves(nodes) {
+  for (const { type, fields } of nodes.values()) {
+    if (type !== 16) continue;
+    const curve = nodes.get(fields.curve);
+    if ((curve?.type === 133 ? nodes.get(curve.fields.basis_curve) : curve)?.type !== 137) continue;
+    const fin = nodes.get(fields.fin);
+    const side = [fin, nodes.get(fin?.fields.other)].find((f) => f && f.fields.sense !== "-");
+    if (!side) continue;
+    side.fields.curve = curve.index;
+    fields.curve = 0;
+    fields.tolerance = Math.max(fields.tolerance || 0, 1e-5);
+  }
+}
+
 function emitCanonicalV13(parsed) {
+  moveSurfaceCurves(parsed.nodes);
   const normalizedNodes = [];
   const validIds = new Set();
 
