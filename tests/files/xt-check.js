@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { chromium, devices } from "playwright";
 import { parseXT, readXT } from "@margoengine/brep";
-import { indexParasolid } from "../../src/files/xtNormalize.js";
+import { indexParasolid, normalizeParasolid } from "../../src/files/xtNormalize.js";
 import { readParasolid, streamParasolid } from "../../src/files/xtReader.js";
+import { missingFaces, repairFaces } from "../../src/files/xtRepair.js";
 import { writeXT } from "../../src/files/xtWriter.js";
 
 // Independent seven-node V13 sphere, 15 mm radius. One analytic face, no
@@ -89,6 +90,56 @@ assert.throws(
     ]),
   /enclosed cavity/,
 );
+
+// An edge on a curve of a surface hands the curve to the face that runs its way.
+{
+  const file = Buffer.from(
+    sphere.toString().replace(
+      /1 0\n$/,
+      "16 8 0 0 ?9 0 0 11 0 0 0 17 9 0 0 0 0 0 10 8 0 0 -17 10 0 0 0 0 0 9 8 0 0 +" +
+        "137 11 0 0 0 0 0 0 +7 0 0 ?1 0\n",
+    ),
+  );
+  const { nodes } = readXT(normalizeParasolid(file));
+  assert.equal(nodes.get(8).fields.curve, 0);
+  assert.equal(nodes.get(9).fields.curve, 0);
+  assert.equal(nodes.get(10).fields.curve, 11);
+}
+
+// Faces read by OpenCascade join their body, for each of its copies. Faces that
+// run far away are refused, and all that stay missing are counted by cause.
+{
+  const body = () => ({
+    positions: [0, 0, 0, 10, 0, 0, 0, 10, 0],
+    normals: [0, 0, 1, 0, 0, 1, 0, 0, 1],
+    indices: [0, 1, 2],
+    faceEnds: [1],
+  });
+  const face = (size) => ({
+    items: [{ positions: [0, 0, 0, size, 0, 0, 0, 0, size], normals: [0, 1, 0, 0, 1, 0, 0, 1, 0], indices: [0, 2, 1], faceEnds: [1] }],
+    coveredFaces: 1,
+  });
+  const moved = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.005, 0, 0, 1];
+  const first = body(),
+    copy = body(),
+    far = body();
+  const left = await repairFaces(
+    [
+      { item: first, key: "a", step: "near", causes: ["crossing edges"], matrix: moved },
+      { item: copy, key: "a", causes: ["crossing edges"], matrix: moved },
+      { item: far, key: "b", step: "far", causes: ["unreadable edges"], matrix: moved },
+    ],
+    async (step) => face(step === "near" ? 8 : 9000),
+  );
+  for (const item of [first, copy]) {
+    assert.deepEqual(item.positions.slice(9), [5, 0, 0, 13, 0, 0, 5, 0, 8]);
+    assert.deepEqual(item.indices, [0, 1, 2, 3, 5, 4]);
+    assert.deepEqual(item.faceEnds, [1, 2]);
+  }
+  assert.deepEqual(far, body());
+  assert.match(missingFaces(left, 9), /^1 of 9 faces .*unreadable edges: 1/);
+  assert.equal(missingFaces({}, 9), "");
+}
 
 function records(data, type) {
   return [...readXT(data).nodes.values()].filter((node) => node.name === type);

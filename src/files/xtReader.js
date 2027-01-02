@@ -137,6 +137,85 @@ const QUALITY = [
   { perFace: 18, relativeDeflection: 0.01, angle: 0.8, maxFaceVertices: 1000 },
 ];
 
+// For faces that fail at the detail of the rest. A thin ring, for example, can
+// have an inner edge that crosses the outer one when both are drawn coarsely.
+const SECOND_TRIES = [
+  { relativeDeflection: 0.001, angle: 0.35, maxFaceVertices: 1000 },
+  { relativeDeflection: 0.0004, angle: 0.18, maxFaceVertices: 1000 },
+  { relativeDeflection: 0.0001, angle: 0.08, maxFaceVertices: 1000 },
+];
+
+// Meshes one body. Returns its mesh with the faces that still fail.
+function meshBody(model, quality) {
+  const mesh = tessellateSTEP(model, quality)[0];
+  for (const finer of SECOND_TRIES) {
+    if (!mesh.failures.length) break;
+    if (finer.angle > quality.angle) continue;
+    const faces = mesh.failures.map((f) => f.id);
+    const more = tessellateSTEP(
+      { ...model, bodies: [{ ...model.bodies[0], faces }] },
+      finer,
+    )[0];
+    if (!more.indices.length) continue;
+    const offset = mesh.positions.length / 3,
+      first = mesh.indices.length;
+    const join = (a, b) => {
+      const both = new a.constructor(a.length + b.length);
+      both.set(a);
+      both.set(b, a.length);
+      return both;
+    };
+    mesh.positions = join(mesh.positions, more.positions);
+    mesh.normals = join(mesh.normals, more.normals);
+    mesh.indices = join(mesh.indices, more.indices.map((i) => i + offset));
+    mesh.faces = [...mesh.faces, ...more.faces.map((f) => ({ ...f, first: f.first + first }))];
+    mesh.failures = more.failures;
+  }
+  return mesh;
+}
+
+// A STEP file with only the given faces of a body, for OpenCascade to try.
+function stepOfFaces(step, ids) {
+  const lines = new Map();
+  for (const line of step.split("\n")) {
+    const id = /^#(\d+)=/.exec(line)?.[1];
+    if (id) lines.set(+id, line);
+  }
+  const keep = new Set(),
+    pending = [...ids];
+  // The converter writes the units and the product in these first entities.
+  for (let id = 1; id < 15; id++) pending.push(id);
+  while (pending.length) {
+    const id = pending.pop();
+    if (keep.has(id) || !lines.has(id)) continue;
+    keep.add(id);
+    const line = lines.get(id);
+    for (const [, to] of line.slice(line.indexOf("=")).matchAll(/#(\d+)/g)) pending.push(+to);
+  }
+  let next = 0;
+  for (const id of lines.keys()) next = Math.max(next, id + 1);
+  return [
+    step.slice(0, step.indexOf("DATA;")) + "DATA;",
+    ...[...keep].sort((a, b) => a - b).map((id) => lines.get(id)),
+    `#${next}=OPEN_SHELL('',(${ids.map((id) => "#" + id)}));`,
+    `#${next + 1}=SHELL_BASED_SURFACE_MODEL('',(#${next}));`,
+    `#${next + 2}=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#${next + 1},#12),#10);`,
+    `#${next + 3}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#13,#${next + 2});`,
+    "ENDSEC;",
+    "END-ISO-10303-21;",
+    "",
+  ].join("\n");
+}
+
+// Why a face failed, in the words shown to the user.
+function causeOf(reason) {
+  if (/cross/.test(reason)) return "crossing edges";
+  if (/never defined|no bounds/.test(reason)) return "unreadable edges";
+  if (/no point|NaN|finite/.test(reason)) return "points that cannot be calculated";
+  if (/wraps round/.test(reason)) return "edges that do not close";
+  return "unsupported shapes";
+}
+
 // The matrix of a chain of Parasolid transforms, in metres.
 function placementOf(transforms) {
   const matrix = new Matrix4();
@@ -154,76 +233,92 @@ function placementOf(transforms) {
 // Opens a large file, given its index, one body at a time, so that only the finished meshes stay
 // in memory. Each goes to onItem at once. The mesh gets coarser as the number
 // of triangles comes near the limit.
-export function streamParasolid({ faces, placements, bodyText }, { limit, onItem, onProgress }) {
+export function streamParasolid({ faces, placements, bodyFile }, { limit, onItem, onProgress }) {
   if (!placements.length) throw Error("No Parasolid bodies were found.");
   const uses = new Map(),
     kept = new Map(),
-    warnings = [];
+    warnings = [],
+    causes = {};
   for (const { body } of placements) uses.set(body, (uses.get(body) || 0) + 1);
-  const bodyFaces = faces / uses.size;
+  const fail = (cause, n) => {
+    causes[cause] = (causes[cause] || 0) + n;
+  };
   let triangles = 0,
     count = 0,
-    missing = 0,
     expected = 0,
     level = QUALITY.findIndex((q) => q.perFace * faces <= limit),
     coarsest = 0;
   if (level < 0) level = QUALITY.length - 1;
   const finest = level;
   const read = (body) => {
-    const { step, warnings: notes } = xtToSTEP(bodyText(body));
-    const model = parseSTEP(barrelsAsSplines(step));
-    const parts = model.instances.map(({ body: part, matrix }) => ({
-      model: { ...model, bodies: [model.bodies[part]] },
-      color: model.bodies[part].color,
-      faces: model.bodies[part].faces.length,
-      matrix: new Matrix4().fromArray(matrix),
-    }));
+    const { text, faces: all } = bodyFile(body);
+    const entry = { all, lost: 0, parts: [] };
+    if (!all) return entry;
+    let model, step, notes;
+    try {
+      ({ step, warnings: notes } = xtToSTEP(text));
+      step = barrelsAsSplines(step);
+      model = parseSTEP(step);
+    } catch (error) {
+      // One bad body must not hide the good ones.
+      if (warnings.length < 20) warnings.push(error.message);
+      return { ...entry, lost: all };
+    }
     for (const note of [...notes, ...model.warnings])
       if (warnings.length < 20) warnings.push(note);
-    for (const part of parts) {
+    const damaged = notes.some((note) => /left out|not built/.test(note));
+    entry.lost = Math.max(0, all - model.bodies.reduce((n, b) => n + b.faces.length, 0));
+    for (const [i, { body: part, matrix }] of model.instances.entries()) {
+      const solid = model.bodies[part],
+        one = { ...model, bodies: [solid] };
       // The share of the triangles still free that this body may take.
-      const left = Math.max(part.faces, faces - expected);
-      const share = Math.max(2000, (3 * Math.max(0, limit - triangles) * part.faces) / left);
-      const copies = uses.get(body);
+      const left = Math.max(solid.faces.length, faces - expected);
+      const share = Math.max(2000, (3 * Math.max(0, limit - triangles) * solid.faces.length) / left);
+      let mesh;
       for (let at = level; ; at++) {
-        part.mesh = tessellateSTEP(part.model, QUALITY[at])[0];
-        if (at === QUALITY.length - 1 || (part.mesh.indices.length / 3) * copies <= share) {
+        mesh = meshBody(one, QUALITY[at]);
+        if (at === QUALITY.length - 1 || (mesh.indices.length / 3) * uses.get(body) <= share) {
           coarsest = Math.max(coarsest, at);
           break;
         }
       }
-      delete part.model;
+      // Without all of its edges a face would come out in the wrong shape.
+      const again = mesh.failures.filter(
+        ({ reason }) => !/never defined|knots do not/.test(reason) && !(damaged && /no bounds/.test(reason)),
+      );
+      entry.parts.push({
+        mesh,
+        color: solid.color,
+        matrix: new Matrix4().fromArray(matrix),
+        repair: again.length && {
+          key: body + "/" + i,
+          step: stepOfFaces(step, again.map((f) => f.id)),
+          causes: again.map((f) => causeOf(f.reason)),
+        },
+        others: mesh.failures.filter((f) => !again.includes(f)).map((f) => causeOf(f.reason)),
+      });
     }
-    return parts;
+    return entry;
   };
   for (const [done, { body, transforms }] of placements.entries()) {
     onProgress?.(done + 1, placements.length);
-    let parts = kept.get(body);
-    if (!parts) {
-      try {
-        parts = read(body);
-      } catch (error) {
-        parts = [];
-        // A body of wires has no faces to show. Any other bad body must not
-        // hide the good ones.
-        if (!/no body with faces/.test(error.message)) {
-          missing += Math.max(1, Math.round(bodyFaces));
-          expected += Math.max(1, Math.round(bodyFaces));
-          warnings.push(error.message);
-        }
-      }
-    }
+    const entry = kept.get(body) || read(body);
     const left = uses.get(body) - 1;
     uses.set(body, left);
-    if (left) kept.set(body, parts);
+    if (left) kept.set(body, entry);
     else kept.delete(body);
+    expected += entry.all;
+    if (entry.lost) fail("unsupported shapes", entry.lost);
     const world = placementOf(transforms);
-    for (const { mesh, color, faces: own, matrix } of parts) {
-      expected += own;
-      missing += mesh.failures.length;
-      if (!mesh.indices.length) continue;
+    for (const { mesh, color, matrix, repair, others } of entry.parts) {
+      for (const cause of others) fail(cause, 1);
+      if (!mesh.indices.length && !repair) continue;
       triangles += mesh.indices.length / 3;
-      onItem(bodyItem(mesh, world.clone().multiply(matrix), color, ++count));
+      const placement = world.clone().multiply(matrix);
+      onItem(
+        bodyItem(mesh, placement, color, ++count),
+        repair ? { ...repair, matrix: placement.toArray() } : undefined,
+      );
     }
     // Start the next body at the detail that keeps the whole within the limit.
     const used = triangles / limit,
@@ -234,9 +329,7 @@ export function streamParasolid({ faces, placements, bodyText }, { limit, onItem
   if (!count) throw Error("No displayable Parasolid solids or sheets. " + (warnings[0] || ""));
   if (coarsest)
     warnings.push("This is a very large file, so curved faces are shown with a coarser mesh.");
-  if (missing)
-    warnings.unshift(`${missing} of ${expected} faces could not be displayed.`);
-  return { items: [], warnings };
+  return { items: [], warnings, causes, expected };
 }
 
 // Keep one indexed feature per placed body, including repeated instances.
@@ -259,7 +352,25 @@ export function readParasolid(bytes) {
     step = barrelsAsSplines(step);
     model = parseSTEP(step);
   }
-  const meshes = tessellateSTEP(model, QUALITY[0]);
+  let meshes = tessellateSTEP(model, QUALITY[0]);
+  const failed = (list) => list.reduce((n, mesh) => n + mesh.failures.length, 0);
+  if (failed(meshes)) {
+    // The normalizer also prepares edges that the converter leaves out.
+    try {
+      const other = xtToSTEP(normalizeParasolid(bytes));
+      const otherStep = barrelsAsSplines(other.step),
+        otherModel = parseSTEP(otherStep);
+      const otherMeshes = tessellateSTEP(otherModel, QUALITY[0]);
+      if (otherModel.instances.length === model.instances.length && failed(otherMeshes) < failed(meshes)) {
+        meshes = otherMeshes;
+        model = otherModel;
+        step = otherStep;
+        conversionWarnings = other.warnings;
+      }
+    } catch {
+      // Keep the first reading.
+    }
+  }
   const items = [];
   const warnings = [...conversionWarnings, ...model.warnings];
   let missing = 0,

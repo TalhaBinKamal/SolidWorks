@@ -1,5 +1,6 @@
 import { Matrix4 } from "three";
 import { internMeshFromItem } from "./diskStore.js";
+import { missingFaces, repairFaces } from "./xtRepair.js";
 
 // Whether a mesh encloses a volume: every edge has a partner that runs back.
 function isClosed({ positions, indices }) {
@@ -30,10 +31,14 @@ export function facesMissing({ missing, expected, count }, { items, coveredFaces
 
 // Files above this size are read one body at a time, with at most this many
 // triangles in all. A browser on a tablet reloads the page when it runs out of
-// memory, long before one on a computer does.
+// memory, long before one on a computer does. repairText is how much STEP text
+// may wait for a repair, and repairTime how long all repairs may take.
 const touch = () => typeof navigator !== "undefined" && navigator.maxTouchPoints > 1;
 const streaming = () =>
-  touch() ? { size: 8e6, limit: 1.5e6 } : { size: 20e6, limit: 5e6 };
+  touch() ? { size: 8e6, limit: 1.5e6, repairText: 40e6 } : { size: 20e6, limit: 5e6, repairText: 100e6 };
+
+const REPAIR_TIME = 180e3,
+  REPAIR_TIME_EACH = 20e3;
 
 // Keep conversion off the UI thread. Terminating the worker also releases
 // its schema, triangulation data and any abandoned import on cancellation.
@@ -50,9 +55,10 @@ export async function convertXT(request) {
   cancel.textContent = "Cancel";
   progress.append(status, cancel);
   document.body.append(progress);
-  const streamed = [];
-  const { size, limit } = streaming();
-  if (request.bytes?.length > size) request = { ...request, limit };
+  const streamed = [],
+    repairs = [];
+  const { size, ...limits } = streaming();
+  if (request.bytes?.length > size) request = { ...request, ...limits };
   try {
     progress.showModal();
     const run = (input, transfer = []) =>
@@ -66,8 +72,10 @@ export async function convertXT(request) {
             ),
           );
         worker.onmessage = ({ data }) => {
-          if (data.item) streamed.push(data.item);
-          else if (data.progress)
+          if (data.item) {
+            streamed.push(data.item);
+            if (data.repair) repairs.push({ ...data.repair, item: data.item });
+          } else if (data.progress)
             status.textContent = `Opening Parasolid model… body ${data.progress.done} of ${data.progress.total} `;
           else if (data.error) reject(Error(data.error));
           else resolve(data);
@@ -78,7 +86,48 @@ export async function convertXT(request) {
       request,
       request.bytes ? [request.bytes.buffer] : [],
     );
-    if (streamed.length) result.items = streamed;
+    if (result.causes) {
+      worker.terminate();
+      worker = null;
+      const left = await repairFaces(
+        repairs,
+        async (step) => {
+          worker ||= new Worker("./iges-worker.js");
+          let timer;
+          try {
+            return await Promise.race([
+              run({
+                file: new File([step], "faces.step"),
+                mesh: { linearDeflectionType: "bounding_box_ratio", linearDeflection: 0.003, angularDeflection: 0.5 },
+              }),
+              new Promise((_, reject) => {
+                timer = setTimeout(() => reject(Error("This body takes too long.")), REPAIR_TIME_EACH);
+              }),
+            ]);
+          } catch (error) {
+            // A kernel that stopped or still runs cannot take the next body.
+            worker.terminate();
+            worker = null;
+            throw error;
+          } finally {
+            clearTimeout(timer);
+          }
+        },
+        {
+          until: Date.now() + REPAIR_TIME,
+          onProgress: (done, total) => {
+            status.textContent = `Repairing faces… body ${done} of ${total} `;
+          },
+        },
+      );
+      for (const [cause, n] of Object.entries(left))
+        result.causes[cause] = (result.causes[cause] || 0) + n;
+      const note = missingFaces(result.causes, result.expected);
+      if (note) result.warnings.unshift(note);
+      const items = streamed.filter((item) => item.indices.length);
+      items.forEach((item, i) => (item.name = "Parasolid" + (i + 1)));
+      return { items, warnings: result.warnings };
+    }
     if (!result.retry) return result;
     const { step, missing, expected } = result.retry;
     worker.terminate();
@@ -107,7 +156,7 @@ export async function convertXT(request) {
       );
     return { items: result.items, warnings: result.warnings };
   } finally {
-    worker.terminate();
+    worker?.terminate();
     progress.remove();
   }
 }
