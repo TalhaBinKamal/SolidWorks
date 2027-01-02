@@ -7,9 +7,10 @@ import { pushHistoryToDisk, restoreSnapshotSync, snapshotDoc } from "../../files
 import { faceSnaps } from "../../geometry/faces";
 import { inferRelations, sameRelation } from "../../sketch/sketchRelations";
 import {
-  ensureSketchEntities, extractSketchShapes, extractThinFeatureShapes, solveSketch,
+  ensureSketchEntities, extractSketchShapes, extractThinFeatureShapes, hitTestSketchEntity,
+  solveSketch,
 } from "../../sketch/sketcher";
-import { nextFeatureName } from "../bodies";
+import { nextFeatureName, removeItem } from "../bodies";
 import { activeSketch, item, line } from "../currentDocument";
 import { autosave } from "../documents";
 import { canvas, draft, liveDimPill, notice } from "../dom";
@@ -20,7 +21,7 @@ import { clearFace, normalView } from "../viewport/picking";
 import { rebuild } from "../viewport/rebuild";
 import { camera, model, orbit } from "../viewport/scene";
 import { closeModifyDim } from "./dimensionPanel";
-import { draw } from "./sketchView";
+import { draw, drawnSketches } from "./sketchView";
 import { dismissSize } from "./typedSize";
 
 // A new sketch follows the face or reference plane it was started on.
@@ -129,6 +130,13 @@ export function enterSketchMode(existingIdx = -1, initialTool = "", opIndex = -1
       : "Choose a sketch tool · Esc returns to Select",
   );
 }
+// One undo step of the document covers a whole visit to a sketch.
+function saveSketchUndo(before) {
+  state.undo.push(before);
+  pushHistoryToDisk(before, state.activeDocument?.key);
+  if (state.undo.length > 60) state.undo.shift();
+  state.redo = [];
+}
 export function endSketch(discardEmpty = true, cancel = false) {
   if (!state.inSketchMode) return true;
   dismissSize();
@@ -166,11 +174,17 @@ export function endSketch(discardEmpty = true, cancel = false) {
       return false;
     }
   }
-  const { doc: before, sel: original, rollbackIdx: rb } = state.sketchStart;
-  if (cancel || (discardEmpty && !sk?.entities?.length)) {
+  const { doc: before, sel: original, rollbackIdx: rb, existingIdx } = state.sketchStart;
+  const empty = discardEmpty && !sk?.entities?.length;
+  if (cancel || (empty && existingIdx < 0)) {
     state.doc = restoreSnapshotSync(before);
     state.sel = original;
     state.rollbackIdx = rb;
+  } else if (empty) {
+    // Everything in an existing sketch was deleted, so the sketch goes too.
+    removeItem(state.activeSketchIdx);
+    state.sel = -1;
+    saveSketchUndo(before);
   } else {
     solveSketch(sk);
     if (state.doc.items[state.activeSketchIdx]?.cadId) {
@@ -189,12 +203,7 @@ export function endSketch(discardEmpty = true, cancel = false) {
       }
     }
     state.sel = state.activeSketchIdx;
-    if (snapshotDoc(state.doc) !== before) {
-      state.undo.push(before);
-      pushHistoryToDisk(before, state.activeDocument?.key);
-      if (state.undo.length > 60) state.undo.shift();
-      state.redo = [];
-    }
+    if (snapshotDoc(state.doc) !== before) saveSketchUndo(before);
   }
   autosave();
   state.inSketchMode = false;
@@ -219,6 +228,71 @@ export function endSketch(discardEmpty = true, cancel = false) {
   rebuild();
   return true;
 }
+// Exits the open sketch. Returns where the given item is afterwards, because an
+// empty sketch is removed on exit, or -1 if the item or the exit is gone.
+export function leaveSketchFor(index) {
+  const active = state.activeSketchIdx, count = state.doc.items.length;
+  if (!endSketch()) return -1;
+  if (state.doc.items.length === count || index < active) return index;
+  return index === active ? -1 : index - 1;
+}
+
+// A shape of another sketch under the pointer: one drawn in gray, or one on
+// the same face.
+export function otherSketchAt(p, tol) {
+  const drawn = drawnSketches();
+  const point = new T.Vector3();
+  for (let index = state.doc.items.length - 1; index >= 0; index--) {
+    const f = state.doc.items[index];
+    if (index === state.activeSketchIdx || !line(f) || f.hidden || f.space) continue;
+    let at = p;
+    if (!drawn.includes(f)) {
+      const shift = profileFrame(f).invert().multiply(state.sketchStart.frame), m = shift.elements;
+      if ([m[0], m[5], m[10]].some((v) => v < 1 - 1e-6) || Math.abs(m[14]) > 1e-3) continue;
+      point.set(p[0], p[1], 0).applyMatrix4(shift);
+      at = [point.x, point.y];
+    }
+    const hit = hitTestSketchEntity(f, at, tol);
+    if (hit) return { index, id: hit.entity.id, name: f.name, shift: [at[0] - p[0], at[1] - p[1]] };
+  }
+  return null;
+}
+
+// Opens another sketch in place of the current one, without moving the view
+// when both lie on the same plane.
+export function switchSketch(index, { id, shift } = {}) {
+  const { scale, panX, panY, pendingFeature } = state;
+  const target = leaveSketchFor(index);
+  if (target < 0) return;
+  enterSketchMode(target);
+  state.pendingFeature = pendingFeature;
+  if (id) {
+    state.scale = scale;
+    state.panX = panX - shift[0] * scale;
+    state.panY = panY + shift[1] * scale;
+    state.sketchSel = [id];
+    state.entityPaneDismissed = false;
+    draw();
+    ui();
+  }
+  notice(`Now editing ${activeSketch().name}`);
+}
+
+export function deleteSketchSelection() {
+  const gone = new Set(state.sketchSel);
+  if (!activeSketch()?.entities.some((e) => gone.has(e.id)))
+    return notice("Select the sketch entities to delete first.");
+  // A chain must not continue from a deleted segment.
+  state.points = [];
+  liveDimPill.hidden = true;
+  commitSketchMutation((sk) => {
+    sk.entities = sk.entities.filter((e) => !gone.has(e.id));
+    sk.dimensions = sk.dimensions.filter((d) => !gone.has(d.entityId) && !gone.has(d.entityB));
+    sk.relations = sk.relations.filter((r) => ![r.a, r.b, r.c].some((id) => gone.has(id)));
+    state.sketchSel = [];
+  });
+}
+
 export function saveSketchStep(prev) {
   if (!state.sketchStart || prev === snapshotDoc(state.doc)) return;
   state.sketchStart.undo.push(prev);

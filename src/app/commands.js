@@ -68,7 +68,8 @@ import { ui } from "./shell/refresh";
 import { openTaskPane } from "./shell/taskPane";
 import { closeModifyDim } from "./sketch/dimensionPanel";
 import {
-  commitSketchMutation, endSketch, enterSketchMode, stepSketch,
+  commitSketchMutation, deleteSketchSelection, endSketch, enterSketchMode, leaveSketchFor,
+  stepSketch, switchSketch,
 } from "./sketch/sketchSession";
 import {
   checkSketch, convertEdges, equationCurve, finish, sketchEdit, startSketchCorners,
@@ -155,6 +156,15 @@ export function act(n) {
     !["Finish", "Select", "Cancel Sketch"].includes(n)
   )
     return notice("Finish or cancel the current command first.");
+  if (state.inSketchMode && n === "Delete") return deleteSketchSelection();
+  if (state.inSketchMode && n.startsWith("open-sketch:")) return switchSketch(+n.slice(12));
+  if (state.inSketchMode && n.startsWith("delete-item:")) {
+    const index = leaveSketchFor(+n.slice(12));
+    return index < 0 ? undefined : change(() => {
+      removeItem(index);
+      state.sel = -1;
+    });
+  }
   if (state.inSketchMode && n === "Zoom to Fit") return fit();
   if (
     state.inSketchMode &&
@@ -1023,6 +1033,20 @@ export function act(n) {
 
 const sheetTab = (e) => isDrawingDoc() && e.target.closest('[data-act^="sheet:"]')?.dataset.act;
 
+// Runs on the second click. The first one redraws the tree, and browsers send
+// no dblclick for a row that was replaced.
+function treeDoubleClick(row, actEl) {
+  if (state.measuring || modal.open || !modifyDimEl.hidden || state.propOpen) return;
+  if (isDrawingDoc()) {
+    if (state.drwSel >= 0) editDrawingEntity(state.drwSel);
+    return;
+  }
+  if (!/^id\d+$/.test(actEl?.dataset.act)) return;
+  const index = +row.dataset.itemIdx, f = state.doc.items[index];
+  if (!state.inSketchMode) return item() && act("Edit Feature");
+  if (line(f) && !f.space && index !== state.activeSketchIdx) act("open-sketch:" + index);
+}
+
 // Connects the page to the functions above. Called once at startup.
 export function wireCommands() {
   document.addEventListener("click", (e) => {
@@ -1173,7 +1197,9 @@ export function wireCommands() {
         return chooseSupport();
       }
     }
+    const row = e.detail === 2 && e.target.closest("#tree .tree-row");
     if (actEl) act(actEl.dataset.act);
+    if (row) treeDoubleClick(row, actEl);
   });
   $("#motion-tabs").addEventListener("dblclick", (e) => sheetTab(e) && act(sheetTab(e) + ":rename"));
   for (const el of [$("#motion-tabs"), $("#tree")])
@@ -1192,12 +1218,4 @@ export function wireCommands() {
       menu.style.left = Math.min(window.innerWidth - menu.offsetWidth - 8, e.clientX) + "px";
       menu.style.top = Math.min(window.innerHeight - menu.offsetHeight - 8, e.clientY) + "px";
     }, true);
-  $("#tree").ondblclick = () => {
-    if (state.measuring || modal.open || !modifyDimEl.hidden) return;
-    if (isDrawingDoc()) {
-      if (state.drwSel >= 0) editDrawingEntity(state.drwSel);
-      return;
-    }
-    if (item() && !state.inSketchMode && !state.propOpen) act("Edit Feature");
-  };
 }

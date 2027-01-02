@@ -143,6 +143,14 @@ export function endPlacement(cancel = false) {
   notice(active ? `${active} · Ready for a new selection or start point · Esc to Select` : "Select an entity");
 }
 
+// Other sketches of the same plane, drawn in gray behind the open one.
+export function drawnSketches() {
+  if (state.sketchSupport) return [];
+  return state.doc.items.filter(
+    (f, idx) => idx !== state.activeSketchIdx && line(f) && !f.hidden && f.plane === state.plane,
+  );
+}
+
 export function draw(cur) {
   if (!state.inSketchMode) return;
   updatePlacementButton();
@@ -159,10 +167,6 @@ export function draw(cur) {
   }
   const [w, h] = dims();
   const sk = state.dimPreviewSketch || activeSketch();
-  const others = state.doc.items.filter(
-    (f, idx) =>
-      idx !== state.activeSketchIdx && line(f) && !f.hidden && f.plane === state.plane,
-  );
   const u = activeUnit();
   const dimensioning =
     state.tool === "Smart Dimension" && sk && cur && modifyDimEl.hidden;
@@ -180,7 +184,7 @@ export function draw(cur) {
     scale: state.scale,
     sketch: sk,
     otherSketches: [
-      ...(state.sketchSupport ? [] : others),
+      ...drawnSketches(),
       ...(state.sketchEditPick && state.dimPreviewSketch && activeSketch()
         ? [activeSketch()]
         : []),

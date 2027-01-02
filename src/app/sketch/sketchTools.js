@@ -495,11 +495,12 @@ export function editSketchEntity(id) {
         draw();
       },
       onCleanup() {
-        state.dimPreviewSketch = null;
+        state.dimPreviewSketch = state.editedEntity = null;
         draw();
       },
     },
   );
+  state.editedEntity = id;
 }
 
 // Move one point, side or rim of an entity. Polygon corners scale the shape.

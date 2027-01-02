@@ -9,7 +9,6 @@ import { toggleViewSelector } from "./shell/headsUpToolbar";
 import { closePopups } from "./shell/popups";
 import { ui } from "./shell/refresh";
 import { closeModifyDim } from "./sketch/dimensionPanel";
-import { commitSketchMutation } from "./sketch/sketchSession";
 import { draw, endPlacement } from "./sketch/sketchView";
 import { canTypeSize, dismissSize, typeSize } from "./sketch/typedSize";
 import { state } from "./state";
@@ -20,6 +19,8 @@ import { rebuild } from "./viewport/rebuild";
 // Connects the page to the functions above. Called once at startup.
 export function wireShortcuts() {
   window.onkeydown = (e) => {
+    // The delete key of a Mac keyboard reports Backspace.
+    const isDelete = e.key === "Delete" || e.key === "Backspace";
     if (state.measuring && !modal.open && !e.target.matches("input, textarea")) {
       if (state.measuring.key(e)) {
         e.preventDefault();
@@ -171,31 +172,13 @@ export function wireShortcuts() {
         return;
       }
     }
-    if (state.propOpen && e.key === "Delete" && propForm.querySelector(".blend-list")) {
+    if (state.propOpen && isDelete && propForm.querySelector(".blend-list")) {
       e.preventDefault();
       propForm.querySelector(".blend-list button:last-child")?.click();
       return;
     }
-    if (e.key === "Delete" && state.inSketchMode && !state.sketchSel.length) return;
-    if (
-      e.key === "Delete" &&
-      state.inSketchMode &&
-      state.sketchSel.length &&
-      activeSketch()
-    ) {
-      e.preventDefault();
-      commitSketchMutation((sk) => {
-        sk.entities = sk.entities.filter((x) => !state.sketchSel.includes(x.id));
-        sk.dimensions = sk.dimensions.filter(
-          (d) => !state.sketchSel.includes(d.entityId) && !state.sketchSel.includes(d.entityB),
-        );
-        sk.relations = sk.relations.filter(
-          (r) => !state.sketchSel.includes(r.a) && !state.sketchSel.includes(r.b),
-        );
-        state.sketchSel = [];
-      });
-      return;
-    }
+    // Deleting a shape also closes the panel that edits it.
+    if (isDelete && state.inSketchMode && state.editedEntity) closePropertyManager();
     if (e.key === "Enter" && state.propOpen) return propForm.requestSubmit();
     if (e.key === "Enter" && ((isDrawingDoc() && state.drwTool) || (state.inSketchMode && state.tool))) {
       if (e.target.matches("button:focus-visible")) return;
@@ -214,7 +197,7 @@ export function wireShortcuts() {
             b: "Rebuild",
             q: "Rebuild",
           }[e.key.toLowerCase()]
-        : { Delete: "Delete", f: "Zoom to Fit", F1: "Quick Help" }[e.key];
+        : { Delete: "Delete", Backspace: "Delete", f: "Zoom to Fit", F1: "Quick Help" }[e.key];
     if (action) {
       e.preventDefault();
       act(action);
