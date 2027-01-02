@@ -5,6 +5,8 @@
 // and emits a clean canonical V13 (SCH_1300000_13006) text transmit stream
 // compatible with @margoengine/brep's xtToSTEP converter.
 
+import { prepareBody } from "./xtPrepare.js";
+
 const GEOM_HDR =
   "node_id:d attributes_groups:p owner:p next:p previous:p geometric_owner:p sense:c";
 
@@ -1133,8 +1135,9 @@ export function indexParasolid(bytes) {
   return {
     faces,
     placements,
-    // The file of one body, and how many faces it has.
-    bodyFile(body) {
+    // The file of one body, and how many faces it has. gaps can give edges a
+    // larger tolerance, by their number.
+    bodyFile(body, gaps) {
       const nodes = new Map(),
         pending = [body];
       if (body !== 1)
@@ -1154,6 +1157,8 @@ export function indexParasolid(bytes) {
           for (const to of [node.fields[name]].flat())
             if (types[to] && !nodes.has(to)) pending.push(to);
       }
+      for (const [edge, gap] of gaps || [])
+        if (nodes.get(edge)?.type === 16) nodes.get(edge).fields.tolerance = gap;
       let faces = 0;
       for (const node of nodes.values()) if (node.type === 14) faces++;
       return { text: emitCanonicalV13({ nodes }), faces };
@@ -1238,29 +1243,16 @@ function defaultFieldValue(f) {
   return [];
 }
 
-// An edge can lie on a curve that is drawn in a surface's own coordinates. The
-// converter follows such curves only from the side of a face, so hand the
-// curve to the side that runs the same way as the edge.
-function moveSurfaceCurves(nodes) {
-  for (const { type, fields } of nodes.values()) {
-    if (type !== 16) continue;
-    const curve = nodes.get(fields.curve);
-    if ((curve?.type === 133 ? nodes.get(curve.fields.basis_curve) : curve)?.type !== 137) continue;
-    const fin = nodes.get(fields.fin);
-    const side = [fin, nodes.get(fin?.fields.other)].find((f) => f && f.fields.sense !== "-");
-    if (!side) continue;
-    side.fields.curve = curve.index;
-    fields.curve = 0;
-    fields.tolerance = Math.max(fields.tolerance || 0, 1e-5);
-  }
+function emitCanonicalV13({ nodes }) {
+  prepareBody(nodes, writeNodes);
+  return writeNodes(nodes);
 }
 
-function emitCanonicalV13(parsed) {
-  moveSurfaceCurves(parsed.nodes);
+function writeNodes(nodes) {
   const normalizedNodes = [];
   const validIds = new Set();
 
-  for (const node of parsed.nodes.values()) {
+  for (const node of nodes.values()) {
     if (node.type === 176) {
       // Rewrite multi-part TRANSMIT_BLOCK (176) as standard V13 POINTER_LIS_BLOCK (74)
       const entries = Array.isArray(node.fields.entries) ? node.fields.entries : [];

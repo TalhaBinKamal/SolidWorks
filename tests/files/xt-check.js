@@ -3,8 +3,10 @@ import { readFileSync } from "node:fs";
 import { chromium, devices } from "playwright";
 import { parseXT, readXT } from "@margoengine/brep";
 import { indexParasolid, normalizeParasolid } from "../../src/files/xtNormalize.js";
-import { readParasolid, streamParasolid } from "../../src/files/xtReader.js";
+import { dropBrokenFaces, markClosed, readBody, readParasolid } from "../../src/files/xtReader.js";
+import { prepareBody } from "../../src/files/xtPrepare.js";
 import { missingFaces, repairFaces } from "../../src/files/xtRepair.js";
+import { streamParasolid } from "../../src/files/xtStream.js";
 import { writeXT } from "../../src/files/xtWriter.js";
 
 // Independent seven-node V13 sphere, 15 mm radius. One analytic face, no
@@ -31,10 +33,14 @@ for (const unset of ["??", "????"]) {
 }
 // Large files are read one body at a time. The result must be the same, except
 // that a low limit on triangles gives a coarser mesh and says so.
-function streamed(file, limit = 1e9) {
+async function streamed(file, limit = 1e9) {
   const items = [];
   const index = indexParasolid(Uint8Array.from(file));
-  const { warnings } = streamParasolid(index, { limit, onItem: (item) => items.push(item) });
+  const { warnings } = await streamParasolid(index, {
+    limit,
+    read: readBody,
+    onItem: (item, _, place) => (items[place] = { ...item, name: "Parasolid" + (place + 1) }),
+  });
   return { items, warnings };
 }
 {
@@ -46,8 +52,8 @@ function streamed(file, limit = 1e9) {
     ],
   });
   for (const file of [sphere, Buffer.from(writeXT([box(0), box(40), box(-70)]))])
-    assert.deepEqual(streamed(file), readParasolid(file));
-  const coarse = streamed(sphere, 10);
+    assert.deepEqual(await streamed(file), readParasolid(file));
+  const coarse = await streamed(sphere, 10);
   assert.ok(coarse.items[0].indices.length < readParasolid(sphere).items[0].indices.length / 4);
   assert.match(coarse.warnings.join(), /coarser mesh/);
 }
@@ -90,6 +96,43 @@ assert.throws(
     ]),
   /enclosed cavity/,
 );
+
+// The edge of a hole may start anywhere on a curve round a closed surface. Its
+// curve is then periodic, but not when the surface is open.
+for (const u_closed of [true, false]) {
+  const nodes = new Map(
+    [
+      [133, { basis_curve: 2, parm_1: 0.5, parm_2: 1.5 }],
+      [137, { surface: 6, b_curve: 3 }],
+      [134, { nurbs: 4 }],
+      [136, { degree: 1, n_vertices: 2, vertex_dim: 2, periodic: false, bspline_vertices: 5, knots: 9 }],
+      [45, { vertices: [0, 1, 1, 1] }],
+      [124, { nurbs: 7 }],
+      [126, { u_closed, u_degree: 1, n_u_vertices: 3, u_knots: 8, u_knot_mult: 10 }],
+      [128, { knots: [-0.5, 0, 0.5, 1, 1.5] }],
+      [128, { knots: [0, 1] }],
+      [127, { mult: [1, 1, 1, 1, 1] }],
+    ].map(([type, fields], i) => [i + 1, { type, index: i + 1, fields }]),
+  );
+  prepareBody(nodes);
+  assert.equal(nodes.get(4).fields.periodic, u_closed);
+}
+// The converter calls a periodic spline open.
+{
+  const points = [0, 1, 2, 0].map((x, i) => `#${i + 1}=CARTESIAN_POINT('',(${x}.,0.,0.));\n`).join("");
+  const curve = (ends) => `#9=B_SPLINE_CURVE_WITH_KNOTS('',1,(${ends}),.UNSPECIFIED.,.F.,.F.,(1,1,1,1,1,1),(0.,1.),.UNSPECIFIED.);\n`;
+  assert.match(markClosed(points + curve("#1,#2,#3,#4")), /UNSPECIFIED\.,\.T\.,\.F\./);
+  assert.match(markClosed(points + curve("#1,#2,#3,#2")), /UNSPECIFIED\.,\.F\.,\.F\./);
+}
+// A face whose edge has no curve is left out, and the rest of the shell stays.
+{
+  const step =
+    "#1=PLANE('');\n#2=EDGE_CURVE('',#90,.T.);\n#3=EDGE_LOOP('',(#2));\n#4=ADVANCED_FACE('',(#3),#1,.T.);\n" +
+    "#5=ADVANCED_FACE('',(),#1,.T.);\n#6=ADVANCED_FACE('',(),#91,.T.);\n#7=OPEN_SHELL('',(#4,#5,#6));\n";
+  const kept = dropBrokenFaces(step);
+  assert.deepEqual(kept.broken.sort(), ["edge", "surface"]);
+  assert.equal(kept.step, "#1=PLANE('');\n#5=ADVANCED_FACE('',(),#1,.T.);\n#7=OPEN_SHELL('',(#5));\n");
+}
 
 // An edge on a curve of a surface hands the curve to the face that runs its way.
 {

@@ -2,6 +2,7 @@ import { xtToSTEP, parseSTEP, tessellateSTEP } from "@margoengine/brep";
 import { Matrix4, Matrix3, Vector3 } from "three";
 import { DISK_MESH_THRESHOLD } from "./diskStore.js";
 import { normalizeParasolid } from "./xtNormalize.js";
+import { QUALITY } from "./xtStream.js";
 
 // The inner sheet of a self-crossing torus (a barrel shape) is valid STEP, but
 // STEP readers mesh the outer sheet instead. Write the same surface as an exact
@@ -66,6 +67,57 @@ function barrelsAsSplines(step) {
   );
 }
 
+// The converter calls every spline open. A reader sees for itself that one closes
+// when its end knots are repeated, but not when the spline is periodic: the
+// first points then come again at the end. An edge round such a surface can
+// only be followed across its seam when the surface is known to close.
+export function markClosed(step) {
+  let points;
+  const same = (a, b) => {
+    points ||= new Map(
+      Array.from(step.matchAll(/^#(\d+)=CARTESIAN_POINT\('',\(([^)]*)\)\);$/gm), (m) => [
+        m[1],
+        m[2].split(",").map(Number),
+      ]),
+    );
+    const [p, q] = [points.get(a.slice(1)), points.get(b.slice(1))];
+    return p && q && p.every((x, k) => Math.abs(x - q[k]) < 1e-9);
+  };
+  const closes = (rows, degree, mults) => {
+    mults = mults.split(",").map(Number);
+    if (mults[0] > degree) return false;
+    // The knot where the range starts, and how many rows of points go round.
+    let i = 0;
+    for (let sum = mults[0]; sum <= degree; sum += mults[i]) i++;
+    const again = Math.max(1, degree + 1 - mults[i]),
+      from = rows.length - again;
+    if (from < again) return false;
+    for (let k = 0; k < again; k++)
+      if (!rows[k].every((point, j) => same(point, rows[from + k][j]))) return false;
+    return true;
+  };
+  const flag = (yes) => (yes ? ".T." : ".F.");
+  return step
+    .replace(
+      /B_SPLINE_SURFACE(?:_WITH_KNOTS\('',|\()(\d+),(\d+),\(\((#[^.]*)\)\),\.UNSPECIFIED\.,\.F\.,\.F\.,\.F\.(?:,|\)B_SPLINE_SURFACE_WITH_KNOTS\()\(([\d,]*)\),\(([\d,]*)\)/g,
+      (text, u, v, grid, uMults, vMults) => {
+        const rows = grid.split("),(").map((row) => row.split(","));
+        const uCloses = closes(rows, +u, uMults),
+          vCloses = closes(rows[0].map((_, j) => rows.map((row) => row[j])), +v, vMults);
+        return uCloses || vCloses
+          ? text.replace(".F.,.F.,.F.", `${flag(uCloses)},${flag(vCloses)},.F.`)
+          : text;
+      },
+    )
+    .replace(
+      /B_SPLINE_CURVE(?:_WITH_KNOTS\('',|\()(\d+),\((#[^.]*)\),\.UNSPECIFIED\.,\.F\.,\.F\.(?:,|\)B_SPLINE_CURVE_WITH_KNOTS\()\(([\d,]*)\)/g,
+      (text, degree, list, mults) =>
+        closes(list.split(",").map((point) => [point]), +degree, mults)
+          ? text.replace(".F.,.F.", ".T.,.F.")
+          : text,
+    );
+}
+
 // Above this size (of the STEP text) OpenCascade cannot take a model in for a
 // second try.
 const LARGEST_RETRY = 40e6;
@@ -128,14 +180,6 @@ function bodyItem(mesh, placement, color, number) {
   return item;
 }
 
-// From fine to coarse. The first is the usual display mesh. perFace is about
-// how many triangles a face of a large model takes at each one.
-const QUALITY = [
-  { perFace: 330, relativeDeflection: 0.0004, angle: 0.18 },
-  { perFace: 80, relativeDeflection: 0.001, angle: 0.35, maxFaceVertices: 10000 },
-  { perFace: 30, relativeDeflection: 0.003, angle: 0.6, maxFaceVertices: 2000 },
-  { perFace: 18, relativeDeflection: 0.01, angle: 0.8, maxFaceVertices: 1000 },
-];
 
 // For faces that fail at the detail of the rest. A thin ring, for example, can
 // have an inner edge that crosses the outer one when both are drawn coarsely.
@@ -144,6 +188,73 @@ const SECOND_TRIES = [
   { relativeDeflection: 0.0004, angle: 0.18, maxFaceVertices: 1000 },
   { relativeDeflection: 0.0001, angle: 0.08, maxFaceVertices: 1000 },
 ];
+
+// Takes out the faces that refer to something the converter could not make, such
+// as the curve of an edge. Looking for it again for every such face would take
+// minutes in a large body. Returns what each of them lacks: "edge" or "surface".
+const LISTS =
+  /^(CLOSED_SHELL|OPEN_SHELL|ADVANCED_BREP_SHAPE_REPRESENTATION|MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION)\(/;
+export function dropBrokenFaces(step) {
+  const known = new Set(Array.from(step.matchAll(/^#(\d+)=/gm), (m) => m[1]));
+  const users = new Map(),
+    broken = [];
+  const lines = step.split("\n");
+  let missing = false;
+  for (const [, to] of step.matchAll(/#(\d+)/g))
+    if (!known.has(to)) {
+      missing = true;
+      break;
+    }
+  if (!missing) return { step, broken };
+  const at = new Map(),
+    gone = new Map();
+  for (const [i, line] of lines.entries()) {
+    const own = /^#(\d+)=/.exec(line)?.[1];
+    if (!own) continue;
+    at.set(own, i);
+    for (const [, to] of line.slice(own.length + 2).matchAll(/#(\d+)/g)) {
+      if (!users.has(to)) users.set(to, []);
+      users.get(to).push(own);
+      if (!known.has(to)) gone.set(to, "");
+    }
+  }
+  const pending = [...gone.keys()];
+  const trim = new Set();
+  while (pending.length) {
+    const id = pending.pop();
+    for (const user of users.get(id) || []) {
+      if (gone.has(user)) continue;
+      const text = lines[at.get(user)].slice(user.length + 2);
+      if (LISTS.test(text)) {
+        trim.add(user);
+        continue;
+      }
+      if (text.startsWith("ADVANCED_FACE("))
+        broken.push(known.has(id) ? "edge" : "surface");
+      gone.set(user, "");
+      pending.push(user);
+    }
+    // A list whose last part went away goes too.
+    if (!pending.length)
+      for (const list of trim) {
+        if (gone.has(list)) continue;
+        const text = lines[at.get(list)].slice(list.length + 2);
+        const parts = Array.from(text.slice(0, text.indexOf(")")).matchAll(/#(\d+)/g), (m) => m[1]);
+        // A representation also lists its axes.
+        const left = parts.filter((part) => !gone.has(part)).length;
+        if (left > (text.startsWith("ADVANCED_BREP") ? 1 : 0)) continue;
+        gone.set(list, "");
+        pending.push(list);
+      }
+  }
+  for (const id of gone.keys()) if (at.has(id)) lines[at.get(id)] = "";
+  for (const id of trim)
+    if (!gone.has(id))
+      lines[at.get(id)] = lines[at.get(id)].replace(/\(((?:#\d+,?)+)\)/, (_, list) =>
+        `(${list.split(",").filter((ref) => !gone.has(ref.slice(1))).join(",")})`,
+      );
+  return { step: lines.filter(Boolean).join("\n") + "\n", broken };
+}
 
 // Faces on a torus that crosses itself, near a sphere, can be meshed with far
 // more of the surface than they have. Leave them for OpenCascade.
@@ -172,8 +283,10 @@ function meshSafely(model, crossed, quality) {
 // Meshes one body. Returns its mesh with the faces that still fail.
 function meshBody(model, crossed, quality) {
   const mesh = meshSafely(model, crossed, quality)[0];
+  // Finer tries of a hard face can take long. OpenCascade gets it after this.
+  const until = Date.now() + 1500;
   for (const finer of SECOND_TRIES) {
-    if (!mesh.failures.length) break;
+    if (!mesh.failures.length || Date.now() > until) break;
     if (finer.angle > quality.angle) continue;
     const faces = mesh.failures.map((f) => f.id);
     const more = meshSafely(
@@ -199,13 +312,16 @@ function meshBody(model, crossed, quality) {
   return mesh;
 }
 
-// A STEP file with only the given faces of a body, for OpenCascade to try.
-function stepOfFaces(step, ids) {
+function linesOf(step) {
   const lines = new Map();
   for (const line of step.split("\n")) {
     const id = /^#(\d+)=/.exec(line)?.[1];
     if (id) lines.set(+id, line);
   }
+  return lines;
+}
+// A STEP file with only the given faces of a body, for OpenCascade to try.
+function stepOfFaces(step, lines, ids) {
   const keep = new Set(),
     pending = [...ids];
   // The converter writes the units and the product in these first entities.
@@ -236,7 +352,7 @@ function stepOfFaces(step, ids) {
 function causeOf(reason) {
   if (/crosses itself/.test(reason)) return "unsupported shapes";
   if (/cross/.test(reason)) return "crossing edges";
-  if (/never defined|no bounds/.test(reason)) return "unreadable edges";
+  if (/no bounds/.test(reason)) return "faces without edges";
   if (/no point|NaN|finite/.test(reason)) return "points that cannot be calculated";
   if (/wraps round/.test(reason)) return "edges that do not close";
   return "unsupported shapes";
@@ -256,107 +372,94 @@ function placementOf(transforms) {
   return matrix;
 }
 
-// Opens a large file, given its index, one body at a time, so that only the finished meshes stay
-// in memory. Each goes to onItem at once. The mesh gets coarser as the number
-// of triangles comes near the limit.
-export function streamParasolid({ faces, placements, bodyFile }, { limit, onItem, onProgress }) {
-  if (!placements.length) throw Error("No Parasolid bodies were found.");
-  const uses = new Map(),
-    kept = new Map(),
-    warnings = [],
-    causes = {};
-  for (const { body } of placements) uses.set(body, (uses.get(body) || 0) + 1);
-  const fail = (cause, n) => {
-    causes[cause] = (causes[cause] || 0) + n;
+// What the converter says about the edges and surfaces it left out, without
+// their numbers, so that equal notes can be counted.
+const kindOf = (note) =>
+  note
+    .replace(/^.*?#\d+: /, "")
+    .replace(/#?-?\d+(\.\d+)?(e-?\d+)?/gi, "N")
+    .slice(0, 160);
+
+// An edge may miss its own ends by more than the file says, but not by more than
+// this, in metres.
+const WIDEST_GAP = 1e-4;
+function gapsIn(notes) {
+  const gaps = new Map();
+  for (const note of notes) {
+    const edge = /#(\d+): tolerant edge not built/.exec(note)?.[1];
+    if (!edge) continue;
+    const gap = Math.min(...Array.from(note.matchAll(/passes ([\d.e+-]+) m from/g), (m) => +m[1]));
+    if (gap <= WIDEST_GAP) gaps.set(+edge, gap * 1.01);
+  }
+  return gaps;
+}
+
+// Meshes the file of one body. Coarser levels of detail follow while it takes
+// more than its share of triangles. Returns the placed copies of each part.
+export function readBody({ text, faces }, { level, share, copies }) {
+  const entry = { lost: {}, notes: {}, warnings: [], gaps: new Map(), level, triangles: 0, parts: [] };
+  const lose = (cause, n = 1) => {
+    if (n > 0) entry.lost[cause] = (entry.lost[cause] || 0) + n * copies.length;
   };
-  let triangles = 0,
-    count = 0,
-    expected = 0,
-    level = QUALITY.findIndex((q) => q.perFace * faces <= limit),
-    coarsest = 0;
-  if (level < 0) level = QUALITY.length - 1;
-  const finest = level;
-  const read = (body) => {
-    const { text, faces: all } = bodyFile(body);
-    const entry = { all, lost: 0, parts: [] };
-    if (!all) return entry;
-    let model, step, notes;
-    try {
-      ({ step, warnings: notes } = xtToSTEP(text));
-      step = barrelsAsSplines(step);
-      model = parseSTEP(step);
-    } catch (error) {
-      // One bad body must not hide the good ones.
-      if (warnings.length < 20) warnings.push(error.message);
-      return { ...entry, lost: all };
-    }
-    for (const note of [...notes, ...model.warnings])
-      if (warnings.length < 20) warnings.push(note);
-    const crossed = crossedFaces(step);
-    const damaged = notes.some((note) => /left out|not built/.test(note));
-    entry.lost = Math.max(0, all - model.bodies.reduce((n, b) => n + b.faces.length, 0));
-    for (const [i, { body: part, matrix }] of model.instances.entries()) {
-      const solid = model.bodies[part],
-        one = { ...model, bodies: [solid] };
-      // The share of the triangles still free that this body may take.
-      const left = Math.max(solid.faces.length, faces - expected);
-      const share = Math.max(2000, (3 * Math.max(0, limit - triangles) * solid.faces.length) / left);
-      let mesh;
-      for (let at = level; ; at++) {
-        mesh = meshBody(one, crossed, QUALITY[at]);
-        if (at === QUALITY.length - 1 || (mesh.indices.length / 3) * uses.get(body) <= share) {
-          coarsest = Math.max(coarsest, at);
-          break;
-        }
+  if (!faces) return entry;
+  let model, step, lines, damaged;
+  try {
+    const made = xtToSTEP(text);
+    entry.gaps = gapsIn(made.warnings);
+    damaged = made.warnings.some((note) => /left out|not built/.test(note));
+    const { step: whole, broken } = dropBrokenFaces(made.step);
+    step = markClosed(barrelsAsSplines(whole));
+    for (const what of broken) lose(what === "edge" ? "unreadable edges" : "unreadable surfaces");
+    for (const note of made.warnings) entry.notes[kindOf(note)] = (entry.notes[kindOf(note)] || 0) + 1;
+    faces -= broken.length;
+    model = parseSTEP(step);
+    entry.warnings.push(...model.warnings.slice(0, 20));
+  } catch (error) {
+    // One bad body must not hide the good ones.
+    entry.warnings.push(error.message);
+    entry.notes[kindOf(error.message)] = 1;
+    lose("unsupported shapes", faces);
+    return entry;
+  }
+  const crossed = crossedFaces(step);
+  lose("unsupported shapes", faces - model.bodies.reduce((n, b) => n + b.faces.length, 0));
+  for (const [i, { body, matrix }] of model.instances.entries()) {
+    const solid = model.bodies[body],
+      one = { ...model, bodies: [solid] };
+    const most = Math.max(2000, (share * solid.faces.length) / faces);
+    let mesh;
+    for (let at = level; ; at++) {
+      mesh = meshBody(one, crossed, QUALITY[at]);
+      if (at === QUALITY.length - 1 || (mesh.indices.length / 3) * copies.length <= most) {
+        entry.level = Math.max(entry.level, at);
+        break;
       }
-      // Without all of its edges a face would come out in the wrong shape.
-      const again = mesh.failures.filter(
-        ({ reason }) => !/never defined|knots do not/.test(reason) && !(damaged && /no bounds/.test(reason)),
-      );
+    }
+    // Without all of its edges a face would come out in the wrong shape.
+    const again = mesh.failures.filter(
+      ({ reason }) => !/knots do not/.test(reason) && !(damaged && /no bounds/.test(reason)),
+    );
+    for (const { id, reason } of mesh.failures)
+      if (!again.some((f) => f.id === id)) lose(causeOf(reason));
+    if (!mesh.indices.length && !again.length) continue;
+    entry.triangles += (mesh.indices.length / 3) * copies.length;
+    if (again.length) lines ||= linesOf(step);
+    const local = new Matrix4().fromArray(matrix);
+    const repair = again.length && {
+      part: i,
+      step: stepOfFaces(step, lines, again.map((f) => f.id)),
+      causes: again.map((f) => causeOf(f.reason)),
+    };
+    for (const { place, transforms } of copies) {
+      const placement = placementOf(transforms).multiply(local);
       entry.parts.push({
-        mesh,
-        color: solid.color,
-        matrix: new Matrix4().fromArray(matrix),
-        repair: again.length && {
-          key: body + "/" + i,
-          step: stepOfFaces(step, again.map((f) => f.id)),
-          causes: again.map((f) => causeOf(f.reason)),
-        },
-        others: mesh.failures.filter((f) => !again.includes(f)).map((f) => causeOf(f.reason)),
+        place,
+        item: bodyItem(mesh, placement, solid.color, ""),
+        repair: repair ? { ...repair, matrix: placement.toArray() } : undefined,
       });
     }
-    return entry;
-  };
-  for (const [done, { body, transforms }] of placements.entries()) {
-    onProgress?.(done + 1, placements.length);
-    const entry = kept.get(body) || read(body);
-    const left = uses.get(body) - 1;
-    uses.set(body, left);
-    if (left) kept.set(body, entry);
-    else kept.delete(body);
-    expected += entry.all;
-    if (entry.lost) fail("unsupported shapes", entry.lost);
-    const world = placementOf(transforms);
-    for (const { mesh, color, matrix, repair, others } of entry.parts) {
-      for (const cause of others) fail(cause, 1);
-      if (!mesh.indices.length && !repair) continue;
-      triangles += mesh.indices.length / 3;
-      const placement = world.clone().multiply(matrix);
-      onItem(
-        bodyItem(mesh, placement, color, ++count),
-        repair ? { ...repair, matrix: placement.toArray() } : undefined,
-      );
-    }
-    // Start the next body at the detail that keeps the whole within the limit.
-    const used = triangles / limit,
-      seen = expected / Math.max(faces, expected);
-    if (seen > 0.02 && used > seen && level < QUALITY.length - 1) level++;
-    else if (used < seen / 2 && level > finest) level--;
   }
-  if (!count) throw Error("No displayable Parasolid solids or sheets. " + (warnings[0] || ""));
-  if (coarsest)
-    warnings.push("This is a very large file, so curved faces are shown with a coarser mesh.");
-  return { items: [], warnings, causes, expected };
+  return entry;
 }
 
 // Keep one indexed feature per placed body, including repeated instances.
@@ -364,7 +467,7 @@ export function readParasolid(bytes) {
   let step, conversionWarnings, model;
   try {
     ({ step, warnings: conversionWarnings } = xtToSTEP(bytes));
-    step = barrelsAsSplines(step);
+    step = markClosed(barrelsAsSplines(step));
     model = parseSTEP(step);
     if (!model.instances.length) throw Error("No Parasolid bodies parsed directly");
   } catch (directError) {
@@ -376,7 +479,7 @@ export function readParasolid(bytes) {
     }
     // The file itself was read, so an error from here on is the useful one.
     ({ step, warnings: conversionWarnings } = xtToSTEP(normalized));
-    step = barrelsAsSplines(step);
+    step = markClosed(barrelsAsSplines(step));
     model = parseSTEP(step);
   }
   let meshes = meshSafely(model, crossedFaces(step), QUALITY[0]);
@@ -385,7 +488,7 @@ export function readParasolid(bytes) {
     // The normalizer also prepares edges that the converter leaves out.
     try {
       const other = xtToSTEP(normalizeParasolid(bytes));
-      const otherStep = barrelsAsSplines(other.step),
+      const otherStep = markClosed(barrelsAsSplines(other.step)),
         otherModel = parseSTEP(otherStep);
       const otherMeshes = meshSafely(otherModel, crossedFaces(otherStep), QUALITY[0]);
       if (otherModel.instances.length === model.instances.length && failed(otherMeshes) < failed(meshes)) {
