@@ -1135,7 +1135,7 @@ export function indexParasolid(bytes) {
   return {
     faces,
     placements,
-    // The file of one body, how many faces it has, and what prepareBody says
+    // The file of one body, how many faces and fillets it has, and what prepareBody says
     // about it. fixes are for prepareBody.
     bodyFile(body, fixes) {
       const nodes = new Map(),
@@ -1157,10 +1157,13 @@ export function indexParasolid(bytes) {
           for (const to of [node.fields[name]].flat())
             if (types[to] && !nodes.has(to)) pending.push(to);
       }
-      let faces = 0;
-      for (const node of nodes.values()) if (node.type === 14) faces++;
+      let faces = 0,
+        fillets = 0;
+      for (const node of nodes.values())
+        if (node.type === 14) faces++;
+        else if (node.type === 56) fillets++;
       const notes = prepareBody(nodes, fixes);
-      return { text: writeNodes(nodes), faces, notes };
+      return { text: writeNodes(nodes), faces, fillets, notes };
     },
   };
 }

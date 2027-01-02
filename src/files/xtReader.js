@@ -4,9 +4,11 @@ import { DISK_MESH_THRESHOLD } from "./diskStore.js";
 import { normalizeParasolid } from "./xtNormalize.js";
 import { QUALITY } from "./xtStream.js";
 
-// The inner sheet of a self-crossing torus (a barrel shape) is valid STEP, but
-// STEP readers mesh the outer sheet instead. Write the same surface as an exact
-// rational spline: circles around the axis, and the tube's arc from pole to pole.
+// A torus that crosses itself has an inner sheet (a barrel) and an outer one (an
+// apple). STEP readers mesh the outer sheet for both, and can show more of it than
+// the face has. Write either as an exact rational spline: circles around the axis,
+// and the tube's arc from pole to pole. An apple with an edge through its pole
+// stays, because such a face would come out as the rest of the apple.
 function barrelsAsSplines(step) {
   let next = 0;
   for (const [, id] of step.matchAll(/^#(\d+)\s*=/gm)) next = Math.max(next, +id);
@@ -15,9 +17,17 @@ function barrelsAsSplines(step) {
   const refs = (text) => [...text.matchAll(/#(\d+)/g)].map((m) => m[1]);
   const numbers = (ref) =>
     /\(([^()]*)\)\s*\)\s*$/.exec(entity(ref))[1].split(",").map(Number);
+  let corners;
+  const touches = (centre, axis, height) => {
+    corners ||= Array.from(step.matchAll(/^#\d+=VERTEX_POINT\('',#(\d+)\)/gm), (m) => new Vector3(...numbers(m[1])));
+    return [-height, height].some((h) => {
+      const pole = centre.clone().addScaledVector(axis, h);
+      return corners.some((corner) => corner.distanceTo(pole) < 1e-3 * Math.abs(height) + 1e-7);
+    });
+  };
   return step.replace(
-    /^#(\d+)\s*=\s*DEGENERATE_TOROIDAL_SURFACE\('[^']*',\s*#(\d+),([^,]+),([^,]+),\s*\.F\.\s*\);/gm,
-    (_, surface, placement, major, minor) => {
+    /^#(\d+)\s*=\s*DEGENERATE_TOROIDAL_SURFACE\('[^']*',\s*#(\d+),([^,]+),([^,]+),\s*\.([TF])\.\s*\);/gm,
+    (text, surface, placement, major, minor, outer) => {
       const [c, zAxis, xAxis] = refs(entity(placement)).map(numbers);
       const z = new Vector3(...zAxis).normalize();
       const x = new Vector3(...xAxis).addScaledVector(z, -z.dot(new Vector3(...xAxis)));
@@ -25,14 +35,17 @@ function barrelsAsSplines(step) {
       const y = new Vector3().crossVectors(z, x);
       const gap = Math.abs(Number(major)),
         radius = Number(minor);
-      const pole = Math.acos(Math.min(1, gap / radius)),
-        half = Math.cos(pole / 2);
-      const arc = [-2, -1, 0, 1, 2].map((k) => {
+      const inner = Math.acos(Math.min(1, gap / radius)),
+        pole = outer === "T" ? Math.PI - inner : inner,
+        shift = outer === "T" ? gap : -gap,
+        half = Math.cos(pole / 4);
+      if (outer === "T" && touches(new Vector3(...c), z, radius * Math.sin(pole))) return text;
+      const arc = [-4, -3, -2, -1, 0, 1, 2, 3, 4].map((k) => {
         const weight = k % 2 ? half : 1,
-          angle = (k * pole) / 2;
+          angle = (k * pole) / 4;
         return {
           weight,
-          out: k % 2 || !k ? (radius / weight) * Math.cos(angle) - gap : 0,
+          out: Math.abs(k) < 4 ? (radius / weight) * Math.cos(angle) + shift : 0,
           up: (radius / weight) * Math.sin(angle),
         };
       });
@@ -58,7 +71,7 @@ function barrelsAsSplines(step) {
       const grid = (rows) => "(" + rows.map((row) => `(${row.join(",")})`).join(",") + ")";
       lines.push(
         `#${surface}=(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,2,${grid(points)},.UNSPECIFIED.,.T.,.F.,.F.)` +
-          "B_SPLINE_SURFACE_WITH_KNOTS((3,2,2,2,3),(3,2,3),(0.,0.25,0.5,0.75,1.),(0.,0.5,1.),.UNSPECIFIED.)" +
+          "B_SPLINE_SURFACE_WITH_KNOTS((3,2,2,2,3),(3,2,2,2,3),(0.,0.25,0.5,0.75,1.),(0.,0.25,0.5,0.75,1.),.UNSPECIFIED.)" +
           `GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(${grid(weights)})` +
           "REPRESENTATION_ITEM('')SURFACE());",
       );
@@ -280,6 +293,21 @@ function meshSafely(model, crossed, quality) {
   return meshes;
 }
 
+const joined = (a, b) => {
+  const both = new a.constructor(a.length + b.length);
+  both.set(a);
+  both.set(b, a.length);
+  return both;
+};
+function addMesh(mesh, more) {
+  const offset = mesh.positions.length / 3,
+    first = mesh.indices.length;
+  mesh.positions = joined(mesh.positions, more.positions);
+  mesh.normals = joined(mesh.normals, more.normals);
+  mesh.indices = joined(mesh.indices, more.indices.map((i) => i + offset));
+  mesh.faces = [...mesh.faces, ...more.faces.map((f) => ({ ...f, first: f.first + first }))];
+}
+
 // Meshes one body. Returns its mesh with the faces that still fail.
 function meshBody(model, crossed, quality) {
   const mesh = meshSafely(model, crossed, quality)[0];
@@ -295,20 +323,20 @@ function meshBody(model, crossed, quality) {
       finer,
     )[0];
     if (!more.indices.length) continue;
-    const offset = mesh.positions.length / 3,
-      first = mesh.indices.length;
-    const join = (a, b) => {
-      const both = new a.constructor(a.length + b.length);
-      both.set(a);
-      both.set(b, a.length);
-      return both;
-    };
-    mesh.positions = join(mesh.positions, more.positions);
-    mesh.normals = join(mesh.normals, more.normals);
-    mesh.indices = join(mesh.indices, more.indices.map((i) => i + offset));
-    mesh.faces = [...mesh.faces, ...more.faces.map((f) => ({ ...f, first: f.first + first }))];
+    addMesh(mesh, more);
     mesh.failures = more.failures;
   }
+  // The detail follows the size of what is meshed, so a tiny face of a large body
+  // can come down to a line. Mesh such faces one by one.
+  const still = [];
+  for (const failure of mesh.failures) {
+    const one =
+      /distinct point/.test(failure.reason) &&
+      meshSafely({ ...model, bodies: [{ ...model.bodies[0], faces: [failure.id] }] }, crossed, SECOND_TRIES[1])[0];
+    if (one && one.indices.length) addMesh(mesh, one);
+    else still.push(failure);
+  }
+  mesh.failures = still;
   return mesh;
 }
 

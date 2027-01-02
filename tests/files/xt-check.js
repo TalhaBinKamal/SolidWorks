@@ -176,6 +176,83 @@ for (const [type, radius, ring, height] of [[38, 2, 12, 2], [31, 2, 12, 2], [38,
   assert.match(build(9)[0][0], /^fillet not built: no path/);
 }
 
+// Two surfaces that the ball does not touch: the fillet follows its edges alone.
+// Its normal points away from the path.
+{
+  const arc = (x, sense) => [31, { sense, centre: [x, 0, 0], normal: [1, 0, 0], x_axis: [0, 1, 0], radius: 1 }];
+  const plane = { sense: "+", pvec: [0, 0, 50], normal: [0, 0, 1], x_axis: [1, 0, 0] };
+  const list = [
+    [14, { surface: 2, loop: 7 }],
+    [56, { sense: "+", surface: [3, 4], spine: 5, range: [1, 1] }],
+    [50, plane],
+    [50, plane],
+    [30, { sense: "+", pvec: [0, 0, 0], direction: [1, 0, 0] }],
+    arc(0, "+"),
+    [15, { fin: 8, face: 1, next: 0 }],
+    [17, { loop: 7, forward: 9, edge: 10, vertex: 13, other: 15 }],
+    [17, { loop: 7, forward: 8, edge: 11, vertex: 17, other: 16 }],
+    [16, { fin: 8, curve: 6 }],
+    [16, { fin: 9, curve: 12 }],
+    arc(4, "+"),
+    [18, { point: 14 }],
+    [29, { pvec: [0, 0, 1] }],
+    [17, { vertex: 19 }],
+    [17, { vertex: 21 }],
+    [18, { point: 18 }],
+    [29, { pvec: [4, 0, 1] }],
+    [18, { point: 20 }],
+    [29, { pvec: [0, 1, 0] }],
+    [18, { point: 22 }],
+    [29, { pvec: [4, 1, 0] }],
+  ];
+  const nodes = new Map(list.map(([type, fields], i) => [i + 1, { type, index: i + 1, fields }]));
+  assert.deepEqual(prepareBody(nodes, { fillets: [2] }), []);
+  const surface = nodes.get(nodes.get(2).fields.nurbs).fields;
+  const { vertices } = nodes.get(surface.bspline_vertices).fields;
+  const at = (i) => vertices.slice(i * 4, i * 4 + 3).map((x) => x / vertices[i * 4 + 3]);
+  const row = surface.n_v_vertices,
+    [first, next, last, along] = [at(0), at(1), at(row - 1), at(row)];
+  for (const [, y, z] of [first, last]) assert.ok(Math.abs(Math.hypot(y, z) - 1) < 1e-9);
+  // A quarter of the tube, and a little more at both ends.
+  assert.ok(Math.abs(first[1] * last[1] + first[2] * last[2]) < 0.15);
+  assert.ok(Math.min(first[1], first[2], last[1], last[2]) > -0.1);
+  assert.ok(along[0] > first[0]);
+  // With u along x, du x dv is (0, -dz, dy).
+  assert.ok(-(next[2] - first[2]) * first[1] + (next[1] - first[1]) * first[2] > 0);
+}
+
+// An edge that cannot be followed is drawn where its faces meet, here a plane and
+// a cylinder. A half circle could go either way, so it is left alone.
+for (const [end, drawn] of [[[0, 1, 0], true], [[-1, 0, 0], false]]) {
+  const list = [
+    [16, { fin: 2, curve: 0 }],
+    [17, { loop: 4, vertex: 10, other: 3 }],
+    [17, { loop: 5, vertex: 8, other: 2 }],
+    [15, { face: 6 }],
+    [15, { face: 7 }],
+    [14, { surface: 12 }],
+    [14, { surface: 13 }],
+    [18, { point: 9 }],
+    [29, { pvec: [1, 0, 0] }],
+    [18, { point: 11 }],
+    [29, { pvec: end }],
+    [50, { sense: "+", pvec: [0, 0, 0], normal: [0, 0, 1], x_axis: [1, 0, 0] }],
+    [51, { sense: "+", pvec: [0, 0, 0], axis: [0, 0, 1], radius: 1, x_axis: [1, 0, 0] }],
+  ];
+  const nodes = new Map(list.map(([type, fields], i) => [i + 1, { type, index: i + 1, fields }]));
+  prepareBody(nodes, { gaps: [[1, 0.5]] });
+  const curve = nodes.get(nodes.get(1).fields.curve);
+  assert.equal(!!curve, drawn);
+  if (!drawn) continue;
+  const { vertices } = nodes.get(nodes.get(curve.fields.nurbs).fields.bspline_vertices).fields;
+  assert.deepEqual([vertices.slice(0, 3), vertices.slice(-3)], [[1, 0, 0], end]);
+  assert.ok(vertices.length > 20);
+  for (let i = 0; i < vertices.length; i += 3) {
+    assert.ok(Math.abs(Math.hypot(vertices[i], vertices[i + 1]) - 1) < 1e-3);
+    assert.ok(Math.abs(vertices[i + 2]) < 1e-3);
+  }
+}
+
 // When a second try at a body does worse, the first is kept.
 {
   const entry = (lost, notes, fixes) => ({ lost, notes, fixes, warnings: [], level: 0, triangles: 1, parts: [{ place: 0, item: {} }] });
@@ -192,6 +269,23 @@ for (const [type, radius, ring, height] of [[38, 2, 12, 2], [31, 2, 12, 2], [38,
   assert.equal(tries, 2);
   assert.deepEqual(causes, { edges: 2 });
   assert.match(warnings[0], /9 × body not read; 2 × first/);
+
+  // With nothing new to try, every fillet of the body is made another way.
+  const ways = [];
+  const other = await streamParasolid(
+    {
+      faces: 9,
+      placements: [{ body: 1, transforms: [] }],
+      bodyFile: async (_, fixes) => (ways.push(fixes?.all), { text: "", faces: 9, fillets: 2 }),
+    },
+    {
+      limit: 1e6,
+      onItem() {},
+      read: async () => entry(ways.length < 3 ? { edges: 1 } : {}, { one: 1 }, { gaps: [], fillets: [], edges: [] }),
+    },
+  );
+  assert.deepEqual(ways, [undefined, "ball", "tube"]);
+  assert.deepEqual([other.causes, other.warnings], [{}, []]);
 }
 
 // The converter calls a periodic spline open.
