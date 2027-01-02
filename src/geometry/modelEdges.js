@@ -24,7 +24,9 @@ function legacyFaces(index, count) {
 
 // Emit one line per CAD edge, even for tangent and coplanar face splits.
 // Edges inside a tessellated face are only candidates for its silhouette.
-export function modelEdges(g) {
+// The outline of curved faces takes more memory than the edges themselves, and
+// is found again for each view, so a very large model goes without it.
+export function modelEdges(g, { outline = true } = {}) {
   const p = g.attributes.position,
     index = g.index;
   const ends = g.userData.faceEnds;
@@ -96,7 +98,7 @@ export function modelEdges(g) {
         Math.max(area, other.area) > 5 * Math.min(area, other.area);
       if (ends || legacy ? face !== other.face : face !== other.face || dot < crease || tangent)
         lines.push(a, b);
-      else if (dot < 1 - 1e-9)
+      else if (outline && dot < 1 - 1e-9)
         candidates.push(
           a,
           b,
