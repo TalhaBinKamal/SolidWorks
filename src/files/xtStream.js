@@ -13,6 +13,11 @@ export const QUALITY = [
 // many bodies at once as there are lanes, while the texts of those bodies stay
 // under room. Each finished mesh goes to onItem. The mesh gets coarser as the
 // number of triangles comes near the limit.
+// How many faces of a body a reading did not show.
+const missed = ({ lost, parts }) =>
+  Object.values(lost).reduce((a, b) => a + b, 0) +
+  parts.reduce((n, { repair }) => n + (repair?.causes.length || 0), 0);
+
 export async function streamParasolid(
   { faces, placements, bodyFile },
   { limit, onItem, onProgress, read, lanes = 1, room = Infinity },
@@ -54,7 +59,8 @@ export async function streamParasolid(
         share: (3 * Math.max(0, limit - triangles) * all) / Math.max(1, left),
         copies: uses,
       };
-      let entry = await read(file, how);
+      let entry = await read(file, how),
+        best = entry;
       // The converter says what it could not follow. Try those another way, as
       // long as that is something new.
       const fixes = { gaps: [], fillets: [], edges: [] };
@@ -69,8 +75,11 @@ export async function streamParasolid(
         if (seen.size === before) break;
         file = await bodyFile(body, fixes);
         entry = await read(file, how);
+        // A later try can also do worse, and even fail as a whole.
+        if (missed(entry) <= missed(best)) best = entry;
+        else for (const [note, n] of Object.entries(entry.notes)) best.notes[note] ||= n;
       }
-      return { ...entry, all };
+      return { ...best, all };
     } finally {
       busy -= size;
       for (const resolve of waiting.splice(0)) resolve();
@@ -107,6 +116,6 @@ export async function streamParasolid(
     warnings.push("This is a very large file, so curved faces are shown with a coarser mesh.");
   const list = Object.entries(notes).sort((a, b) => b[1] - a[1]);
   if (list.length)
-    warnings.unshift("Details: " + list.slice(0, 4).map(([note, n]) => `${n} × ${note}`).join("; ") + ".");
+    warnings.unshift("Details: " + list.slice(0, 10).map(([note, n]) => `${n} × ${note}`).join("; ") + ".");
   return { warnings, causes, expected };
 }

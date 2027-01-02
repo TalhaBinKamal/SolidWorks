@@ -23,8 +23,8 @@ const jobs = {
     return { result: readParasolid(bytes) };
   },
   bodyFile({ body, fixes }) {
-    const { text, faces } = index.bodyFile(body, fixes);
-    return { text: encode(text), faces };
+    const { text, ...rest } = index.bodyFile(body, fixes);
+    return { text: encode(text), ...rest };
   },
   read: ({ file, how }) => readBody(file, how),
   write: ({ bodies }) => ({ result: writeXT(bodies) }),

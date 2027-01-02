@@ -69,6 +69,9 @@ function addFaces(item, meshes, matrix) {
   return true;
 }
 
+// The faces in the text of a repair.
+const LIST = /OPEN_SHELL\('',\(([#\d,]+)\)\)/;
+
 // Works through the repairs, each { item, key, step, causes, matrix }. Copies of
 // a body share a key, and only the first has the STEP text. readStep gives the
 // meshes of a text, and is told which lane asks. Returns the causes of the faces that are still missing.
@@ -79,24 +82,43 @@ export async function repairFaces(repairs, readStep, { until = Infinity, lanes =
     if (!bodies.has(repair.key)) bodies.set(repair.key, []);
     bodies.get(repair.key).push(repair);
   }
+  const queue = [...bodies.values()].map((copies) => {
+    const step = copies.find((repair) => repair.step)?.step;
+    return { copies, step, causes: copies[0].causes, ids: LIST.exec(step || "")?.[1].split(",") };
+  });
   let done = 0;
-  const queue = [...bodies.values()];
+  const miss = (cause, n = 1) => (left[cause] = (left[cause] || 0) + n);
   const work = async (_, lane) => {
-    for (let copies; (copies = queue.shift()); ) {
-      onProgress?.(++done, bodies.size);
-      const step = copies.find((repair) => repair.step)?.step;
-      let made;
-      if (step && Date.now() < until)
-        try {
-          made = await readStep(step, lane);
-        } catch {
-          // These faces stay missing.
-        }
-      for (const { item, causes, matrix } of copies) {
-        const added = made?.items.length && addFaces(item, made.items, matrix) ? made.coveredFaces : 0;
-        for (const cause of causes.slice(added)) left[cause] = (left[cause] || 0) + 1;
+    for (let one; (one = queue.shift()); ) {
+      const { copies, step, causes, ids } = one;
+      onProgress?.(Math.min(++done, bodies.size), bodies.size);
+      if (!step || Date.now() >= until) {
+        miss(step ? "not repaired in time" : "too large to repair", causes.length * copies.length);
+        continue;
       }
-      for (const repair of copies) delete repair.step;
+      let made;
+      try {
+        made = await readStep(step, lane);
+      } catch {
+        // Tried again in halves, or missing.
+      }
+      const added = copies.map(({ item, matrix }) => !!made?.items.length && addFaces(item, made.items, matrix));
+      // One bad face must not take the others along. Try each half, after the
+      // other bodies.
+      if (!added.includes(true) && ids?.length === causes.length && ids.length > 1) {
+        const half = ids.length >> 1;
+        for (const range of [[0, half], [half]]) {
+          const some = ids.slice(...range);
+          queue.push({
+            copies,
+            step: step.replace(LIST, `OPEN_SHELL('',(${some.join(",")}))`),
+            causes: causes.slice(...range),
+            ids: some,
+          });
+        }
+        continue;
+      }
+      for (const yes of added) for (const cause of causes.slice(yes ? made.coveredFaces : 0)) miss(cause);
     }
   };
   await Promise.all(Array.from({ length: lanes }, work));
