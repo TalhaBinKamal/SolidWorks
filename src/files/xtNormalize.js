@@ -1135,9 +1135,8 @@ export function indexParasolid(bytes) {
   return {
     faces,
     placements,
-    // The file of one body, and how many faces it has. gaps can give edges a
-    // larger tolerance, by their number.
-    bodyFile(body, gaps) {
+    // The file of one body, and how many faces it has. fixes are for prepareBody.
+    bodyFile(body, fixes) {
       const nodes = new Map(),
         pending = [body];
       if (body !== 1)
@@ -1157,11 +1156,9 @@ export function indexParasolid(bytes) {
           for (const to of [node.fields[name]].flat())
             if (types[to] && !nodes.has(to)) pending.push(to);
       }
-      for (const [edge, gap] of gaps || [])
-        if (nodes.get(edge)?.type === 16) nodes.get(edge).fields.tolerance = gap;
       let faces = 0;
       for (const node of nodes.values()) if (node.type === 14) faces++;
-      return { text: emitCanonicalV13({ nodes }), faces };
+      return { text: emitCanonicalV13({ nodes }, fixes), faces };
     },
   };
 }
@@ -1243,8 +1240,8 @@ function defaultFieldValue(f) {
   return [];
 }
 
-function emitCanonicalV13({ nodes }) {
-  prepareBody(nodes, writeNodes);
+function emitCanonicalV13({ nodes }, fixes) {
+  prepareBody(nodes, fixes);
   return writeNodes(nodes);
 }
 

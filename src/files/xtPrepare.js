@@ -1,13 +1,9 @@
 // Rewrites the parts of a Parasolid body that the STEP converter cannot follow
 // as the file has them, without changing the shape.
-import { xtToSTEP } from "@margoengine/brep";
+import { createGeometry } from "./xtFillets.js";
 
-const BODY = 12,
-  SHELL = 13,
-  FACE = 14,
-  LOOP = 15,
+const FACE = 14,
   EDGE = 16,
-  REGION = 19,
   BLEND = 56,
   OFFSET = 60,
   B_SURFACE = 124,
@@ -86,89 +82,30 @@ function wrapClosedCurves(nodes) {
   }
 }
 
-// The links that do not lead to the shape of a face.
-const ASIDE = new Set([
-  "attributes_groups", "owner", "next", "previous", "geometric_owner", "face", "loop", "backward", "original",
-]);
-
-// A file with only the given faces of a body.
-function onlyFaces(nodes, body, faces) {
-  const some = new Map();
-  const put = (index, type, fields) => some.set(index, { type, index, fields });
-  const region = nodes.get(body.fields.region),
-    shell = [...nodes.values()].find((node) => node.type === SHELL);
-  put(1, 74, { n_entries: 1, next_block: 0, entries: [body.index] });
-  put(body.index, BODY, { ...body.fields, attributes_groups: 0, region: region.index });
-  put(region.index, REGION, { ...region.fields, next: 0, type: "S", shell: shell.index });
-  put(shell.index, SHELL, { ...shell.fields, next: 0, face: faces[0].index, front_face: 0 });
-  const pending = [];
-  const reach = (node, links) => {
-    for (const name of links)
-      for (const to of [node.fields[name]].flat()) if (to > 0 && nodes.has(to)) pending.push(to);
+// Stores rolling-ball fillets as splines where the converter cannot make them:
+// those that roll along another fillet, and any others that the caller names
+// after a first try. It cannot follow edges drawn on a fillet either.
+function splineFillets(nodes, { fillets: named = [], edges = [] }) {
+  const isFillet = (node) => node?.type === BLEND && node.fields.range?.every((r) => r);
+  const baseOf = (index) => {
+    let node = nodes.get(index);
+    for (let depth = 0; node?.type === OFFSET && depth < 8; depth++) node = nodes.get(node.fields.surface);
+    return node;
   };
-  for (const [i, face] of faces.entries()) {
-    put(face.index, FACE, { ...face.fields, attributes_groups: 0, next: faces[i + 1]?.index || 0 });
-    reach(face, ["loop", "surface"]);
+  const wanted = new Set(named);
+  for (const index of edges) {
+    const fin = nodes.get(nodes.get(index)?.fields.fin);
+    for (const side of [fin, nodes.get(fin?.fields.other)]) {
+      const curve = nodes.get(side?.fields.curve);
+      wanted.add((curve?.type === TRIMMED ? nodes.get(curve.fields.basis_curve) : curve)?.fields.surface);
+    }
   }
-  const names = new Map();
-  while (pending.length) {
-    const node = nodes.get(pending.pop());
-    if (some.has(node.index) || [10, 11, BODY, SHELL, FACE, REGION, 101].includes(node.type)) continue;
-    some.set(node.index, node);
-    if (!names.has(node.type))
-      names.set(
-        node.type,
-        Object.keys(node.fields).filter((name) => POINTERS.has(name) && !ASIDE.has(name)),
-      );
-    reach(node, names.get(node.type));
-    if (node.type === LOOP) reach(node, ["next"]);
-  }
-  return some;
-}
-const POINTERS = new Set(
-  ("loop fin forward other edge vertex point curve surface nurbs bspline_vertices knots knot_mult u_knots v_knots " +
-    "u_knot_mult v_knot_mult basis_curve b_curve section profile spine chart start end").split(" "),
-);
-
-// The spline that the converter made for the blend in a STEP text.
-function readSpline(step) {
-  const entity = (id) => new RegExp(`^#${id}=(.*);$`, "m").exec(step)?.[1] ?? "";
-  const surface = /^#\d+=ADVANCED_FACE\('',\([^)]*\),#(\d+),/m.exec(step)?.[1];
-  const base = /^RECTANGULAR_TRIMMED_SURFACE\('',#(\d+),/.exec(entity(surface))?.[1];
-  const text = entity(base);
-  const grid = /B_SPLINE_SURFACE\((\d+),(\d+),\((.*?)\),\.UNSPECIFIED/.exec(text),
-    knots = /B_SPLINE_SURFACE_WITH_KNOTS\(\(([^)]*)\),\(([^)]*)\),\(([^)]*)\),\(([^)]*)\)/.exec(text),
-    weights = /RATIONAL_B_SPLINE_SURFACE\(\((.*?)\)\)REPRESENTATION/.exec(text);
-  if (!grid || !knots || !weights) return;
-  const points = new Map(
-    Array.from(step.matchAll(/^#(\d+)=CARTESIAN_POINT\('',\(([^)]*)\)\);$/gm), (m) => [m[1], m[2]]),
+  const fillets = [...nodes.values()].filter(
+    (node) =>
+      isFillet(node) &&
+      (wanted.has(node.index) || node.fields.surface.some((index) => isFillet(baseOf(index)))),
   );
-  const numbers = (list) => list.split(",").map(Number);
-  const rows = (list) => list.split("),(").map((row) => row.replace(/[()]/g, "").split(","));
-  const w = rows(weights[1]).map((row) => row.map(Number));
-  const vertices = rows(grid[3]).flatMap((row, i) =>
-    row.flatMap((ref, j) => [...numbers(points.get(ref.slice(1))).map((x) => x * w[i][j]), w[i][j]]),
-  );
-  const [u_mult, v_mult, u_knots, v_knots] = knots.slice(1).map(numbers);
-  return { degrees: [+grid[1], +grid[2]], counts: [w.length, w[0].length], vertices, u_mult, v_mult, u_knots, v_knots };
-}
-
-// A fillet can roll along another fillet. The converter makes the surfaces of
-// all fillets at the end and then cannot find the other one, so make those
-// first, and store them as splines.
-function splineBlends(nodes, write) {
-  const isBlend = (node) => node?.type === BLEND && node.fields.range?.some((r) => r);
-  const needed = new Set();
-  for (const node of nodes.values())
-    if (isBlend(node))
-      for (const index of node.fields.surface) {
-        let on = nodes.get(index);
-        while (on?.type === OFFSET) on = nodes.get(on.fields.surface);
-        if (isBlend(on)) needed.add(on);
-      }
-  if (!needed.size) return;
-  const body = [...nodes.values()].find((node) => node.type === BODY);
-  if (!body || !nodes.get(body.fields.region)) return;
+  if (!fillets.length) return;
   const facesOn = new Map();
   for (const node of nodes.values())
     if (node.type === FACE) {
@@ -181,51 +118,57 @@ function splineBlends(nodes, write) {
     nodes.set(++next, { type, index: next, fields });
     return next;
   };
-  const visit = (blend) => {
-    if (!needed.delete(blend)) return;
-    for (const index of blend.fields.surface) {
-      const on = nodes.get(index);
-      if (needed.has(on)) visit(on);
+  const fillet = createGeometry(nodes);
+  const made = [];
+  const drawn = new Map();
+  for (const { type, fields } of nodes.values())
+    if (type === SP_CURVE) drawn.set(fields.surface, [...(drawn.get(fields.surface) || []), fields]);
+  for (const node of fillets) {
+    const faces = facesOn.get(node.index);
+    const spline = faces && fillet(node.fields, faces);
+    if (spline) made.push([node, spline]);
+  }
+  for (const [{ index, fields }, { knots, vertices, period }] of made) {
+    // A fillet that passes the start of a circle goes on past a whole turn. Take
+    // the curves drawn on it along.
+    for (const curve of (period && drawn.get(index)) || []) {
+      const nurbs = nodes.get(nodes.get(curve.b_curve)?.fields.nurbs)?.fields,
+        points = nodes.get(nurbs?.bspline_vertices)?.fields.vertices;
+      if (!points || nurbs.rational) continue;
+      const u = points.filter((_, i) => i % nurbs.vertex_dim === 0);
+      const middle = (Math.min(...u) + Math.max(...u)) / 2;
+      const turns = Math.round(((knots[0] + knots.at(-1)) / 2 - middle) / period) * period;
+      if (turns)
+        nurbs.bspline_vertices = add(45, {
+          vertices: points.map((x, i) => (i % nurbs.vertex_dim ? x : x + turns)),
+        });
     }
-    const faces = facesOn.get(blend.index);
-    if (!faces) return;
-    let spline;
-    try {
-      spline = readSpline(xtToSTEP(write(onlyFaces(nodes, body, faces))).step);
-    } catch {
-      return;
-    }
-    if (!spline) return;
     const nurbs = add(126, {
-      u_degree: spline.degrees[0],
-      v_degree: spline.degrees[1],
-      n_u_vertices: spline.counts[0],
-      n_v_vertices: spline.counts[1],
-      n_u_knots: spline.u_knots.length,
-      n_v_knots: spline.v_knots.length,
+      u_degree: 1,
+      v_degree: 2,
+      n_u_vertices: knots.length,
+      n_v_vertices: 3,
+      n_u_knots: knots.length,
+      n_v_knots: 2,
       rational: true,
       vertex_dim: 4,
-      bspline_vertices: add(45, { vertices: spline.vertices }),
-      u_knot_mult: add(127, { mult: spline.u_mult }),
-      v_knot_mult: add(127, { mult: spline.v_mult }),
-      u_knots: add(128, { knots: spline.u_knots }),
-      v_knots: add(128, { knots: spline.v_knots }),
+      bspline_vertices: add(45, { vertices }),
+      u_knot_mult: add(127, { mult: knots.map((_, i) => (i % (knots.length - 1) ? 1 : 2)) }),
+      v_knot_mult: add(127, { mult: [3, 3] }),
+      u_knots: add(128, { knots }),
+      v_knots: add(128, { knots: [0, 1] }),
     });
-    // The converter turns a fillet's surface over when its spine runs forward.
-    const { sense, node_id, owner } = blend.fields;
-    const turned = nodes.get(blend.fields.spine)?.fields.sense !== "-";
-    nodes.set(blend.index, {
-      type: B_SURFACE,
-      index: blend.index,
-      fields: { node_id, owner, sense: turned === (sense !== "-") ? "-" : "+", nurbs, data: 0 },
-    });
-  };
-  for (const blend of [...needed]) visit(blend);
+    const { node_id, owner, sense } = fields;
+    nodes.set(index, { type: B_SURFACE, index, fields: { node_id, owner, sense, nurbs, data: 0 } });
+  }
 }
 
-// write gives the text of a set of nodes.
-export function prepareBody(nodes, write) {
+// fixes, from a first try, can give edges a larger tolerance by their number, and
+// name fillets to make here and edges that could not be followed.
+export function prepareBody(nodes, fixes = {}) {
+  for (const [edge, gap] of fixes.gaps || [])
+    if (nodes.get(edge)?.type === EDGE) nodes.get(edge).fields.tolerance = gap;
   moveSurfaceCurves(nodes);
+  splineFillets(nodes, fixes);
   wrapClosedCurves(nodes);
-  splineBlends(nodes, write);
 }

@@ -70,8 +70,8 @@ async function convertLarge(source, index, { start, stop, show }) {
   let waiting = Promise.resolve(),
     space = repairText;
   // The worker with the file answers one question at a time.
-  const bodyFile = (body, gaps) => {
-    const answer = waiting.then(() => ask(source, { job: "bodyFile", body, gaps }));
+  const bodyFile = (body, fixes) => {
+    const answer = waiting.then(() => ask(source, { job: "bodyFile", body, fixes }));
     waiting = answer.catch(() => {});
     return answer;
   };
