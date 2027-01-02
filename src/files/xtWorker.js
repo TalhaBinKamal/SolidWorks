@@ -1,47 +1,45 @@
 import { indexParasolid } from "./xtNormalize";
-import { readParasolid, streamParasolid } from "./xtReader";
+import { readBody, readParasolid } from "./xtReader";
 import { writeXT } from "./xtWriter";
 
-function open({ bytes, limit, repairText }) {
-  let index;
-  try {
-    index = limit && indexParasolid(bytes);
-  } catch {
-    // Some other layout. The reader for smaller files knows more of them.
-  }
-  if (!index) return readParasolid(bytes);
-  let shown = 0,
-    room = repairText;
-  const sent = new Set();
-  return streamParasolid(index, {
-    limit,
-    // The page repairs faces after this worker is gone. Each body's failed
-    // faces are sent once, while there is room for them.
-    onItem: (item, repair) => {
-      if (repair && sent.has(repair.key)) delete repair.step;
-      else if (repair && repair.step.length <= room) {
-        room -= repair.step.length;
-        sent.add(repair.key);
-      } else if (repair) delete repair.step;
-      self.postMessage(
-        { item, repair },
-        [item.positions, item.normals, item.indices].filter(ArrayBuffer.isView).map((a) => a.buffer),
-      );
-    },
-    onProgress: (done, total) => {
-      if (Date.now() - shown < 250) return;
-      shown = Date.now();
-      self.postMessage({ progress: { done, total } });
-    },
-  });
+// A large file stays open in one worker, which gives out its bodies one at a
+// time. Other workers of this kind mesh them.
+let index;
+const encode = (text) => {
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = text.charCodeAt(i);
+  return bytes;
+};
+
+const jobs = {
+  open({ bytes, large }) {
+    if (large)
+      try {
+        index = indexParasolid(bytes);
+        return { index: { faces: index.faces, placements: index.placements } };
+      } catch {
+        // Some other layout. The reader for smaller files knows more of them.
+      }
+    return { result: readParasolid(bytes) };
+  },
+  bodyFile({ body, gaps }) {
+    const { text, faces } = index.bodyFile(body, gaps);
+    return { text: encode(text), faces };
+  },
+  read: ({ file, how }) => readBody(file, how),
+  write: ({ bodies }) => ({ result: writeXT(bodies) }),
+};
+
+function buffersOf({ text, parts = [] }) {
+  const arrays = parts.flatMap(({ item }) => [item.positions, item.normals, item.indices]);
+  return [text, ...arrays].filter(ArrayBuffer.isView).map((array) => array.buffer);
 }
 
 self.onmessage = ({ data }) => {
   try {
-    self.postMessage({ result: data.bytes ? open(data) : writeXT(data.bodies) });
+    const answer = jobs[data.job](data);
+    self.postMessage(answer, buffersOf(answer));
   } catch (error) {
-    self.postMessage({
-      error: error.message || "Cannot convert this Parasolid model.",
-    });
+    self.postMessage({ error: error.message || "Cannot convert this Parasolid model." });
   }
 };

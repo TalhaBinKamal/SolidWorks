@@ -71,8 +71,8 @@ function addFaces(item, meshes, matrix) {
 
 // Works through the repairs, each { item, key, step, causes, matrix }. Copies of
 // a body share a key, and only the first has the STEP text. readStep gives the
-// meshes of a text. Returns the causes of the faces that are still missing.
-export async function repairFaces(repairs, readStep, { until = Infinity, onProgress } = {}) {
+// meshes of a text, and is told which lane asks. Returns the causes of the faces that are still missing.
+export async function repairFaces(repairs, readStep, { until = Infinity, lanes = 1, onProgress } = {}) {
   const left = {},
     bodies = new Map();
   for (const repair of repairs) {
@@ -80,22 +80,26 @@ export async function repairFaces(repairs, readStep, { until = Infinity, onProgr
     bodies.get(repair.key).push(repair);
   }
   let done = 0;
-  for (const copies of bodies.values()) {
-    onProgress?.(++done, bodies.size);
-    const step = copies.find((repair) => repair.step)?.step;
-    let made;
-    if (step && Date.now() < until)
-      try {
-        made = await readStep(step);
-      } catch (error) {
-        if (error.name === "AbortError") throw error;
+  const queue = [...bodies.values()];
+  const work = async (_, lane) => {
+    for (let copies; (copies = queue.shift()); ) {
+      onProgress?.(++done, bodies.size);
+      const step = copies.find((repair) => repair.step)?.step;
+      let made;
+      if (step && Date.now() < until)
+        try {
+          made = await readStep(step, lane);
+        } catch {
+          // These faces stay missing.
+        }
+      for (const { item, causes, matrix } of copies) {
+        const added = made?.items.length && addFaces(item, made.items, matrix) ? made.coveredFaces : 0;
+        for (const cause of causes.slice(added)) left[cause] = (left[cause] || 0) + 1;
       }
-    for (const { item, causes, matrix } of copies) {
-      const added = made?.items.length && addFaces(item, made.items, matrix) ? made.coveredFaces : 0;
-      for (const cause of causes.slice(added)) left[cause] = (left[cause] || 0) + 1;
+      for (const repair of copies) delete repair.step;
     }
-    for (const repair of copies) delete repair.step;
-  }
+  };
+  await Promise.all(Array.from({ length: lanes }, work));
   return left;
 }
 
