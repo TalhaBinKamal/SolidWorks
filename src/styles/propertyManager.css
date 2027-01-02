@@ -450,3 +450,13 @@ input:disabled + .pm-formula {
 .entity-list button { background: none; }
 .entity-list button::after { content: none; }
 .entity-list button.active { background: #c5e2ff; }
+
+/* Color group of the Appearances PropertyManager */
+.color-tools { display: grid; gap: 6px; }
+.color-tools select { height: 22px; border: 1px solid #8fa3bd; background: #fff; font-size: 11px; }
+.color-swatches { display: grid; grid-template-columns: repeat(12, 1fr); gap: 1px; }
+.color-swatches button { height: 16px; min-width: 0; padding: 0; border: 1px solid #9aa9bb; border-radius: 0; }
+.color-swatches button:hover { border-color: #000; }
+.color-values { display: flex; gap: 4px; font-size: 11px; }
+.color-values label { display: flex; flex: 1; align-items: center; gap: 2px; min-width: 0; }
+.color-values input { width: 100%; min-width: 0; height: 20px; border: 1px solid #8fa3bd; font-size: 11px; }

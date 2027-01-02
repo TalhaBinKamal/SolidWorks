@@ -1,10 +1,11 @@
 // Task Pane on the right edge.
-import { getMaterial, MATERIALS } from "../../features/materials";
+import { APPEARANCES } from "../../features/appearances";
 import { presets } from "../../features/model";
 import { add } from "../bodies";
 import { docExt, item, line } from "../currentDocument";
 import { change, openDesign } from "../documents";
 import { $, escape, ico, notice, taskDrawer } from "../dom";
+import { applyAppearance, filterLibrary, lookBall } from "../panels/materials";
 import { state } from "../state";
 import { fit, SCENES, setScene } from "../viewport/camera";
 import { ui } from "./refresh";
@@ -18,6 +19,24 @@ const taskTabs = [
   ["Appearance", "Appearances, Scenes, and Decals"],
   ["CustomProperties", "Custom Properties"],
 ];
+
+// Folders of the appearance library, closed until they are needed.
+function appearanceTree() {
+  const branch = (title, html) => `<details><summary>${escape(title)}</summary>${html}</details>`;
+  const tile = (a) =>
+    `<button type="button" class="swatch-tile" data-appearance="${escape(a.name)}" data-find="${escape([a.name, a.group, a.folder].join(" ").toLowerCase())}" title="${escape(a.name)}">${lookBall(a)}<span>${escape(a.name)}</span></button>`;
+  const grouped = (list, key) => {
+    const groups = new Map();
+    for (const a of list) groups.set(a[key], [...(groups.get(a[key]) || []), a]);
+    return [...groups];
+  };
+  return grouped(APPEARANCES, "folder")
+    .map(([folder, all]) =>
+      branch(folder, grouped(all, "group")
+        .map(([group, list]) => branch(group, `<div class="swatch-grid">${list.map(tile).join("")}</div>`))
+        .join("")))
+    .join("");
+}
 
 export function renderRail() {
   $("#rail").innerHTML = taskTabs
@@ -120,16 +139,12 @@ export function openTaskPane(id) {
       <div class="td-card">
         <button type="button" class="td-list-btn" data-act="Edit Material">${ico("Material")} Edit Material…</button>
         <button type="button" class="td-list-btn" data-act="Appearance">${ico("Appearance")} Edit Color &amp; Transparency…</button>
-        <h5>Appearance colors only</h5>
-        <div class="swatch-grid">
-          ${MATERIALS.map(
-            (m) =>
-              `<button type="button" class="swatch-tile" data-apply-mat="${escape(m.name)}" title="${escape(m.name)} (${m.density} g/cm³)">
-                <span class="swatch-ball" style="background:${m.color}"></span>
-                <span>${escape(m.name.split(" ")[0])}</span>
-              </button>`,
-          ).join("")}
-        </div>
+        <button type="button" class="td-list-btn" data-appearance="">${ico("Cancel Sketch")} Remove Appearance</button>
+      </div>
+      <div class="td-card" id="appearance-library">
+        <h5>Appearances</h5>
+        <input type="search" id="appearance-search" placeholder="Search appearances" aria-label="Search appearances" autocomplete="off">
+        ${appearanceTree()}
       </div>
       <div class="td-card">
         <h5>Studio Scenes</h5>
@@ -213,18 +228,11 @@ export function openTaskPane(id) {
   taskDrawer.querySelectorAll("[data-view]").forEach((b) => {
     b.onclick = () => fit(b.dataset.view);
   });
-  taskDrawer.querySelectorAll("[data-apply-mat]").forEach((b) => {
-    b.onclick = () => {
-      const m = getMaterial(b.dataset.applyMat);
-      if (state.propOpen) return notice("Finish or cancel the active command first.");
-      const target = item();
-      if (line(target)) return notice("Select a body to change its appearance.");
-      const bodies = target ? [target] : state.doc.items.filter(o => !line(o));
-      if (!bodies.length) return notice("Create a body first.");
-      if (change(() => bodies.forEach(o => o.color = m.color)))
-        notice(`Applied ${m.name} color to ${target?.name || "all bodies"}.`);
-    };
+  taskDrawer.querySelectorAll("[data-appearance]").forEach((b) => {
+    b.onclick = () => applyAppearance(b.dataset.appearance);
   });
+  const search = $("#appearance-search");
+  if (search) search.oninput = () => filterLibrary($("#appearance-library"), search.value);
   taskDrawer.querySelectorAll("[data-scene]").forEach((b) => {
     b.onclick = () => setScene(b.dataset.scene);
   });

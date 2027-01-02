@@ -11,6 +11,7 @@ import { evaluateReport } from "../evaluate/evaluationReports";
 import { tolAnalystCommand } from "../evaluate/tolAnalyst";
 import { openBlendPanel } from "../features/blendPanel";
 import { solidPicker } from "../features/blendPicker";
+import { lookOf } from "../features/appearances";
 import { bodyCommands, bodyPanel } from "../features/bodyCommands";
 import { isBodyFeature } from "../features/bodyFeatures";
 import { profileFrame } from "../features/extrusion";
@@ -1118,7 +1119,7 @@ export function wireCommands() {
     const dpTrans = e.target.closest("[data-dp-trans]");
     if (dpTrans) {
       const idx = +dpTrans.dataset.dpTrans;
-      change(() => (state.doc.items[idx].transparent = !state.doc.items[idx].transparent));
+      change(() => (state.doc.items[idx].transparent = !lookOf(state.doc.items[idx], state.doc).transparency));
       return;
     }
 
