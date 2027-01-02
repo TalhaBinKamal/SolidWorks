@@ -39,6 +39,8 @@ export function references(doc) {
   for (const f of doc.items) {
     walk(f, f, Infinity);
     f.ops?.forEach((op, k) => walk(op.item, f, k));
+    for (const { ref } of f.faceLooks || [])
+      if (ref.rid) out.push({ owner: f, key: "faceLooks", ref, home: null, before: Infinity });
   }
   for (const p of doc.planes || []) walk(p, null, Infinity);
   for (const d of doc.datums || []) walk(d, null, Infinity);
@@ -166,7 +168,7 @@ function faceMotion(a, b, plane, local) {
     ? null
     : ontoPlane(plane, n.multiplyScalar(hit.sign), d * hit.sign);
 }
-const still = ({ x, y, z, rx, ry, rz, support, name, sketchName, hidden, color, ...rest }) =>
+const still = ({ x, y, z, rx, ry, rz, support, name, sketchName, hidden, color, appearance, sourceAppearance, transparent, faceLooks, ...rest }) =>
   JSON.stringify(rest);
 const identity = new M();
 
@@ -224,7 +226,7 @@ function pointMotion(a, b, p) {
 const unplaced = (f) => ({
   ...f,
   x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0,
-  name: 0, sketchName: 0, hidden: 0, color: 0, fixed: 0, suppressed: 0,
+  name: 0, sketchName: 0, hidden: 0, color: 0, appearance: 0, sourceAppearance: 0, transparent: 0, faceLooks: 0, fixed: 0, suppressed: 0,
   positions: f.positions?.length, normals: f.normals?.length, indices: f.indices?.length,
   faceEnds: f.faceEnds?.length,
   ops: f.ops?.map((op) => ({ ...op, item: unplaced(op.item) })),
@@ -379,7 +381,7 @@ function followReferences(doc, before, edited) {
         moved = true;
       }
     }
-    resolve(owner, key);
+    if (key !== "faceLooks") resolve(owner, key);
   }
   return moved;
 }
@@ -575,4 +577,8 @@ export function numberOperations(doc) {
   for (const f of doc.items)
     for (const op of f.ops || [])
       op.item.fid ??= doc.lastOpId = (doc.lastOpId || 0) + 1;
+  // New colored faces, and those of a copy, start to follow their body.
+  for (const f of doc.items)
+    for (const { ref } of f.faceLooks || [])
+      if (!ref.rid) Object.assign(ref, { rid: (doc.lastRefId = (doc.lastRefId || 0) + 1), body: featureId(doc, f) });
 }

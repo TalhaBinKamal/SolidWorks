@@ -311,6 +311,7 @@
 .pm-row[hidden], .pm-group-content[hidden] { display: none; }
 
 /* Fillet and chamfer selection boxes in the PropertyManager */
+.blend-list[hidden] { display: none; }
 .blend-list {
   min-height: 55px;
   max-height: 134px;
