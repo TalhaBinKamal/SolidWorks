@@ -35,12 +35,13 @@ export async function convertXT(request) {
     type: "module",
   });
   const progress = document.createElement("dialog");
-  progress.textContent = request.bytes
+  const status = document.createElement("span");
+  status.textContent = request.bytes
     ? "Opening Parasolid model… "
     : "Writing Parasolid model… ";
   const cancel = document.createElement("button");
   cancel.textContent = "Cancel";
-  progress.append(cancel);
+  progress.append(status, cancel);
   document.body.append(progress);
   try {
     progress.showModal();
@@ -54,8 +55,12 @@ export async function convertXT(request) {
               "Could not run the Parasolid converter. Reload the app and try again.",
             ),
           );
-        worker.onmessage = ({ data }) =>
-          data.error ? reject(Error(data.error)) : resolve(data);
+        worker.onmessage = ({ data }) => {
+          if (data.progress)
+            status.textContent = `Opening Parasolid model… body ${data.progress.done} of ${data.progress.total} `;
+          else if (data.error) reject(Error(data.error));
+          else resolve(data);
+        };
         worker.postMessage(input, transfer);
       });
     const { result } = await run(
