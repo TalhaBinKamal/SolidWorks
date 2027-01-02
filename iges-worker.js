@@ -1,14 +1,19 @@
 // A separate worker per import releases the CAD kernel's memory on completion.
-self.onmessage = async ({ data: file }) => {
+let loading;
+function loadKernel() {
+  importScripts("./iges/occt-import-js.js");
+  return occtimportjs({
+    locateFile: (name) => new URL("./iges/" + name, self.location.href).href,
+  });
+}
+self.onmessage = async ({ data }) => {
   try {
-    importScripts("./iges/occt-import-js.js");
-    const kernel = await occtimportjs({
-      locateFile: (name) => new URL("./iges/" + name, self.location.href).href,
-    });
+    const { file, mesh = {} } = data instanceof Blob ? { file: data } : data;
+    const kernel = await (loading ||= loadKernel());
     const bytes = new Uint8Array(await file.arrayBuffer());
     const name = String(file.name || "").toLowerCase();
     const result = /\.st(?:ep|p)$/i.test(name)
-      ? kernel.ReadStepFile(bytes, { linearUnit: "millimeter" })
+      ? kernel.ReadStepFile(bytes, { linearUnit: "millimeter", ...mesh })
       : /\.br(?:ep|p)$/i.test(name)
         ? kernel.ReadBrepFile(bytes, { linearUnit: "millimeter" })
         : kernel.ReadIgesFile(bytes, { linearUnit: "millimeter" });
