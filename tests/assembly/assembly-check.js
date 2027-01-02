@@ -204,7 +204,8 @@ try {
   await page.locator('#tree [data-act="id0"]').first().tap();
   await page.tap('#tree [data-act="Edit Material"]');
   assert.equal(await page.inputValue("#mat-target"), "1");
-  await page.selectOption("#mat-name", "Brass");
+  await page.fill("#mat-search", "brass");
+  await page.locator('#mat-tree input[value="Brass"]').tap();
   await page.tap("#modal .primary");
   const painted = await saved();
   assert.equal(painted.items[0].physicalMaterial, "Brass");
@@ -212,8 +213,9 @@ try {
   assert.equal(painted.items[1].color, "#0050ff");
   assert.equal(painted.material, "Unspecified");
   await page.tap('[data-task="Appearance"]');
-  await page.tap('[data-apply-mat="6061 Alloy"]');
-  assert.equal((await saved()).items[0].color, "#d6dde5");
+  await page.fill("#appearance-search", "satin finish aluminum");
+  await page.tap('[data-appearance="satin finish aluminum"]');
+  assert.equal((await saved()).items[0].appearance.name, "satin finish aluminum");
   assert.equal((await saved()).items[0].physicalMaterial, "Brass");
   await page.tap("#td-close");
   const legacy = Buffer.from('\ufeff  {"items":[],"name":"Recovered"}');

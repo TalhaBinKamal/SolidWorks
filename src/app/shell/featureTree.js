@@ -5,7 +5,7 @@ import { sheetName, sheetsOf } from "../../drawing/drawingSheets";
 import { isBodyFeature } from "../../features/bodyFeatures";
 import { activeConfiguration } from "../../features/configurations";
 import { inputSketches } from "../../features/featureLinks";
-import { getMaterial } from "../../features/materials";
+import { lookOf } from "../../features/appearances";
 import { isSurface, specialtyCommands } from "../../features/workshop";
 import { foldName } from "../../sheetMetal/sheetCommands";
 import { cornerName } from "../../sheetMetal/sheetFeaturePanels";
@@ -104,8 +104,8 @@ export function tree() {
         ? `<div class="tree-dp">
             <button type="button" data-dp-hide="${dpIndex}" title="Hide/Show">${f.hidden ? "○" : "👁"}</button>
             <button type="button" data-dp-wire="${dpIndex}" title="Display Mode">${f.displayStyle === "Wireframe" ? "◇" : "◼"}</button>
-            <button type="button" data-dp-col="${dpIndex}" title="Appearance"><span class="swatch" style="background:${f.color || getMaterial(f.physicalMaterial || state.doc.material).color}"></span></button>
-            <button type="button" data-dp-trans="${dpIndex}" title="Transparency">${f.transparent ? "◌" : "●"}</button>
+            <button type="button" data-dp-col="${dpIndex}" title="Appearance"><span class="swatch" style="background:${lookOf(f, state.doc).color}"></span></button>
+            <button type="button" data-dp-trans="${dpIndex}" title="Transparency">${lookOf(f, state.doc).transparency ? "◌" : "●"}</button>
           </div>`
         : "";
     return `<div class="tree-row ${cls} ${indent ? "indent-" + indent : ""}" ${hoverP ? `data-hover-plane="${hoverP}"` : ""} ${dpIndex >= 0 ? `data-item-idx="${dpIndex}"` : ""} ${feature ? `data-feature="${feature}"` : ""} ${title ? `title="${escape(title)}"` : ""}>

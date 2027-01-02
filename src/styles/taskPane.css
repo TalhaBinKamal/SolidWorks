@@ -114,3 +114,15 @@ section#rail {
   background: #e2effd;
   border-color: #9ec2ea;
 }
+
+/* Library trees of the Task Pane and the Material dialog */
+#appearance-library details details { margin-left: 8px; }
+#appearance-library summary,
+#mat-tree summary { cursor: pointer; padding: 3px 2px; font-size: 11.5px; }
+#appearance-library input,
+#mat-search { width: 100%; height: 24px; margin-bottom: 4px; padding: 2px 6px; border: 1px solid #8fa3bd; font-size: 11.5px; }
+#appearance-library .swatch-tile { height: auto; min-height: 62px; min-width: 0; white-space: normal; line-height: 1.15; }
+#appearance-library .swatch-tile span { overflow-wrap: anywhere; }
+#appearance-library [hidden],
+#mat-tree [hidden] { display: none; }
+.swatch-ball { flex: none; }

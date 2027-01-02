@@ -46,6 +46,8 @@ export function collectMeshData(meshes, unitKey = "mm") {
         g,
         new T.MeshStandardMaterial({
           color: matColor ? matColor.clone() : new T.Color(0xbfc7d0),
+          opacity: m.material?.transparent ? m.material.opacity : 1,
+          transparent: !!m.material?.transparent,
           metalness: 0.35,
           roughness: 0.45,
         }),

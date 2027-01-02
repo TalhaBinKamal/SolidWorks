@@ -19,8 +19,32 @@ try {
     Math.abs(mp.inertia[1][1] - ((10.5 * 100) / 6 + (400 * 7.8 * 2.7) / 10.5)) <
       1e-8,
   );
+  const { APPEARANCES, lookOf, PATTERNS } = await server.ssrLoadModule("/src/features/appearances.js");
+  const { MATERIALS } = await server.ssrLoadModule("/src/features/materials.js");
+  const names = new Set(APPEARANCES.map((a) => a.name));
+  assert.equal(names.size, APPEARANCES.length);
+  assert.ok(APPEARANCES.every((a) => PATTERNS.includes(a.pattern) && /^#[0-9a-f]{6}$/.test(a.color)));
+  assert.deepEqual(MATERIALS.filter((m) => !names.has(m.appearance)), []);
+  const glass = { material: "Glass" };
+  assert.ok(lookOf({}, glass).transparency > 0.5);
+  assert.equal(lookOf({ transparent: false }, glass).transparency, 0);
+  assert.equal(lookOf({ color: "#123456" }, glass).color, "#123456");
+  const imported = { color: "#ff0000", transparent: false, sourceAppearance: { specular: 1, shininess: 0.3, transparency: 0 } };
+  assert.equal(lookOf(imported, glass).transparency, 0);
 } finally {
   await server.close();
+}
+{
+  const { MATERIALS, getMaterial } = await import("../../src/features/materials.js");
+  const categories = new Set(MATERIALS.map((m) => m.category));
+  for (const name of ["Glass", "AISI 1020", "Oak", "Water", "Pure Gold"])
+    assert.equal(getMaterial(name).name, name);
+  assert.equal(new Set(MATERIALS.map((m) => m.name)).size, MATERIALS.length);
+  assert.equal(categories.size, 14);
+  assert.ok(MATERIALS.every((m) => m.density > 0));
+  // Saved projects and unknown names keep working.
+  assert.equal(getMaterial("Matte Rubber").density, 1.15);
+  assert.equal(getMaterial("Unspecified").name, "Plain Carbon Steel");
 }
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || "/usr/bin/chromium",
@@ -66,7 +90,8 @@ try {
   };
   const material = async (name, scope, keep = false) => {
     assert.equal(await p.inputValue("#mat-target"), scope);
-    await p.selectOption("#mat-name", name);
+    await p.fill("#mat-search", name);
+    await p.check(`#mat-tree input[value="${name}"]`);
     if (keep) await p.uncheck('[name="applyColor"]');
     await click("#modal .primary");
   };
@@ -101,7 +126,7 @@ try {
   assert.equal((await state()).items[0].color, undefined);
   await click('#heads [data-act="Appearance"]');
   await paint("#f51e23");
-  await p.check("#property-transparent");
+  await p.fill("#property-transparency", "0.5");
   await click("#prop-form .pm-ok");
   const b = await state();
   assert.equal(b.items[0].color, "#f51e23");
@@ -111,13 +136,34 @@ try {
   await material("Plain Carbon Steel", "1", true);
   assert.equal((await state()).items[0].color, "#f51e23");
   await click('[data-task="Appearance"]');
-  await click('[data-apply-mat="Brass"]');
+  await p.fill("#appearance-search", "satin finish brass");
+  await click('[data-appearance="satin finish brass"]');
   const c = await state();
   assert.equal(c.items[0].physicalMaterial, "Plain Carbon Steel");
-  assert.equal(c.items[0].color, "#d6b359");
+  assert.deepEqual(c.items[0].appearance, { name: "satin finish brass" });
+  assert.equal(c.items[0].color, undefined);
   await click('[data-act="Undo"]');
   assert.equal((await state()).items[0].color, "#f51e23");
-  console.log("Preview, cancel, transparency and swatches passed");
+  console.log("Preview, cancel, transparency and library passed");
+
+  // OK without an edit changes nothing.
+  await click('#heads [data-act="Appearance"]');
+  const before = (await state()).items;
+  await click("#prop-form .pm-ok");
+  assert.deepEqual((await state()).items, before);
+  // Swatches, HSV values and a surface finish.
+  await click('#heads [data-act="Appearance"]');
+  await click('.color-swatches [data-color="#0000ff"]');
+  assert.equal(await p.inputValue("#property-color"), "#0000ff");
+  await p.fill('[data-c="H"]', "120");
+  assert.equal(await p.inputValue("#property-color"), "#00ff00");
+  assert.equal(await p.inputValue('[data-c="G"]'), "255");
+  await p.selectOption("#property-pattern", { label: "Knurled" });
+  await click("#prop-form .pm-ok");
+  const knurled = (await state()).items[0];
+  assert.equal(knurled.color, "#00ff00");
+  assert.equal(knurled.appearance.pattern, "Knurled");
+  await click('[data-act="Undo"]');
   await click('#tabs [data-act="Evaluate"]');
   await click('#ribbon [data-act="Mass Properties"]');
   await p.selectOption("#report-scope", "0");

@@ -2,7 +2,7 @@
 import * as T from "three";
 import * as assembly from "../../assembly/assembly";
 import { featureIssues } from "../../features/featureHistory";
-import { getMaterial } from "../../features/materials";
+import { lookOf } from "../../features/appearances";
 import { evaluate } from "../../features/model";
 import { decorations } from "../../features/workshopUI";
 import { hydrateDocFromDisk, resolveMeshSync } from "../../files/diskStore";
@@ -16,6 +16,7 @@ import { ui } from "../shell/refresh";
 import { state } from "../state";
 import { render, resize } from "./camera";
 import { clearEvalOverlay, createZebraMaterial, updateComMarker } from "./evaluationOverlays";
+import { applyLook } from "./finishes";
 import { clearFace } from "./picking";
 import { rebuildHelpers } from "./referenceGeometry";
 import { explodeLines, model, renderer, sectionLayer, shadowFloor, weldGroup } from "./scene";
@@ -105,7 +106,7 @@ export function rebuild() {
       vertices: g.attributes?.position?.count || 0,
     });
     const isSel = i === state.sel;
-    const bodyMat = getMaterial(f.physicalMaterial || state.doc.material);
+    const look = lookOf(f, state.doc);
     const itemDisplay = f.displayStyle || state.displayStyle;
     const isWire = itemDisplay === "Wireframe";
     const isHLR = itemDisplay === "HLR";
@@ -127,25 +128,23 @@ export function rebuild() {
       if (state.zebraMode && !isWire) {
         mat = createZebraMaterial();
       } else {
-        const baseColor = isHLR || isHLV ? "#f8fafd" : f.color || bodyMat.color;
-        const finish = !isHLR && !isHLV && f.sourceAppearance;
         mat = new T.MeshPhongMaterial({
           // Line styles show flat white faces, whatever the light.
           emissive: isHLR || isHLV ? 0xffffff : 0x000000,
-          color: baseColor,
-          specular:
-            finish ? new T.Color().setScalar(finish.specular * 0.18) : isHLR || isHLV ? 0x000000 : state.realView ? bodyMat.specular : 0x333a44,
-          shininess: finish ? Math.max(1, finish.shininess * 128) : isHLR || isHLV ? 0 : state.realView ? bodyMat.shininess : 22,
+          color: "#f8fafd",
+          specular: 0x000000,
+          shininess: 0,
           side: T.DoubleSide,
           // Keep a pickable mesh while drawing only CAD edges in wireframe.
           colorWrite: !isWire,
           depthWrite: !isWire,
-          transparent: !!f.transparent,
-          opacity: f.transparent ? 1 - (finish?.transparency || 0.52) : 1,
+          transparent: look.transparency > 0,
+          opacity: 1 - look.transparency,
           polygonOffset: true,
           polygonOffsetFactor: 1,
           polygonOffsetUnits: 1,
         });
+        if (!isHLR && !isHLV) applyLook(mat, look, g, state.realView);
       }
       obj = new T.Mesh(g, mat);
       obj.castShadow = state.showShadows && !ultraDenseWebGL && !isWire && !isHLR && !isHLV;
@@ -181,12 +180,12 @@ export function rebuild() {
     }
 
     obj.userData.physicalMaterial = f.physicalMaterial;
-    obj.userData.appearanceColor = f.color || bodyMat.color;
+    obj.userData.appearanceColor = look.color;
     obj.userData.baseColor = line(f)
       ? 0x165bc2
       : isHLR || isHLV
         ? "#f8fafd"
-        : f.color || bodyMat.color;
+        : look.color;
     obj.userData.id = i;
     if (obj.isMesh) decorations(obj, f);
     model.add(obj);
