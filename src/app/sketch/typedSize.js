@@ -7,7 +7,7 @@ import { addDrawingEntity, renderSheet2d } from "../drawing/drawingSheet";
 import { state } from "../state";
 import { commitSketchMutation } from "./sketchSession";
 import { finish, finishLine } from "./sketchTools";
-import { dist, draw } from "./sketchView";
+import { arcNext, dist, draw } from "./sketchView";
 
 // Numeric input during any sketch or 2D drawing command. Keep the live rubber
 // band until the user confirms, then create both the profile and its driving dimensions.
@@ -34,7 +34,7 @@ export function canTypeSize(is2D = false) {
       ].includes(state.drwTool)
     );
   }
-  if (!state.inSketchMode || !state.points.length) return false;
+  if (!state.inSketchMode || !state.points.length || arcNext()) return false;
   if (state.points.length === 1) {
     return [
       "Circle",

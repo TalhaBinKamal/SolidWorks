@@ -80,11 +80,20 @@ function showRows(e, rows) {
 export function showSketchMenu(e, hit, other) {
   if (!hit && !other) return;
   showRows(e, hit
-    ? [["Delete", "Delete", "Delete"],
+    ? [["Select Chain", "Select", "Select Chain"],
+      ["Delete", "Delete", "Delete"],
       ["Construction Geometry", "Construction Geometry", "Construction Geometry"],
       ["Smart Dimension", "Smart Dimension", "Smart Dimension"],
       "|", ["Exit Sketch", "Exit Sketch", "Exit Sketch"]]
     : otherItemRows(other.index));
+}
+// Right-click while drawing. end names what ending the placement does.
+export function showToolMenu(e, end) {
+  showRows(e, [
+    ...(end ? [[end, "Line", "End Chain"]] : []),
+    ["Select", "Select", "Select"],
+    "|", ["Exit Sketch", "Exit Sketch", "Exit Sketch"],
+  ]);
 }
 function otherItemRows(index) {
   const f = state.doc.items[index];

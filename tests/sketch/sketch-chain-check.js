@@ -44,6 +44,7 @@ try {
   await at(10, 30);
   await at(40, 30);
   await at(45, 40, { button: "right" });
+  await p.click('#ctx-menu [data-act="End Chain"]');
   await ended(3);
   await p.touchscreen.tap(...xy(-50, 40));
   await p.touchscreen.tap(...xy(-20, 40));

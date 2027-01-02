@@ -2,7 +2,7 @@
 import { specialtyTabs } from "../../features/workshop";
 import { flyouts, partTabs } from "../../ui/partRibbon";
 import { act } from "../commands";
-import { isDrawingDoc, item } from "../currentDocument";
+import { gridSnap, isDrawingDoc, item } from "../currentDocument";
 import { $, escape, ico } from "../dom";
 import { state } from "../state";
 
@@ -58,7 +58,7 @@ export function renderButtons(list, mode = "") {
         actName === state.tab ||
         actName === state.tool ||
         (isDrawingDoc() && actName === state.drwTool) ||
-        (actName === "Grid Snap" && state.snap) ||
+        (actName === "Grid Snap" && gridSnap()) ||
         (actName === "Edges" && state.displayStyle === "Shaded With Edges") ||
         (actName === "Wireframe" && state.displayStyle === "Wireframe") ||
         (actName === state.displayStyle) ||

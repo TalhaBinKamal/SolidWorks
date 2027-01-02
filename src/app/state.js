@@ -28,7 +28,11 @@ export const state = {
   redo: [],
   displayStyle: "Shaded With Edges", // Shaded With Edges | Shaded | HLR | HLV | Wireframe
   view: "Isometric",
-  snap: true,
+  snap: true, // grid snap on drawing sheets
+  sketchSnap: false, // grid snap in sketches, off as on the desktop
+  chain: null, // line chain: where it stands and whether an arc comes next
+  lastTool: "", // repeated by Enter
+  sketchClipboard: null,
   sceneName: "3 Point Faded",
   showPlanes: false,
   hoverPlane: "",

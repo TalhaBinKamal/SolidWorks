@@ -13,6 +13,7 @@ export const activeSketch = () => {
 };
 export const item = () => state.doc.items[state.sel];
 export const line = (f) => f && f.type === "Sketch" && !f.depth && !f.revolve;
+export const gridSnap = () => (isDrawingDoc() ? state.snap : state.sketchSnap);
 export const activeUnit = () => UNITS[state.doc.units] || UNITS.MMGS;
 export const fmtLen = (mm) => (mm * activeUnit().factor).toFixed(2);
 export const docExt = () =>

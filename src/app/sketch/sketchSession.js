@@ -5,6 +5,8 @@ import { attach, attachPlane, numberOperations, propagate } from "../../features
 import { geometry } from "../../features/model";
 import { pushHistoryToDisk, restoreSnapshotSync, snapshotDoc } from "../../files/diskStore";
 import { faceSnaps } from "../../geometry/faces";
+import { trace } from "../../sketch/sketchCurves";
+import { copyInto } from "../../sketch/sketchEdits";
 import { inferRelations, sameRelation } from "../../sketch/sketchRelations";
 import {
   ensureSketchEntities, extractSketchShapes, extractThinFeatureShapes, hitTestSketchEntity,
@@ -276,6 +278,26 @@ export function switchSketch(index, { id, shift } = {}) {
     ui();
   }
   notice(`Now editing ${activeSketch().name}`);
+}
+
+// Copies the selection, or pastes the last copy at the pointer.
+export function copyPaste(paste) {
+  if (!paste) {
+    const entities = activeSketch()?.entities.filter((e) => state.sketchSel.includes(e.id));
+    if (!entities?.length) return false;
+    const pts = entities.flatMap(trace);
+    const mid = [0, 1].map((k) => (Math.min(...pts.map((p) => p[k])) + Math.max(...pts.map((p) => p[k]))) / 2);
+    state.sketchClipboard = structuredClone({ entities, relations: activeSketch().relations, mid });
+    notice("Copied · Move the pointer and press Ctrl+V to paste");
+    return true;
+  }
+  const clip = state.sketchClipboard;
+  if (!clip) return false;
+  const [x, y] = state.lastSketchCursor;
+  commitSketchMutation((sk) => {
+    state.sketchSel = copyInto(sk, clip, [x - clip.mid[0], y - clip.mid[1]]);
+  });
+  return true;
 }
 
 export function deleteSketchSelection() {

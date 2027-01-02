@@ -51,7 +51,7 @@ export function render() {
   state.measuring?.render();
   renderTriad();
   $("#viewname").textContent = state.tool
-    ? `${state.plane} Plane  |  ${state.snap ? "5 mm Snap" : "Free"}`
+    ? `${state.plane} Plane  |  ${state.sketchSnap ? "5 mm Snap" : "Free"}`
     : `*${state.view}${state.sectionState.active ? " (Section)" : ""}${state.exploded ? " (Exploded)" : ""}`;
   if (sectionLayer.openContours)
     $("#viewname").textContent += " · Open contours left unfilled";

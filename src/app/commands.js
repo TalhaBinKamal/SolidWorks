@@ -26,6 +26,7 @@ import { sheetFeatureCommands } from "../sheetMetal/sheetFeaturePanels";
 import { straightEdges } from "../sheetMetal/sheetMetal";
 import { sketchTools } from "../sketch/sketchCurves";
 import { edits, toggleConstruction } from "../sketch/sketchEdits";
+import { connectedChain } from "../sketch/sketchInteraction";
 import { nextEntId } from "../sketch/sketcher";
 import { flyouts } from "../ui/partRibbon";
 import { weldCommand } from "../weldments/welds";
@@ -74,7 +75,7 @@ import {
 import {
   checkSketch, convertEdges, equationCurve, finish, sketchEdit, startSketchCorners,
 } from "./sketch/sketchTools";
-import { draw } from "./sketch/sketchView";
+import { draw, endPlacement } from "./sketch/sketchView";
 import { dismissSize } from "./sketch/typedSize";
 import { showStartupPicker } from "./startupPicker";
 import { state } from "./state";
@@ -450,8 +451,8 @@ export function act(n) {
     return;
   }
   if (n === "Grid Snap") {
-    state.snap = !state.snap;
-    if (isDrawingDoc()) ensureDrawing().showGrid = state.snap;
+    if (isDrawingDoc()) ensureDrawing().showGrid = state.snap = !state.snap;
+    else state.sketchSnap = !state.sketchSnap;
     ui();
     if (isDrawingDoc()) renderSheet2d();
     else if (state.inSketchMode) draw(state.lastSketchCursor);
@@ -502,7 +503,14 @@ export function act(n) {
     "Trim Entities",
   ];
   if (n === "Equation Driven Curve") return equationCurve();
+  if (n === "End Chain") return endPlacement();
+  if (n === "Select Chain" && state.inSketchMode) {
+    state.sketchSel = connectedChain(activeSketch(), state.sketchSel);
+    draw();
+    return ui();
+  }
   if (SKETCH_TOOLS.includes(n) || (n === "Smart Dimension" && state.inSketchMode)) {
+    state.lastTool = n;
     if (state.propOpen) closePropertyManager();
     closeModifyDim();
     dismissSize();
