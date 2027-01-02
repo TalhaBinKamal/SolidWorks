@@ -1135,7 +1135,8 @@ export function indexParasolid(bytes) {
   return {
     faces,
     placements,
-    // The file of one body, and how many faces it has. fixes are for prepareBody.
+    // The file of one body, how many faces it has, and what prepareBody says
+    // about it. fixes are for prepareBody.
     bodyFile(body, fixes) {
       const nodes = new Map(),
         pending = [body];
@@ -1158,7 +1159,8 @@ export function indexParasolid(bytes) {
       }
       let faces = 0;
       for (const node of nodes.values()) if (node.type === 14) faces++;
-      return { text: emitCanonicalV13({ nodes }, fixes), faces };
+      const notes = prepareBody(nodes, fixes);
+      return { text: writeNodes(nodes), faces, notes };
     },
   };
 }
@@ -1240,8 +1242,8 @@ function defaultFieldValue(f) {
   return [];
 }
 
-function emitCanonicalV13({ nodes }, fixes) {
-  prepareBody(nodes, fixes);
+function emitCanonicalV13({ nodes }) {
+  prepareBody(nodes);
   return writeNodes(nodes);
 }
 

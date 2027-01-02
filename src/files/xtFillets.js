@@ -127,7 +127,10 @@ export function createGeometry(nodes) {
       }
       case 38: {
         const chart = fields(f.chart);
-        const list = (chart?.hvec || []).filter((p) => p?.every(Number.isFinite));
+        // A point that comes twice in a row gives no direction.
+        const list = [];
+        for (const p of chart?.hvec || [])
+          if (p?.every(Number.isFinite) && !(list.length && size(sub(p, list.at(-1))) < 1e-12)) list.push(p);
         if (list.length < 2) return;
         const ts = [chart.base_parameter || 0];
         for (let i = 1; i < list.length; i++)
@@ -469,7 +472,7 @@ export function createGeometry(nodes) {
   };
 
   // The ball at one place of its spine: the arc between its two contacts.
-  const arcAt = (centre, supports, radii, like) => {
+  const arcAt = (centre, supports, radii, like, slack) => {
     let c = centre,
       hits;
     for (let i = 0; ; i++) {
@@ -484,8 +487,9 @@ export function createGeometry(nodes) {
       c = along(along(c, a.way, (a.miss - s * b.miss) / left), b.way, (b.miss - s * a.miss) / left);
     }
     const [a, b] = hits;
-    if (Math.abs(a.miss) > 0.02 * radii[0] + 1e-9 || Math.abs(b.miss) > 0.02 * radii[1] + 1e-9) return;
-    if (size(sub(c, centre)) > 3 * Math.max(...radii)) return;
+    // Written so that a value that is not a number fails too.
+    if (!(Math.abs(a.miss) <= slack * radii[0] + 1e-9 && Math.abs(b.miss) <= slack * radii[1] + 1e-9)) return;
+    if (!(size(sub(c, centre)) <= 3 * Math.max(...radii))) return;
     const ends = [along(c, a.way, radii[0]), along(c, b.way, radii[1])];
     const s = clamp(dot(a.way, b.way), -1, 1);
     if (s < -0.999) return;
@@ -523,13 +527,14 @@ export function createGeometry(nodes) {
     };
   };
 
-  // The spline of a fillet, or nothing when the ball does not fit.
+  // The spline of a fillet, or the reason why there is none.
   return function fillet({ surface: supports, spine: path, range }, faces) {
     const radii = range.map(Math.abs);
     const spine = curveOf(path);
-    if (!spine || !radii.every((r) => r > 0)) return;
+    const typeOf = (index) => nodes.get(index)?.type ?? "missing";
+    if (!spine || !radii.every((r) => r > 0)) return `no path of type ${typeOf(path)}`;
     const used = spineRange(spine, faces);
-    if (!used) return;
+    if (!used) return "no part of the path is used";
     // Between the points of a chart the path is only known roughly, and a small
     // ball could end up on the wrong side.
     const known = spine.chart?.list.map((c) => supports.map((s, k) => touch(s, c, radii[k])));
@@ -543,8 +548,14 @@ export function createGeometry(nodes) {
       });
       return known[best];
     };
-    const arc = (t) => arcAt(spine.at(t), supports, radii, known && likeAt(t));
-    const arcs = used.ts.map(arc);
+    let slack = 0.02;
+    const arc = (t) => arcAt(spine.at(t), supports, radii, known && likeAt(t), slack);
+    let arcs = used.ts.map(arc);
+    // A fillet that is a little off is better than a hole.
+    if (arcs.filter(Boolean).length < 2) {
+      slack = 0.1;
+      arcs = used.ts.map(arc);
+    }
     // Keep the longest part where the ball touches both sides.
     let best = [0, 0],
       from = 0;
@@ -555,7 +566,8 @@ export function createGeometry(nodes) {
     }
     const kept = arcs.slice(...best),
       knots = used.ts.slice(...best);
-    if (kept.length < 2) return;
+    if (kept.length < 2)
+      return `the ball does not fit between surfaces of types ${supports.map(typeOf).join(" and ")} on a path of type ${typeOf(path)}`;
     // A support can end between two places. Go up to its end.
     const reach = (good, bad) => {
       let hit;
@@ -604,6 +616,8 @@ export function createGeometry(nodes) {
       knots.forEach((t, i) => (knots[i] = real(t)));
       if (period) period = real(spine.ts.at(-1)) - real(spine.ts[0]);
     }
+    if (!vertices.every(Number.isFinite) || !knots.every((t, i) => (i ? t > knots[i - 1] : Number.isFinite(t))))
+      return "its points cannot be calculated";
     return { knots, vertices, period };
   };
 }

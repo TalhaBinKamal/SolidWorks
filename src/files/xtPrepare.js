@@ -105,7 +105,8 @@ function splineFillets(nodes, { fillets: named = [], edges = [] }) {
       isFillet(node) &&
       (wanted.has(node.index) || node.fields.surface.some((index) => isFillet(baseOf(index)))),
   );
-  if (!fillets.length) return;
+  const notes = [];
+  if (!fillets.length) return notes;
   const facesOn = new Map();
   for (const node of nodes.values())
     if (node.type === FACE) {
@@ -126,7 +127,8 @@ function splineFillets(nodes, { fillets: named = [], edges = [] }) {
   for (const node of fillets) {
     const faces = facesOn.get(node.index);
     const spline = faces && fillet(node.fields, faces);
-    if (spline) made.push([node, spline]);
+    if (spline?.knots) made.push([node, spline]);
+    else if (spline) notes.push(`fillet not built: ${spline}`);
   }
   for (const [{ index, fields }, { knots, vertices, period }] of made) {
     // A fillet that passes the start of a circle goes on past a whole turn. Take
@@ -161,14 +163,31 @@ function splineFillets(nodes, { fillets: named = [], edges = [] }) {
     const { node_id, owner, sense } = fields;
     nodes.set(index, { type: B_SURFACE, index, fields: { node_id, owner, sense, nurbs, data: 0 } });
   }
+  return notes;
+}
+
+// Parasolid keeps an edge as curves on its two faces. They can miss its ends by
+// more than the file says. Accept a gap, in metres, that is small, or small next to
+// the edge, so that its faces are shown.
+const SMALL_GAP = 1e-4;
+function allowGap(nodes, index, gap) {
+  const edge = nodes.get(index);
+  if (edge?.type !== EDGE) return;
+  const first = nodes.get(edge.fields.fin)?.fields;
+  const [a, b] = [first, nodes.get(first?.other)?.fields].map(
+    (fin) => nodes.get(nodes.get(fin?.vertex)?.fields.point)?.fields.pvec,
+  );
+  const length = a && b ? Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) : 0;
+  if (gap <= Math.max(SMALL_GAP, length / 20)) edge.fields.tolerance = gap;
 }
 
 // fixes, from a first try, can give edges a larger tolerance by their number, and
-// name fillets to make here and edges that could not be followed.
+// name fillets to make here and edges that could not be followed. Returns notes
+// about the fillets that could not be made.
 export function prepareBody(nodes, fixes = {}) {
-  for (const [edge, gap] of fixes.gaps || [])
-    if (nodes.get(edge)?.type === EDGE) nodes.get(edge).fields.tolerance = gap;
+  for (const [edge, gap] of fixes.gaps || []) allowGap(nodes, edge, gap);
   moveSurfaceCurves(nodes);
-  splineFillets(nodes, fixes);
+  const notes = splineFillets(nodes, fixes);
   wrapClosedCurves(nodes);
+  return notes;
 }

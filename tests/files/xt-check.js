@@ -151,6 +151,49 @@ for (const [type, radius, ring, height] of [[38, 2, 12, 2], [31, 2, 12, 2], [38,
     assert.ok(Math.abs(row[2][2] - (small ? 1 : 0)) < 1e-3);
   }
 }
+// A path with the same point twice still makes a fillet. Without a path there is
+// none, and a note says so.
+{
+  const at = (x) => [x, 1, 1];
+  const plane = (normal, x_axis) => ({ sense: "+", pvec: [0, 0, 0], normal, x_axis });
+  const list = (spine) => [
+    [14, { surface: 2, loop: 0 }],
+    [56, { sense: "-", surface: [3, 4], spine, range: [1, 1] }],
+    [50, plane([0, 1, 0], [1, 0, 0])],
+    [50, plane([0, 0, 1], [1, 0, 0])],
+    [38, { sense: "+", chart: 6 }],
+    [40, { base_parameter: 0, base_scale: 1, hvec: [at(0), at(1), at(1), at(2)] }],
+  ];
+  const build = (spine) => {
+    const nodes = new Map(list(spine).map(([type, fields], i) => [i + 1, { type, index: i + 1, fields }]));
+    return [prepareBody(nodes, { fillets: [2] }), nodes];
+  };
+  const [notes, nodes] = build(5);
+  assert.deepEqual(notes, []);
+  const surface = nodes.get(nodes.get(2).fields.nurbs).fields;
+  assert.ok(nodes.get(surface.bspline_vertices).fields.vertices.every(Number.isFinite));
+  assert.deepEqual(nodes.get(surface.u_knots).fields.knots.at(-1), 2);
+  assert.match(build(9)[0][0], /^fillet not built: no path/);
+}
+
+// When a second try at a body does worse, the first is kept.
+{
+  const entry = (lost, notes, fixes) => ({ lost, notes, fixes, warnings: [], level: 0, triangles: 1, parts: [{ place: 0, item: {} }] });
+  let tries = 0;
+  const { causes, warnings } = await streamParasolid(
+    { faces: 9, placements: [{ body: 1, transforms: [] }], bodyFile: async () => ({ text: "", faces: 9 }) },
+    {
+      limit: 1e6,
+      onItem() {},
+      read: async () =>
+        tries++ ? entry({ bad: 9 }, { "body not read": 9 }) : entry({ edges: 2 }, { first: 2 }, { gaps: [], fillets: [7], edges: [] }),
+    },
+  );
+  assert.equal(tries, 2);
+  assert.deepEqual(causes, { edges: 2 });
+  assert.match(warnings[0], /9 × body not read; 2 × first/);
+}
+
 // The converter calls a periodic spline open.
 {
   const points = [0, 1, 2, 0].map((x, i) => `#${i + 1}=CARTESIAN_POINT('',(${x}.,0.,0.));\n`).join("");
@@ -216,6 +259,18 @@ for (const [type, radius, ring, height] of [[38, 2, 12, 2], [31, 2, 12, 2], [38,
   assert.deepEqual(far, body());
   assert.match(missingFaces(left, 9), /^1 of 9 faces .*unreadable edges: 1/);
   assert.equal(missingFaces({}, 9), "");
+
+  // One face that OpenCascade refuses does not take the others along.
+  const three = body();
+  const rest = await repairFaces(
+    [{ item: three, key: "c", step: "OPEN_SHELL('',(#1,#2,#3))", causes: Array(3).fill("crossing edges"), matrix: moved }],
+    async (step) => {
+      if (step.includes("#2")) throw Error("refused");
+      return face(8);
+    },
+  );
+  assert.deepEqual(rest, { "crossing edges": 1 });
+  assert.equal(three.faceEnds.length, 3);
 }
 
 function records(data, type) {

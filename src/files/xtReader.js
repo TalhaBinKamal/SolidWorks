@@ -350,7 +350,7 @@ function stepOfFaces(step, lines, ids) {
 
 // Why a face failed, in the words shown to the user.
 function causeOf(reason) {
-  if (/crosses itself/.test(reason)) return "unsupported shapes";
+  if (/crosses itself/.test(reason)) return "surfaces that cross themselves";
   if (/cross/.test(reason)) return "crossing edges";
   if (/no bounds/.test(reason)) return "faces without edges";
   if (/no point|NaN|finite/.test(reason)) return "points that cannot be calculated";
@@ -377,12 +377,11 @@ function placementOf(transforms) {
 const kindOf = (note) =>
   note
     .replace(/^.*?#\d+: /, "")
+    .replace(/; export (it|the part) again.*$/, "")
+    .replace(/it passes [^)]*/, (list) => list.split("; ")[0])
     .replace(/#?-?\d+(\.\d+)?(e-?\d+)?/gi, "N")
-    .slice(0, 160);
+    .slice(0, 120);
 
-// An edge may miss its own ends by more than the file says, but not by more than
-// this, in metres.
-const WIDEST_GAP = 1e-4;
 // What the notes say that a second try can mend. See prepareBody.
 function fixesIn(notes) {
   const fixes = { gaps: [], fillets: [], edges: [] };
@@ -393,7 +392,7 @@ function fixesIn(notes) {
     else if (what === "tolerant edge whose fins") fixes.edges.push(+number);
     else {
       const gap = Math.min(...Array.from(note.matchAll(/passes ([\d.e+-]+) m from/g), (m) => +m[1]));
-      if (gap <= WIDEST_GAP) fixes.gaps.push([+number, gap * 1.01]);
+      if (gap < Infinity) fixes.gaps.push([+number, gap * 1.01]);
     }
   }
   return fixes;
@@ -401,12 +400,14 @@ function fixesIn(notes) {
 
 // Meshes the file of one body. Coarser levels of detail follow while it takes
 // more than its share of triangles. Returns the placed copies of each part.
-export function readBody({ text, faces }, { level, share, copies }) {
+export function readBody({ text, faces, notes = [] }, { level, share, copies }) {
   const entry = { lost: {}, notes: {}, warnings: [], fixes: undefined, level, triangles: 0, parts: [] };
   const lose = (cause, n = 1) => {
     if (n > 0) entry.lost[cause] = (entry.lost[cause] || 0) + n * copies.length;
   };
   if (!faces) return entry;
+  const note = (text, n = 1) => (entry.notes[kindOf(text)] = (entry.notes[kindOf(text)] || 0) + n);
+  notes.forEach((text) => note(text));
   let model, step, lines, damaged;
   try {
     const made = xtToSTEP(text);
@@ -415,19 +416,20 @@ export function readBody({ text, faces }, { level, share, copies }) {
     const { step: whole, broken } = dropBrokenFaces(made.step);
     step = markClosed(barrelsAsSplines(whole));
     for (const what of broken) lose(what === "edge" ? "unreadable edges" : "unreadable surfaces");
-    for (const note of made.warnings) entry.notes[kindOf(note)] = (entry.notes[kindOf(note)] || 0) + 1;
+    made.warnings.forEach((text) => note(text));
     faces -= broken.length;
     model = parseSTEP(step);
     entry.warnings.push(...model.warnings.slice(0, 20));
   } catch (error) {
     // One bad body must not hide the good ones.
     entry.warnings.push(error.message);
-    entry.notes[kindOf(error.message)] = 1;
-    lose("unsupported shapes", faces);
+    // Count its faces, so that the cause of many missing ones comes first.
+    note("body not read: " + error.message, faces);
+    lose("in bodies that cannot be read", faces);
     return entry;
   }
   const crossed = crossedFaces(step);
-  lose("unsupported shapes", faces - model.bodies.reduce((n, b) => n + b.faces.length, 0));
+  lose("left out by the converter", faces - model.bodies.reduce((n, b) => n + b.faces.length, 0));
   for (const [i, { body, matrix }] of model.instances.entries()) {
     const solid = model.bodies[body],
       one = { ...model, bodies: [solid] };
@@ -444,6 +446,8 @@ export function readBody({ text, faces }, { level, share, copies }) {
     const again = mesh.failures.filter(
       ({ reason }) => !/knots do not/.test(reason) && !(damaged && /no bounds/.test(reason)),
     );
+    for (const { reason } of mesh.failures)
+      if (causeOf(reason) === "unsupported shapes") note("face not drawn: " + reason);
     for (const { id, reason } of mesh.failures)
       if (!again.some((f) => f.id === id)) lose(causeOf(reason));
     if (!mesh.indices.length && !again.length) continue;
