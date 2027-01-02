@@ -140,6 +140,7 @@ export function openTaskPane(id) {
         <button type="button" class="td-list-btn" data-act="Edit Material">${ico("Material")} Edit Material…</button>
         <button type="button" class="td-list-btn" data-act="Appearance">${ico("Appearance")} Edit Color &amp; Transparency…</button>
         <button type="button" class="td-list-btn" data-appearance="">${ico("Cancel Sketch")} Remove Appearance</button>
+        <label class="td-target">Apply to <select id="appearance-target"><option value="">Selected face or body</option><option value="body">Whole body</option></select></label>
       </div>
       <div class="td-card" id="appearance-library">
         <h5>Appearances</h5>
@@ -229,7 +230,7 @@ export function openTaskPane(id) {
     b.onclick = () => fit(b.dataset.view);
   });
   taskDrawer.querySelectorAll("[data-appearance]").forEach((b) => {
-    b.onclick = () => applyAppearance(b.dataset.appearance);
+    b.onclick = () => applyAppearance(b.dataset.appearance, $("#appearance-target").value === "body");
   });
   const search = $("#appearance-search");
   if (search) search.oninput = () => filterLibrary($("#appearance-library"), search.value);

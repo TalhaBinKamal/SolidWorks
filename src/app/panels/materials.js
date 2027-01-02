@@ -1,7 +1,9 @@
 // PropertyManagers of Edit Material and Appearance.
+import { Vector3 } from "three";
 import {
   APPEARANCES, clearLook, FINISH_KEYS, getAppearance, lookOf, materialLook, PATTERNS, SWATCHES,
 } from "../../features/appearances";
+import { faceLooks, setFaceLook } from "../../features/faceLooks";
 import { bodyLabel } from "../../features/bodyNames";
 import { getMaterial, MATERIALS, modelMaterial } from "../../features/materials";
 import { item, line } from "../currentDocument";
@@ -10,8 +12,10 @@ import { escape, modalForm, notice, propForm } from "../dom";
 import { state } from "../state";
 import { render } from "../viewport/camera";
 import { applyLook } from "../viewport/finishes";
-import { clearFace } from "../viewport/picking";
-import { model } from "../viewport/scene";
+import { showFaces } from "../viewport/faceDisplay";
+import { clearFace, presentFace, setReferencePicker } from "../viewport/picking";
+import { faceOverlay, facePatch } from "../../geometry/faces";
+import { camera, model, scene } from "../viewport/scene";
 import { openModal, openPropertyManager } from "./propertyManager";
 
 export function selectedMaterial() {
@@ -139,9 +143,23 @@ export function editBodyMaterial() {
   refresh();
 }
 
-// Gives bodies an appearance of the library, as in the Task Pane.
-export function applyAppearance(name) {
+// Gives the selected face, or bodies, an appearance of the library.
+export function applyAppearance(name, wholeBody) {
   if (state.propOpen || state.inSketchMode) return notice("Finish or cancel the active command first.");
+  if (state.selectedFace && !wholeBody) {
+    const { object, faceIndex, point, patch } = state.selectedFace, body = item(), id = object.userData.id;
+    if (change(() => setFaceLook(body, object.geometry, patch, name ? { appearance: { name } } : null))) {
+      // Keep the face selected, so that another appearance can be tried. Only
+      // its outline is marked, to leave the new look in view.
+      const mesh = model.children.find((o) => o.isMesh && o.userData.id === id);
+      const hit = { object: mesh, faceIndex, point, rayDirection: camera.getWorldDirection(new Vector3()) };
+      presentFace({}, hit, facePatch(hit));
+      if (state.faceMark) state.faceMark.children[0].visible = false;
+      render();
+      notice(name ? `Applied ${name} to the selected face of ${body.name}.` : `Removed the appearance from the selected face of ${body.name}.`);
+    }
+    return;
+  }
   const target = item();
   if (line(target)) return notice("Select a body to change its appearance.");
   const bodies = target ? [target] : state.doc.items.filter((o) => !line(o));
@@ -151,6 +169,7 @@ export function applyAppearance(name) {
       for (const body of bodies) {
         clearLook(body);
         if (name) body.appearance = { name };
+        else delete body.faceLooks;
       }
     })
   )
@@ -216,28 +235,57 @@ function colorTools() {
 export function editBodyAppearance() {
   const { bodies, labels, scope } = bodyTargets();
   if (!bodies.length) return notice("Create or open a body first.");
+  // Faces that get the appearance. A selected face is the first one, and more
+  // can be picked while the panel is open.
+  const FACES = bodies.length + 1;
+  const picks = [];
+  if (state.selectedFace) {
+    const { object, patch } = state.selectedFace;
+    picks.push({ object, patch, body: state.doc.items[object.userData.id] });
+  }
   clearFace();
   const names = APPEARANCES.map((a) => a.name);
-  const initial = lookOf(bodies[scope - 1] || bodies[0], state.doc);
+  const faceEntry = (pick) => pick && faceLooks(pick.body, pick.object.geometry, state.doc).find((x) => x.patch === pick.patch);
+  const start = faceEntry(picks[0])?.entry || (picks.length ? {} : bodies[scope - 1] || bodies[0]);
+  const initial = faceEntry(picks[0])?.look || lookOf(picks[0]?.body || bodies[scope - 1] || bodies[0], state.doc);
   const ownName = (body) => names.indexOf(body.appearance?.name) + 1;
   const previews = model.children
     .filter((o) => o.isMesh && o.material.isMeshPhongMaterial)
-    .map((o) => ({ body: state.doc.items[o.userData.id], mat: o.material, geometry: o.geometry }))
+    .map((o) => ({ body: state.doc.items[o.userData.id], object: o, mat: o.material, geometry: o.geometry }))
+    .map((p) => ({ ...p, faces: faceLooks(p.body, p.geometry, state.doc) }))
     .filter(({ body }) => (body.displayStyle || state.displayStyle).startsWith("Shaded"));
-  const valuesToLook = (v, body) => ({
-    ...(v.appearance ? getAppearance(names[v.appearance - 1]) : materialLook(body, state.doc)),
+  // Without an appearance of its own a body looks like its material, and a
+  // face looks like its body.
+  const plainLook = (body, face) => (face ? lookOf : materialLook)(body, state.doc);
+  const valuesToLook = (v, body, face) => ({
+    ...(v.appearance ? getAppearance(names[v.appearance - 1]) : plainLook(body, face)),
     ...Object.fromEntries(FINISH_KEYS.map((k) => [k, v[k]])),
-    ...(!v.appearance && { metal: lookOf(body, state.doc).metal }),
+    ...(!v.appearance && { metal: (faceEntry(face)?.look || lookOf(body, state.doc)).metal }),
     pattern: PATTERNS[v.pattern],
     color: v.color,
   });
+  // The stored form of a look, or null when it adds nothing.
+  function ownLook(v, body, face) {
+    const look = valuesToLook(v, body, face), plain = plainLook(body, face);
+    if (!v.appearance && ["color", ...FINISH_KEYS].every((k) => look[k] === plain[k])) return null;
+    const appearance = Object.fromEntries(FINISH_KEYS.map((k) => [k, look[k]]));
+    if (v.appearance) appearance.name = names[v.appearance - 1];
+    else appearance.metal = look.metal;
+    return { color: look.color, appearance, ...(look.transparency && { transparent: true }) };
+  }
   // OK without an edit must leave the bodies as they are.
   let touched = false;
   function preview(v) {
-    for (const { body, mat, geometry } of previews) {
+    for (const { body, object, mat, geometry, faces } of previews) {
       const active = v && touched && (!v.scope || bodies[v.scope - 1] === body);
       applyLook(mat, active ? valuesToLook(v, body) : lookOf(body, state.doc), geometry, state.realView);
+      const list = new Map(faces.map((x) => [x.patch, x]));
+      if (v && touched && v.scope === FACES)
+        for (const pick of picks)
+          if (pick.object === object) list.set(pick.patch, { patch: pick.patch, look: valuesToLook(v, body, pick) });
+      showFaces(object, [...list.values()], state.realView);
     }
+    if (v) propForm.querySelector(".pm-ok").disabled = v.scope === FACES && !picks.length;
     render();
   }
   const amount = (label, key, extra) => ({ [key]: { label, value: initial[key], min: 0, max: 1, ...extra } });
@@ -247,8 +295,8 @@ export function editBodyAppearance() {
       {
         title: "Selected Geometry",
         fields: {
-          scope: { label: "Apply to", options: labels, value: scope },
-          appearance: { label: "Appearance", options: ["From material", ...names], value: ownName(bodies[scope - 1] || bodies[0]) },
+          scope: { label: "Apply to", options: [...labels, "Selected faces"], value: picks.length ? FACES : scope },
+          appearance: { label: "Appearance", options: ["From material", ...names], value: ownName(start) },
         },
       },
       { title: "Color", fields: { color: { label: "Surface Color", type: "color", value: initial.color } } },
@@ -273,18 +321,21 @@ export function editBodyAppearance() {
     ],
     (v) => {
       if (!touched) return;
+      if (v.scope === FACES) {
+        if (change(() => {
+          const made = picks.map((pick) => ownLook(v, pick.body, pick));
+          picks.forEach(({ body, object, patch }, i) => setFaceLook(body, object.geometry, patch, made[i]));
+        }))
+          notice(`Appearance applied to ${picks.length} face${picks.length === 1 ? "" : "s"}.`);
+        return;
+      }
       const target = bodies[v.scope - 1];
       if (
         change(() => {
           for (const body of target ? [target] : bodies) {
-            const look = valuesToLook(v, body), plain = materialLook(body, state.doc);
+            const own = ownLook(v, body);
             clearLook(body);
-            if (!v.appearance && ["color", ...FINISH_KEYS].every((k) => look[k] === plain[k])) continue;
-            body.color = look.color;
-            body.appearance = Object.fromEntries(FINISH_KEYS.map((k) => [k, look[k]]));
-            if (v.appearance) body.appearance.name = names[v.appearance - 1];
-            else body.appearance.metal = look.metal;
-            if (look.transparency) body.transparent = true;
+            Object.assign(body, own);
           }
         })
       )
@@ -292,9 +343,13 @@ export function editBodyAppearance() {
     },
     {
       icon: "Appearance",
-      info: "An appearance affects the display only. Use Edit Material to change density. Use a shaded view to see it.",
+      info: "An appearance affects the display only. Use Edit Material to change density. Use a shaded view to see it. Click faces of the model to color only those faces.",
       onPreview: preview,
-      onCleanup: () => preview(null),
+      onCleanup() {
+        setReferencePicker(null);
+        markFaces([]);
+        preview(null);
+      },
     },
   );
   const fields = propForm.elements;
@@ -315,8 +370,49 @@ export function editBodyAppearance() {
     for (const key of FINISH_KEYS) fields[key].value = key === "pattern" ? PATTERNS.indexOf(look.pattern) : look[key];
     syncColor();
   };
-  const current = () => bodies[+fields.scope.value - 1];
+  const current = () => +fields.scope.value === FACES ? picks[0]?.body : bodies[+fields.scope.value - 1];
+  // The list of picked faces. Clicking a row, or the face again, drops it.
+  const list = document.createElement("div");
+  list.className = "blend-list";
+  list.id = "appearance-faces";
+  fields.scope.closest(".pm-row").after(list);
+  function showPicks() {
+    list.hidden = +fields.scope.value !== FACES;
+    list.innerHTML = picks.length
+      ? picks.map(({ body }, i) => `<button type="button" data-face="${i}" title="Remove">Face&lt;${i + 1}&gt; of ${escape(body.name)}</button>`).join("")
+      : "Click faces of the model.";
+    markFaces(list.hidden ? [] : picks);
+  }
+  const fillFromFace = () => {
+    const found = faceEntry(picks[0]);
+    fields.appearance.value = ownName(found?.entry || {});
+    fill(found?.look || lookOf(picks[0].body, state.doc));
+  };
+  const redraw = () => {
+    showPicks();
+    propForm.oninput?.();
+  };
+  list.onclick = (e) => {
+    if (!e.target.dataset.face) return;
+    picks.splice(+e.target.dataset.face, 1);
+    redraw();
+  };
+  setReferencePicker(({ hit, patch, item: body }) => {
+    if (!patch) return notice("Pick a face of a body.");
+    fields.scope.value = FACES;
+    const at = picks.findIndex((p) => p.patch === patch);
+    if (at >= 0) picks.splice(at, 1);
+    else picks.push({ object: hit.object, patch, body });
+    if (!touched && picks.length) fillFromFace();
+    redraw();
+  });
+  showPicks();
   fields.scope.oninput = () => {
+    showPicks();
+    if (+fields.scope.value === FACES) {
+      if (!touched && picks.length) fillFromFace();
+      return;
+    }
     const body = current();
     if (!body) {
       touched = true;
@@ -328,11 +424,26 @@ export function editBodyAppearance() {
   };
   fields.appearance.oninput = () => {
     const i = +fields.appearance.value;
-    fill(i ? getAppearance(names[i - 1]) : materialLook(current() || bodies[0], state.doc));
+    fill(i ? getAppearance(names[i - 1]) : plainLook(current() || bodies[0], +fields.scope.value === FACES));
   };
   // Runs before the form draws the preview.
   propForm.addEventListener("input", (e) => { if (e.target !== fields.scope) touched = true; }, { capture: true, signal: panelSignal() });
   fields.color.onchange = () => propForm.oninput?.();
+}
+
+// Outlines the picked faces and leaves their look in view.
+let marks = [];
+function markFaces(picks) {
+  for (const mark of marks) {
+    scene.remove(mark);
+    mark.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
+  }
+  marks = picks.map(({ object, patch }) => {
+    const mark = faceOverlay({ object }, patch, true, object.material.clippingPlanes);
+    mark.children[0].visible = false;
+    scene.add(mark);
+    return mark;
+  });
 }
 
 // The form outlives its panels, so each panel drops the previous listener.

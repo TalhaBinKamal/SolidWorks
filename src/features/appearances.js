@@ -14,8 +14,8 @@ export const PATTERNS = [
   "Circular mesh", "Treadplate", "Cast", "Checker", "Dimpled", "Tile", "Diamond mesh", "Sandblasted",
 ];
 
-const shiny = { specular: 0.8, spread: 0.2, reflection: 0.16 };
-const medium = { specular: 0.45, spread: 0.45, reflection: 0.06 };
+const shiny = { specular: 0.8, spread: 0.2, reflection: 0.05 };
+const medium = { specular: 0.45, spread: 0.45, reflection: 0.02 };
 const low = { specular: 0.15, spread: 0.8 };
 const clear = { specular: 1, spread: 0.1, reflection: 0.18, transparency: 0.7 };
 const mirror = { metal: true, specular: 0.9, spread: 0.15, reflection: 0.9 };
@@ -41,8 +41,8 @@ const metal = (name, color, extra = []) => [
   ["brushed " + name, color, brushed], ["matte " + name, color, dull], ...extra,
 ];
 const wood = (name, color) => [
-  ["polished " + name, color, { ...shiny, reflection: 0.07, pattern: "Wood grain" }],
-  ["satin finish " + name, color, { ...medium, reflection: 0.02, pattern: "Wood grain" }],
+  ["polished " + name, color, { ...shiny, reflection: 0.03, pattern: "Wood grain" }],
+  ["satin finish " + name, color, { ...medium, reflection: 0.01, pattern: "Wood grain" }],
   ["unfinished " + name, color, { ...low, pattern: "Wood grain" }],
 ];
 const stone = (name, color, pattern, polish = shiny) => [name, color, { ...polish, pattern }];
@@ -75,7 +75,7 @@ const LIBRARY = {
     ],
     Composite: [
       ["carbon fiber", "#3a3d41", { ...shiny, pattern: "Woven" }],
-      ["carbon fiber epoxy", "#2b2d30", { ...shiny, reflection: 0.25, pattern: "Woven" }],
+      ["carbon fiber epoxy", "#2b2d30", { ...shiny, reflection: 0.1, pattern: "Woven" }],
       ["fiberglass", "#d9dfc9", { ...medium, pattern: "Woven" }],
       ["kevlar", "#c9a63c", { ...medium, pattern: "Woven" }],
     ],
@@ -112,7 +112,7 @@ const LIBRARY = {
   },
   Painted: {
     Car: [["white", "#f2f2f0"], ["black", "#141517"], ["candy apple red", "#9c0f16"], ["metallic silver", "#b5babf"], ["metallic gray", "#5d6268"], ["metallic blue", "#1d3f7c"], ["metallic green", "#1f5a3d"], ["metallic gold", "#a98b4e"], ["sunburst yellow", "#eab30f"]]
-      .map(([n, c]) => [n + " car paint", c, { ...shiny, specular: 1, reflection: 0.24 }]),
+      .map(([n, c]) => [n + " car paint", c, { ...shiny, specular: 1, reflection: 0.09 }]),
     Sprayed: hues("sprayed paint", medium),
     "Powder Coat": [["aluminum", "#a9aeb3"], ["dark", "#34373b"], ["white", "#eceded"], ["red", "#b21f24"], ["yellow", "#dfb81c"], ["blue", "#234f96"], ["green", "#2a7443"]]
       .map(([n, c]) => [n + " powder coat", c, { ...low, specular: 0.3, pattern: "Sandblasted" }]),

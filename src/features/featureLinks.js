@@ -26,6 +26,11 @@ function dropReferences(f) {
       f.support = rest;
     } else delete f[key];
   }
+  // Colored faces stay on the copy, which gets references of its own later.
+  for (const { ref } of f.faceLooks || []) {
+    delete ref.rid;
+    delete ref.body;
+  }
   for (const op of f.ops || []) dropReferences(op.item);
 }
 export function independentCopy(f) {
@@ -95,6 +100,7 @@ function parameters(body) {
     transparent,
     appearance,
     sourceAppearance,
+    faceLooks,
     analysis,
     part,
     fixed,
@@ -145,6 +151,7 @@ export function updateFeatures(doc, before, synced = new Set()) {
           transparent,
           appearance,
           sourceAppearance,
+          faceLooks,
           analysis,
           part,
         } = body;
@@ -161,6 +168,7 @@ export function updateFeatures(doc, before, synced = new Set()) {
           transparent,
           appearance,
           sourceAppearance,
+          faceLooks,
           analysis,
           part,
           flip: instance.flip,

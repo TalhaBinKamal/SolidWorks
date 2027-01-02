@@ -3,6 +3,7 @@ import * as T from "three";
 import * as assembly from "../../assembly/assembly";
 import { featureIssues } from "../../features/featureHistory";
 import { lookOf } from "../../features/appearances";
+import { faceLooks } from "../../features/faceLooks";
 import { evaluate } from "../../features/model";
 import { decorations } from "../../features/workshopUI";
 import { hydrateDocFromDisk, resolveMeshSync } from "../../files/diskStore";
@@ -16,6 +17,7 @@ import { ui } from "../shell/refresh";
 import { state } from "../state";
 import { render, resize } from "./camera";
 import { clearEvalOverlay, createZebraMaterial, updateComMarker } from "./evaluationOverlays";
+import { showFaces } from "./faceDisplay";
 import { applyLook } from "./finishes";
 import { clearFace } from "./picking";
 import { rebuildHelpers } from "./referenceGeometry";
@@ -178,6 +180,9 @@ export function rebuild() {
       obj.position.copy(shift);
       solidOffsets.push([c, c.clone().add(shift)]);
     }
+
+    if (f.faceLooks && obj.material.isMeshPhongMaterial && itemDisplay.startsWith("Shaded"))
+      showFaces(obj, faceLooks(f, g, state.doc), state.realView);
 
     obj.userData.physicalMaterial = f.physicalMaterial;
     obj.userData.appearanceColor = look.color;
