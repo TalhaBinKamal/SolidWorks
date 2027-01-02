@@ -65,20 +65,27 @@ export async function streamParasolid(
       // long as that is something new.
       const fixes = { gaps: [], fillets: [], edges: [] };
       const seen = new Set();
-      for (let tries = 0; tries < 5 && entry.fixes; tries++) {
+      const ways = file.fillets ? ["ball", "tube"] : [];
+      for (let tries = 0; tries < 7 && entry.fixes; tries++) {
         const before = seen.size;
         for (const [kind, list] of Object.entries(entry.fixes))
           for (const fix of list) {
             const key = kind + [fix].flat()[0];
             if (!seen.has(key)) seen.add(key), fixes[kind].push(fix);
           }
-        if (seen.size === before) break;
+        // With nothing new, make every fillet of the body another way.
+        if (seen.size === before || tries > 4) {
+          if (!missed(best) || !ways.length) break;
+          fixes.all = ways.shift();
+        }
         file = await bodyFile(body, fixes);
         entry = await read(file, how);
         // A later try can also do worse, and even fail as a whole.
-        if (missed(entry) <= missed(best)) best = entry;
+        if (missed(entry) < missed(best) || (fixes.all !== "tube" && missed(entry) === missed(best))) best = entry;
         else for (const [note, n] of Object.entries(entry.notes)) best.notes[note] ||= n;
       }
+      // Only what explains a missing face is worth telling.
+      if (!missed(best)) best.notes = {};
       return { ...best, all };
     } finally {
       busy -= size;

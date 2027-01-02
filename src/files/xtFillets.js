@@ -41,6 +41,14 @@ function basis(knots, degree, count, t) {
   return { first: low - degree, values };
 }
 
+// For notes, in which numbers are left out.
+const NAMES = {
+  30: "line", 31: "circle", 32: "ellipse", 38: "intersection", 133: "trimmed curve", 134: "spline curve",
+  50: "plane", 51: "cylinder", 52: "cone", 53: "sphere", 54: "torus", 56: "fillet", 59: "fillet bound",
+  60: "offset", 67: "swept", 68: "spun", 124: "spline",
+};
+export const nameOf = (node) => (node ? NAMES[node.type] || "other" : "missing");
+
 // The curves and surfaces of one body, by their node numbers.
 export function createGeometry(nodes) {
   const fields = (index) => nodes.get(index)?.fields;
@@ -226,7 +234,11 @@ export function createGeometry(nodes) {
     if (!surfaces.has(index)) surfaces.set(index, depth < 8 ? makeSurface(nodes.get(index), depth) : undefined);
     return surfaces.get(index)?.(p);
   };
-  const onTube = (centre, p, radius) => along(centre, unit(sub(p, centre)), radius);
+  // Nothing in the middle, where every side is as near.
+  const onTube = (centre, p, radius) => {
+    const out = sub(p, centre);
+    return size(out) > radius * 1e-7 ? along(centre, unit(out), radius) : undefined;
+  };
   const makeSurface = (node, depth) => {
     const f = node?.fields;
     const axial = (p, at = f.pvec) => {
@@ -251,10 +263,10 @@ export function createGeometry(nodes) {
         return (p) => onTube(f.centre, p, f.radius);
       case 54:
         return (p) => {
-          const { foot, out } = axial(p, f.centre);
+          const { out } = axial(p, f.centre);
           const ring = along(f.centre, size(out) ? unit(out) : f.x_axis, f.major_radius);
           // A torus that crosses itself also has the far side of its ring.
-          return foot && onTube(ring, p, f.minor_radius);
+          return onTube(ring, p, f.minor_radius);
         };
       case 56: {
         // A fillet is part of the tube round its own spine.
@@ -266,6 +278,12 @@ export function createGeometry(nodes) {
           return radius ? onTube(q, p, radius) : q;
         };
       }
+      case 60:
+        // The side that p is on.
+        return (p) => {
+          const q = nearestTo(f.surface, p, depth + 1);
+          return q && onTube(q, p, Math.abs(f.offset));
+        };
       case 67: {
         const curve = curveOf(f.section, depth + 1);
         if (!curve) return;
@@ -527,14 +545,108 @@ export function createGeometry(nodes) {
     };
   };
 
+  // A fillet from its path and the edges of its faces alone: the part of the tube
+  // round the path that the edges lie on. Used when the contacts cannot be found.
+  // Its v runs over the angle, so curves drawn on it do not fit.
+  const tubePart = (spine, { ts, ring }, radius, faces) => {
+    const at = ts.map(spine.at),
+      last = at.length - 1;
+    const way = at.map((_, i) => {
+      const [a, b] = ring && (i === 0 || i === last) ? [last - 1, 1] : [Math.max(0, i - 1), Math.min(last, i + 1)];
+      return unit(sub(at[b], at[a]));
+    });
+    // A direction square to the path that turns as little as possible.
+    let side = Math.abs(way[0][0]) < 0.7 ? [1, 0, 0] : [0, 1, 0];
+    const sides = way.map((d) => (side = unit(along(side, d, -dot(side, d)))));
+    const angles = [];
+    for (const p of edgePoints(faces)) {
+      const out = sub(p, spine.at(spine.parameter(p)));
+      if (Math.abs(size(out) - radius) > radius / 10) continue;
+      let i = 0;
+      at.forEach((c, k) => {
+        if (size(sub(c, p)) < size(sub(at[i], p))) i = k;
+      });
+      angles.push(Math.atan2(dot(out, cross(sides[i], way[i])), dot(out, sides[i])));
+    }
+    if (angles.length < 2) return;
+    angles.sort((a, b) => a - b);
+    // The widest gap between the angles is where the tube is open.
+    let gap = 0,
+      low = 0;
+    angles.forEach((a, i) => {
+      const next = i + 1 < angles.length ? angles[i + 1] : angles[0] + 2 * Math.PI;
+      if (next - a > gap) (gap = next - a), (low = next);
+    });
+    const margin = Math.min(0.05, gap / 4);
+    low -= margin;
+    const wide = 2 * Math.PI - gap + 2 * margin,
+      parts = Math.ceil(wide / (Math.PI / 2)),
+      w = Math.cos(wide / parts / 2);
+    const vertices = at.flatMap((c, i) => {
+      const up = cross(sides[i], way[i]);
+      return Array.from({ length: 2 * parts + 1 }, (_, k) => {
+        const a = low + (k * wide) / parts / 2,
+          weight = k % 2 ? w : 1;
+        const p = along(along(c, sides[i], (radius / weight) * Math.cos(a)), up, (radius / weight) * Math.sin(a));
+        return [...p.map((x) => x * weight), weight];
+      }).flat();
+    });
+    return { knots: [...ts], vertices, parts };
+  };
+
+  // Points along the edge between two surfaces, from a to b, or nothing when the
+  // surfaces do not meet near the line between them.
+  const meeting = (one, two, a, b) => {
+    const length = size(sub(a, b)),
+      close = Math.max(length * 1e-3, 1e-8);
+    const onBoth = (p) => {
+      for (let i = 0; i < 60; i++) {
+        const q = nearestTo(one, p),
+          r = q && nearestTo(two, q);
+        if (!r) return;
+        const miss = size(sub(q, r));
+        p = along(r, sub(q, r), 0.5);
+        if (miss < close / 10) return p;
+      }
+    };
+    const between = (p, q, depth) => {
+      const middle = along(p, sub(q, p), 0.5),
+        there = onBoth(middle),
+        chord = size(sub(q, p));
+      // A bend of more than a half circle means another branch.
+      if (!there || size(sub(there, middle)) > 0.5 * chord + close) return;
+      if (depth >= 7 || (depth > 1 && size(sub(there, middle)) < close)) return [there];
+      const left = between(p, there, depth + 1),
+        right = left && between(there, q, depth + 1);
+      return right && [...left, there, ...right];
+    };
+    if (!(length > 1e-9)) return;
+    const points = between(a, b, 0);
+    return points && [a, ...points, b];
+  };
+
   // The spline of a fillet, or the reason why there is none.
-  return function fillet({ surface: supports, spine: path, range }, faces) {
+  const fillet = ({ surface: supports, spine: path, range }, faces, asTube) => {
     const radii = range.map(Math.abs);
     const spine = curveOf(path);
-    const typeOf = (index) => nodes.get(index)?.type ?? "missing";
+    const finish = ({ knots, vertices, parts }) => {
+      let { period } = spine;
+      if (spine.chart) {
+        const real = chartParameters(spine.chart, supports, radii);
+        knots.forEach((t, i) => (knots[i] = real(t)));
+        if (period) period = real(spine.ts.at(-1)) - real(spine.ts[0]);
+      }
+      if (!vertices.every(Number.isFinite) || !knots.every((t, i) => (i ? t > knots[i - 1] : Number.isFinite(t))))
+        return "its points cannot be calculated";
+      return { knots, vertices, period, parts };
+    };
+    const typeOf = (index) => nameOf(nodes.get(index));
     if (!spine || !radii.every((r) => r > 0)) return `no path of type ${typeOf(path)}`;
     const used = spineRange(spine, faces);
     if (!used) return "no part of the path is used";
+    const tube = () => Math.abs(radii[0] - radii[1]) < 1e-9 && tubePart(spine, used, radii[0], faces);
+    const quick = asTube && tube();
+    if (quick) return finish(quick);
     // Between the points of a chart the path is only known roughly, and a small
     // ball could end up on the wrong side.
     const known = spine.chart?.list.map((c) => supports.map((s, k) => touch(s, c, radii[k])));
@@ -566,8 +678,11 @@ export function createGeometry(nodes) {
     }
     const kept = arcs.slice(...best),
       knots = used.ts.slice(...best);
-    if (kept.length < 2)
-      return `the ball does not fit between surfaces of types ${supports.map(typeOf).join(" and ")} on a path of type ${typeOf(path)}`;
+    if (kept.length < 2) {
+      const part = tube();
+      if (part) return finish(part);
+      return `the ball does not fit between ${supports.map(typeOf).join(" and ")} on a path of type ${typeOf(path)}`;
+    }
     // A support can end between two places. Go up to its end.
     const reach = (good, bad) => {
       let hit;
@@ -610,14 +725,7 @@ export function createGeometry(nodes) {
       const row = turned ? [b, m, a] : [a, m, b];
       return row.flatMap((p, k) => (k === 1 ? [...p.map((x) => x * w), w] : [...p, 1]));
     });
-    let { period } = spine;
-    if (spine.chart) {
-      const real = chartParameters(spine.chart, supports, radii);
-      knots.forEach((t, i) => (knots[i] = real(t)));
-      if (period) period = real(spine.ts.at(-1)) - real(spine.ts[0]);
-    }
-    if (!vertices.every(Number.isFinite) || !knots.every((t, i) => (i ? t > knots[i - 1] : Number.isFinite(t))))
-      return "its points cannot be calculated";
-    return { knots, vertices, period };
+    return finish({ knots, vertices, parts: 1 });
   };
+  return { fillet, meeting };
 }

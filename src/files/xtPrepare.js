@@ -1,6 +1,6 @@
 // Rewrites the parts of a Parasolid body that the STEP converter cannot follow
 // as the file has them, without changing the shape.
-import { createGeometry } from "./xtFillets.js";
+import { createGeometry, nameOf } from "./xtFillets.js";
 
 const FACE = 14,
   EDGE = 16,
@@ -82,10 +82,20 @@ function wrapClosedCurves(nodes) {
   }
 }
 
+// Gives a function that adds a node and returns its number.
+function adder(nodes) {
+  let next = 0;
+  for (const index of nodes.keys()) next = Math.max(next, index);
+  return (type, fields) => {
+    nodes.set(++next, { type, index: next, fields });
+    return next;
+  };
+}
+
 // Stores rolling-ball fillets as splines where the converter cannot make them:
 // those that roll along another fillet, and any others that the caller names
 // after a first try. It cannot follow edges drawn on a fillet either.
-function splineFillets(nodes, { fillets: named = [], edges = [] }) {
+function splineFillets(nodes, { fillets: named = [], edges = [], all }) {
   const isFillet = (node) => node?.type === BLEND && node.fields.range?.every((r) => r);
   const baseOf = (index) => {
     let node = nodes.get(index);
@@ -103,7 +113,7 @@ function splineFillets(nodes, { fillets: named = [], edges = [] }) {
   const fillets = [...nodes.values()].filter(
     (node) =>
       isFillet(node) &&
-      (wanted.has(node.index) || node.fields.surface.some((index) => isFillet(baseOf(index)))),
+      (all || wanted.has(node.index) || node.fields.surface.some((index) => isFillet(baseOf(index)))),
   );
   const notes = [];
   if (!fillets.length) return notes;
@@ -113,24 +123,19 @@ function splineFillets(nodes, { fillets: named = [], edges = [] }) {
       if (!facesOn.has(node.fields.surface)) facesOn.set(node.fields.surface, []);
       facesOn.get(node.fields.surface).push(node);
     }
-  let next = 0;
-  for (const index of nodes.keys()) next = Math.max(next, index);
-  const add = (type, fields) => {
-    nodes.set(++next, { type, index: next, fields });
-    return next;
-  };
-  const fillet = createGeometry(nodes);
+  const add = adder(nodes);
+  const { fillet } = createGeometry(nodes);
   const made = [];
   const drawn = new Map();
   for (const { type, fields } of nodes.values())
     if (type === SP_CURVE) drawn.set(fields.surface, [...(drawn.get(fields.surface) || []), fields]);
   for (const node of fillets) {
     const faces = facesOn.get(node.index);
-    const spline = faces && fillet(node.fields, faces);
+    const spline = faces && fillet(node.fields, faces, all === "tube");
     if (spline?.knots) made.push([node, spline]);
     else if (spline) notes.push(`fillet not built: ${spline}`);
   }
-  for (const [{ index, fields }, { knots, vertices, period }] of made) {
+  for (const [{ index, fields }, { knots, vertices, period, parts }] of made) {
     // A fillet that passes the start of a circle goes on past a whole turn. Take
     // the curves drawn on it along.
     for (const curve of (period && drawn.get(index)) || []) {
@@ -149,16 +154,16 @@ function splineFillets(nodes, { fillets: named = [], edges = [] }) {
       u_degree: 1,
       v_degree: 2,
       n_u_vertices: knots.length,
-      n_v_vertices: 3,
+      n_v_vertices: 2 * parts + 1,
       n_u_knots: knots.length,
-      n_v_knots: 2,
+      n_v_knots: parts + 1,
       rational: true,
       vertex_dim: 4,
       bspline_vertices: add(45, { vertices }),
       u_knot_mult: add(127, { mult: knots.map((_, i) => (i % (knots.length - 1) ? 1 : 2)) }),
-      v_knot_mult: add(127, { mult: [3, 3] }),
+      v_knot_mult: add(127, { mult: Array.from({ length: parts + 1 }, (_, i) => (i % parts ? 2 : 3)) }),
       u_knots: add(128, { knots }),
-      v_knots: add(128, { knots: [0, 1] }),
+      v_knots: add(128, { knots: Array.from({ length: parts + 1 }, (_, i) => i / parts) }),
     });
     const { node_id, owner, sense } = fields;
     nodes.set(index, { type: B_SURFACE, index, fields: { node_id, owner, sense, nurbs, data: 0 } });
@@ -169,25 +174,70 @@ function splineFillets(nodes, { fillets: named = [], edges = [] }) {
 // Parasolid keeps an edge as curves on its two faces. They can miss its ends by
 // more than the file says. Accept a gap, in metres, that is small, or small next to
 // the edge, so that its faces are shown.
+// Returns whether the gap is accepted.
 const SMALL_GAP = 1e-4;
-function allowGap(nodes, index, gap) {
-  const edge = nodes.get(index);
-  if (edge?.type !== EDGE) return;
+function endsOf(nodes, edge) {
   const first = nodes.get(edge.fields.fin)?.fields;
-  const [a, b] = [first, nodes.get(first?.other)?.fields].map(
+  return [nodes.get(first?.other)?.fields, first].map(
     (fin) => nodes.get(nodes.get(fin?.vertex)?.fields.point)?.fields.pvec,
   );
+}
+function allowGap(nodes, index, gap) {
+  const edge = nodes.get(index);
+  if (edge?.type !== EDGE) return true;
+  const [a, b] = endsOf(nodes, edge);
   const length = a && b ? Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) : 0;
-  if (gap <= Math.max(SMALL_GAP, length / 20)) edge.fields.tolerance = gap;
+  if (gap <= Math.max(SMALL_GAP, length / 20)) return (edge.fields.tolerance = gap), true;
+  return false;
+}
+
+// Draws edges again, where their two faces meet.
+function redrawEdges(nodes, edges) {
+  const notes = [];
+  if (!edges.length) return notes;
+  const { meeting } = createGeometry(nodes);
+  const add = adder(nodes);
+  for (const index of edges) {
+    const edge = nodes.get(index);
+    const fins = [edge.fields.fin, nodes.get(edge.fields.fin)?.fields.other].map((fin) => nodes.get(fin)?.fields);
+    const [one, two] = fins.map((fin) => nodes.get(nodes.get(nodes.get(fin?.loop)?.fields.face)?.fields.surface)?.index);
+    const [a, b] = endsOf(nodes, edge);
+    const points = one && two && one !== two && a && b && meeting(one, two, a, b);
+    if (!points) {
+      notes.push(`edge not drawn between ${[one, two].map((i) => nameOf(nodes.get(i))).join(" and ")}`);
+      continue;
+    }
+    const ts = [0];
+    for (let i = 1; i < points.length; i++) ts.push(ts[i - 1] + Math.hypot(...points[i].map((x, k) => x - points[i - 1][k])));
+    const nurbs = add(136, {
+      degree: 1,
+      n_vertices: points.length,
+      vertex_dim: 3,
+      n_knots: points.length,
+      knot_type: 1,
+      periodic: false,
+      closed: false,
+      rational: false,
+      curve_form: 1,
+      bspline_vertices: add(45, { vertices: points.flat() }),
+      knot_mult: add(127, { mult: ts.map((_, i) => (i % (ts.length - 1) ? 1 : 2)) }),
+      knots: add(128, { knots: ts }),
+    });
+    edge.fields.curve = add(134, { owner: index, sense: "+", nurbs, data: 0 });
+    for (const fin of fins) fin.curve = 0;
+  }
+  return notes;
 }
 
 // fixes, from a first try, can give edges a larger tolerance by their number, and
-// name fillets to make here and edges that could not be followed. Returns notes
-// about the fillets that could not be made.
+// name fillets to make here and edges that could not be followed. all makes every
+// fillet here: "ball" from its two contacts, "tube" from its path and edges. Returns notes
+// about what could not be made.
 export function prepareBody(nodes, fixes = {}) {
-  for (const [edge, gap] of fixes.gaps || []) allowGap(nodes, edge, gap);
+  const redraw = (fixes.gaps || []).filter(([edge, gap]) => !allowGap(nodes, edge, gap)).map(([edge]) => edge);
   moveSurfaceCurves(nodes);
   const notes = splineFillets(nodes, fixes);
+  notes.push(...redrawEdges(nodes, redraw));
   wrapClosedCurves(nodes);
   return notes;
 }
