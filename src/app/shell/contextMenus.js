@@ -61,6 +61,39 @@ export function showShortcutBar() {
     Math.min(window.innerHeight - 90, Math.max(40, state.lastMouse[1] - 20)) + "px";
 }
 
+// Each row is a label, an icon and a command.
+function showRows(e, rows) {
+  closePopups();
+  const el = document.createElement("div");
+  el.id = "ctx-menu";
+  el.innerHTML = rows
+    .map((row) => row === "|" ? "<hr/>"
+      : `<button type="button" data-act="${escape(row[2])}">${ico(row[1])}<span>${escape(row[0])}</span></button>`)
+    .join("");
+  document.body.append(el);
+  el.style.left = Math.min(window.innerWidth - el.offsetWidth - 8, e.clientX) + "px";
+  el.style.top = Math.min(window.innerHeight - el.offsetHeight - 8, e.clientY) + "px";
+}
+
+// Right-click while a sketch is open: hit is a selected shape of it, other a
+// shape of another sketch.
+export function showSketchMenu(e, hit, other) {
+  if (!hit && !other) return;
+  showRows(e, hit
+    ? [["Delete", "Delete", "Delete"],
+      ["Construction Geometry", "Construction Geometry", "Construction Geometry"],
+      ["Smart Dimension", "Smart Dimension", "Smart Dimension"],
+      "|", ["Exit Sketch", "Exit Sketch", "Exit Sketch"]]
+    : otherItemRows(other.index));
+}
+function otherItemRows(index) {
+  const f = state.doc.items[index];
+  return [
+    ...(line(f) && !f.space ? [["Edit " + f.name, "Edit Sketch", "open-sketch:" + index]] : []),
+    ["Delete " + f.name, "Delete", "delete-item:" + index],
+  ];
+}
+
 // Right-Click Context Toolbar + Context Menu (Viewport & FeatureManager Tree)
 function showFeatureMenu(e, key) {
   e.preventDefault();
@@ -87,15 +120,7 @@ function showFeatureMenu(e, key) {
     "|",
     ["Delete", "Delete", "feature:" + key + ":delete"],
   ];
-  const el = document.createElement("div");
-  el.id = "ctx-menu";
-  el.innerHTML = rows
-    .map((row) => row === "|" ? "<hr/>"
-      : `<button type="button" data-act="${escape(row[2])}">${ico(row[1])}<span>${escape(row[0])}</span></button>`)
-    .join("");
-  document.body.append(el);
-  el.style.left = Math.min(window.innerWidth - el.offsetWidth - 8, e.clientX) + "px";
-  el.style.top = Math.min(window.innerHeight - el.offsetHeight - 8, e.clientY) + "px";
+  showRows(e, rows);
 }
 export function featureAction(key) {
   if (state.propOpen || state.inSketchMode) return notice("Finish or cancel the current command first.");
@@ -174,6 +199,11 @@ export function editSketchPlane(sk, home) {
 export function showContextMenu(e, itemIdx = -1) {
   e.preventDefault();
   closePopups();
+  if (state.inSketchMode) {
+    if (itemIdx >= 0 && itemIdx !== state.activeSketchIdx && !state.propOpen)
+      showRows(e, otherItemRows(itemIdx));
+    return;
+  }
   if (itemIdx >= 0) {
     state.sel = itemIdx;
     rebuild();

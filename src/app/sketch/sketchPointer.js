@@ -9,10 +9,13 @@ import { act } from "../commands";
 import { activeSketch, activeUnit, fmtLen } from "../currentDocument";
 import { autosave } from "../documents";
 import { $, draft, modifyDimEl, notice } from "../dom";
+import { showSketchMenu } from "../shell/contextMenus";
 import { ui } from "../shell/refresh";
 import { state } from "../state";
 import { dimensionClick, openModifyDimension } from "./dimensionPanel";
-import { commitSketchMutation, saveSketchStep } from "./sketchSession";
+import {
+  commitSketchMutation, otherSketchAt, saveSketchStep, switchSketch,
+} from "./sketchSession";
 import {
   dragReference, drawEntity, editSketchEntity, finish, finishLine, modifyEdge,
 } from "./sketchTools";
@@ -20,6 +23,7 @@ import { dist, draw, endPlacement, sketchCursor } from "./sketchView";
 import { canTypeSize, dismissSize, sizeBox, updateLiveDimPill } from "./typedSize";
 
 let powerTrimActive = false,
+  secondTap = null,
   ignoreDimensionClick = false;
 
 export const pickRadius = (e) => (e.pointerType === "touch" ? 15 : 8);
@@ -75,10 +79,18 @@ export function wireSketchPointer() {
       return modifyEdge(p);
     }
 
+    if (!state.tool && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+      const tol = pickRadius(e) / state.scale;
+      const other = !(sk && hitTestSketchEntity(sk, p, tol)) && otherSketchAt(p, tol);
+      if (other) return switchSketch(other.index, other);
+    }
+
     // Live entity dragging when in Select mode inside active sketch (under-defined blue entities move smoothly!)
     if (!state.tool && sk) {
       const hit = hitTestSketchEntity(sk, p, pickRadius(e) / state.scale);
       const add = e.shiftKey || e.ctrlKey || e.metaKey;
+      let fixed = false;
+      secondTap = null;
       if (hit) {
         const id = hit.entity.id;
         // Redrawing the SVG removes the original pointer target, so some
@@ -91,8 +103,9 @@ export function wireSketchPointer() {
           e.timeStamp - previous.time < 400 &&
           dist(previous.p, p) * state.scale < 5
         ) {
+          // Opens on release, so that a drag right after a click still drags.
           state.lastEntityTap = null;
-          return editSketchEntity(id);
+          secondTap = { id, x: e.clientX, y: e.clientY };
         }
         if (add)
           state.sketchSel = state.sketchSel.includes(id)
@@ -103,7 +116,8 @@ export function wireSketchPointer() {
           state.entityPaneDismissed = false;
         }
         const parts = sk.entities.filter((ent) => state.sketchSel.includes(ent.id));
-        if (!add && parts.some((ent) => !ent._defined)) {
+        fixed = !add && parts.every((ent) => ent._defined);
+        if (!add && !fixed) {
           // A single entity can be reshaped by its endpoint, corner, side or rim.
           let ref = parts.length === 1 ? pickReference({ ...sk, entities: parts, handles: true }, p, pickRadius(e) / state.scale) : null;
           const kind = hit.entity.kind;
@@ -136,6 +150,7 @@ export function wireSketchPointer() {
       }
       draw(p);
       ui();
+      if (fixed) notice("Fully defined, so it cannot be dragged. Change or delete a dimension or relation first.");
     }
   };
 
@@ -283,6 +298,16 @@ export function wireSketchPointer() {
       else act("Select");
       return;
     }
+    if (rightClick && !state.tool && !state.propOpen && !state.cornerPicker && !state.sketchEditPick) {
+      const p = sketchCursor(event), tol = pickRadius(event) / state.scale;
+      const hit = activeSketch() && hitTestSketchEntity(activeSketch(), p, tol);
+      if (hit && !state.sketchSel.includes(hit.entity.id)) {
+        state.sketchSel = [hit.entity.id];
+        draw(p);
+        ui();
+      }
+      return showSketchMenu(event, hit, hit ? null : otherSketchAt(p, tol));
+    }
     if (state.sketchWindow) {
       state.sketchWindow = null;
       draw();
@@ -302,6 +327,11 @@ export function wireSketchPointer() {
       autosave();
       ui();
     }
+    const tap = secondTap;
+    secondTap = null;
+    if (tap && state.inSketchMode && !state.propOpen &&
+        Math.hypot(event.clientX - tap.x, event.clientY - tap.y) < 5)
+      editSketchEntity(tap.id);
   });
 
   draft.onpointercancel = () => {

@@ -84,6 +84,7 @@ export const state = {
   lastTrim: null,
   sketchWindow: null,
   lastEntityTap: null,
+  editedEntity: null, // id of the shape open in its edit panel
   pickSheetEdge: null,
   downPos: null,
   selectedFace: null,
