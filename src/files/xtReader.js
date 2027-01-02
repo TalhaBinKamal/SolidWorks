@@ -67,7 +67,13 @@ function barrelsAsSplines(step) {
 
 // XT and the reader's world transforms use metres. Model space uses mm.
 // Keep one indexed feature per placed body, including repeated instances.
-export function readParasolid(bytes) {
+// Above this size a file gets a coarser display mesh, so that it opens in
+// minutes and within a browser's memory. Above the second one (of the STEP
+// text) OpenCascade cannot take the model in for a second try.
+const LARGE_FILE = 20e6,
+  LARGEST_RETRY = 40e6;
+
+export function readParasolid(bytes, onProgress) {
   let step, conversionWarnings, model;
   try {
     ({ step, warnings: conversionWarnings } = xtToSTEP(bytes));
@@ -75,25 +81,46 @@ export function readParasolid(bytes) {
     model = parseSTEP(step);
     if (!model.instances.length) throw Error("No Parasolid bodies parsed directly");
   } catch (directError) {
+    let normalized;
     try {
-      const normalized = normalizeParasolid(bytes);
-      ({ step, warnings: conversionWarnings } = xtToSTEP(normalized));
-      step = barrelsAsSplines(step);
-      model = parseSTEP(step);
+      normalized = normalizeParasolid(bytes);
     } catch {
       throw directError;
     }
+    // The file itself was read, so an error from here on is the useful one.
+    ({ step, warnings: conversionWarnings } = xtToSTEP(normalized));
+    step = barrelsAsSplines(step);
+    model = parseSTEP(step);
   }
-  const meshes = tessellateSTEP(model, {
-    relativeDeflection: 0.0004,
-    angle: 0.18,
-  });
+  const large = bytes.length > LARGE_FILE;
+  const quality = large
+    ? { relativeDeflection: 0.001, angle: 0.35 }
+    : { relativeDeflection: 0.0004, angle: 0.18 };
+  // One body at a time, kept only while an instance still needs it.
+  const uses = new Map(),
+    meshes = new Map();
+  for (const { body } of model.instances)
+    uses.set(body, (uses.get(body) || 0) + 1);
+  const meshOf = (body) => {
+    const mesh =
+      meshes.get(body) ||
+      tessellateSTEP({ ...model, bodies: [model.bodies[body]] }, quality)[0];
+    const left = uses.get(body) - 1;
+    uses.set(body, left);
+    if (left) meshes.set(body, mesh);
+    else meshes.delete(body);
+    return mesh;
+  };
   const items = [];
   const warnings = [...conversionWarnings, ...model.warnings];
+  if (large)
+    warnings.push("This is a very large file, so curved faces are shown with a coarser mesh.");
   let missing = 0,
-    expected = 0;
+    expected = 0,
+    done = 0;
   for (const { body, matrix } of model.instances) {
-    const mesh = meshes[body];
+    onProgress?.(++done, model.instances.length);
+    const mesh = meshOf(body);
     expected += model.bodies[body].faces.length;
     missing += mesh.failures.length;
     if (!mesh.indices.length) continue;
@@ -152,7 +179,11 @@ export function readParasolid(bytes) {
     items.push(item);
   }
   // Retry crossed trimming boundaries with the independent OCCT mesher.
-  if (missing)
+  if (missing && step.length > LARGEST_RETRY && items.length)
+    warnings.unshift(
+      `${missing} of ${expected} faces could not be displayed.`,
+    );
+  else if (missing)
     return {
       items,
       warnings,

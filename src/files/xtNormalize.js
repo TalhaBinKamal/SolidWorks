@@ -311,6 +311,13 @@ const OVERRIDES = {
       "highest_node_id:d attributes_groups:p attribute_chains:p list:p surface:p curve:p point:p construction_mesh:p construction_polyline:p key:p res_size:f res_linear:f ref_instance:p next:p previous:p state:u owner:p type:u sub_instance:p mesh_offset_ref:p",
     ),
   },
+  ASSEMBLY_33103: {
+    type: 10,
+    name: "ASSEMBLY",
+    fields: parseFieldSpec(
+      "highest_node_id:d attributes_groups:p attribute_chains:p construction_lattice:p list:p surface:p curve:p point:p construction_mesh:p construction_polyline:p key:p res_size:f res_linear:f ref_instance:p next:p previous:p state:u owner:p type:u sub_instance:p mesh_offset_ref:p",
+    ),
+  },
   FIN_9008: {
     type: 17,
     name: "FIN",
@@ -330,6 +337,13 @@ const OVERRIDES = {
     name: "REGION",
     fields: parseFieldSpec(
       "node_id:d attributes_groups:p body:p next:p previous:p shell:p frame_ref:p type:c owner_ref:p",
+    ),
+  },
+  TRANSFORM_37102: {
+    type: 100,
+    name: "TRANSFORM",
+    fields: parseFieldSpec(
+      "node_id:d owner:p next:p previous:p rotation_matrix:f[9] translation_vector:v scale:f flag:d perspective_vector:v frame_ref:p",
     ),
   },
   INTERSECTION_V31: {
@@ -572,7 +586,7 @@ const STANDARD_PROFILES = [
   {
     ver: 33103,
     map: {
-      10: OVERRIDES.ASSEMBLY_31100,
+      10: OVERRIDES.ASSEMBLY_33103,
       12: OVERRIDES.BODY_33103,
       19: OVERRIDES.REGION_V25,
       38: OVERRIDES.INTERSECTION_V31,
@@ -586,7 +600,7 @@ const STANDARD_PROFILES = [
   {
     ver: 34001,
     map: {
-      10: OVERRIDES.ASSEMBLY_31100,
+      10: OVERRIDES.ASSEMBLY_33103,
       12: OVERRIDES.BODY_37102,
       19: OVERRIDES.REGION_37102,
       38: OVERRIDES.INTERSECTION_V31,
@@ -601,7 +615,7 @@ const STANDARD_PROFILES = [
   {
     ver: 37102,
     map: {
-      10: OVERRIDES.ASSEMBLY_31100,
+      10: OVERRIDES.ASSEMBLY_33103,
       12: OVERRIDES.BODY_37102,
       19: OVERRIDES.REGION_37102,
       38: OVERRIDES.INTERSECTION_V31,
@@ -609,6 +623,7 @@ const STANDARD_PROFILES = [
       70: OVERRIDES.LIST_V15,
       74: OVERRIDES.POINTER_BLOCK_V19,
       80: OVERRIDES.ATTRIB_DEF_37102,
+      100: OVERRIDES.TRANSFORM_37102,
       176: OVERRIDES.TRANSMIT_BLOCK_V31,
       204: OVERRIDES.INTERSECTION_DATA_204,
     },
@@ -651,6 +666,9 @@ class TextReader {
     if (!Number.isFinite(v))
       throw TypeError(`"${tok.slice(0, 20)}" is not a number at ${this.where()}`);
     return v;
+  }
+  skipUnset() {
+    while (this.s[this.at] === "?") this.at++;
   }
   pointer() {
     return this.number() ?? 0;
@@ -787,8 +805,12 @@ function readFieldValue(reader, type) {
       const z = reader.number("real");
       return x === null || y === null || z === null ? null : [x, y, z];
     }
-    case "i":
-      return [reader.number("real"), reader.number("real")];
+    case "i": {
+      const low = reader.number("real");
+      // Like a vector, an unset interval is a single "?" in a text file.
+      if (low === null && !reader.binary) return [null, null];
+      return [low, reader.number("real")];
+    }
     case "b":
       return Array.from({ length: 6 }, () => reader.number("real"));
     default:
@@ -937,6 +959,10 @@ function parseWithProfile(bytes, overrideMap, stripTrailingSpaces = true) {
     }
     const fields = {};
     for (const f of def.fields) {
+      // Some writers mark each end of an unset interval. The number after the
+      // extended intervals is never unset, so any "?" left here is theirs.
+      if (nodeType === 125 && f.name === "self_int" && !reader.binary)
+        reader.skipUnset();
       if (f.count === 0) {
         fields[f.name] = readFieldValue(reader, f.type);
       } else if (f.type === "c") {

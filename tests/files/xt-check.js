@@ -15,6 +15,18 @@ const sphere = Buffer.from(
     "14 6 6 0 ?0 0 0 4 7 +0 0 0 0 5 " +
     "53 7 7 0 6 0 0 0 +0 0 0 0.015 0 0 1 1 0 0 1 0\n",
 );
+// A spline surface that was never extended has unset intervals. The format
+// writes each as one "?", some writers as two; both must read the same.
+for (const unset of ["??", "????"]) {
+  const file = Buffer.from(
+    sphere
+      .toString()
+      .replace(/1 0\n$/, `125 8 0 1 0 1 ${unset}1 PPBB????????0 0 0 0 1 0\n`),
+  );
+  const { items, warnings } = readParasolid(file);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(items, readParasolid(sphere).items);
+}
 assert.throws(
   () =>
     writeXT([
